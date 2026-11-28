@@ -3,7 +3,7 @@ import type { Page } from "@playwright/test"
 /** Create the signed Identity service approval expected from an already completed setup flow. */
 export async function approveRustyForFixture(page: Page, origin: string): Promise<void> {
   await page.evaluate(async serviceOrigin => {
-    const { bootstrapIdentity } = await import("/src/domain/identity.ts")
+    const { bootstrapIdentity, canonicalizeJson } = await import("/src/domain/identity.ts")
     const { defaultStorage } = await import("/src/storage.ts")
     const { projectIdentityProfileRoot, rootIdentityProfileState } = await import("/src/domain/identityProfileRoot.ts")
     const { createIdentityRustyServicePinOperation, readIdentityProfileState } =
@@ -20,8 +20,9 @@ export async function approveRustyForFixture(page: Page, origin: string): Promis
     }
     const currentView = await readIdentityAuthorityView(profile.identity.personId)
     const knownCertificates = currentView?.certificates ?? await defaultProofStore.listCertificates()
-    const certificates = [...knownCertificates.filter(certificate => certificate.payload.personId === profile.identity.personId),
-      ...(!knownCertificates.some(certificate => JSON.stringify(certificate) === JSON.stringify(profile.certificate)) ? [profile.certificate] : [])]
+    const certificates = knownCertificates.filter(certificate => certificate.payload.personId === profile.identity.personId)
+    const localCertificate = canonicalizeJson(profile.certificate)
+    if (!certificates.some(certificate => canonicalizeJson(certificate) === localCertificate)) certificates.push(profile.certificate)
     const service = await discoverBlindKeeper(serviceOrigin)
     const state = await rootIdentityProfileState(root)
     const operation = await createIdentityRustyServicePinOperation(profile, state, {
