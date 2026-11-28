@@ -351,7 +351,6 @@ test(`Given a participant copy and a current owner Identity device ${storageDesc
       const participantSync = participant.getByRole("dialog", { name: "Device sync" })
       const rayRustyPanel = participantSync.getByRole("region", { name: "Rusty", exact: true })
       const rayBoardStatus = rayRustyPanel.locator(".rusty-connection").getByRole("status")
-      await rayRustyPanel.locator("summary").filter({ hasText: "Rusty" }).click()
       const rayBoardLastSync = rayRustyPanel.locator("time")
       await expect(rayBoardStatus).toHaveText("Synced", { timeout: 30_000 })
       await expect(rayBoardLastSync).toHaveAttribute("datetime")
