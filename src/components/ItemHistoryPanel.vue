@@ -43,13 +43,12 @@ const technicalDetails = (entry: HistoryEntry) => [
               </div>
               <button v-if="entry.archive || index < history.length - 1" class="button button-small button-quiet" type="button"
                 :disabled="readOnly || restoreSaving || historyLoading" @click="emit('restoreVersion', entry.hash)">Restore this version</button>
-              <details class="history-technical">
-                <summary>Technical details</summary>
+              <div class="history-technical">
                 <div v-for="detail in technicalDetails(entry)" :key="detail.label">
                   <span>{{ detail.label }}</span>
                   <CopyableCode :value="detail.value" :label="detail.label" />
                 </div>
-              </details>
+              </div>
             </div>
           </div>
           <button v-if="historyHasMore !== false" class="button button-small button-quiet" type="button"
@@ -75,5 +74,4 @@ const technicalDetails = (entry: HistoryEntry) => [
 .item-history-time, .item-history-author { color: var(--muted); }
 .item-history-author, .history-technical { font-family: var(--site-font-reading); font-size: var(--site-font-secondary-size, 14px); line-height: var(--site-font-reading-line, 1.65); }
 .history-technical { min-width: 0; width: 100%; }
-.history-technical summary { cursor: pointer; width: fit-content; margin-bottom: var(--space-2); }
 </style>

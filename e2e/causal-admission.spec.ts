@@ -107,7 +107,7 @@ test("Given an offline editor change accepted before revocation, when the signed
 
   await expect(page.getByRole("region", { name: "Workspace change review" })).toBeVisible()
   const review = page.getByRole("region", { name: "Workspace change review" })
-  await review.getByText("2 workspace changes need review", { exact: true }).click()
+  await expect(review.getByRole("button", { name: "Create authorized change from this review" })).toBeVisible()
   const originalEntry = review.locator("li").filter({ hasText: fixture.changeHash })
   await expect(originalEntry.getByRole("list", { name: "Draft field changes" })).toContainText("Offline editor draft")
   const dependentEntry = review.locator("li").filter({ hasText: fixture.dependentHash })
@@ -129,7 +129,7 @@ test("Given an offline editor change accepted before revocation, when the signed
   await page.reload()
   await expect(page.getByRole("button", { name: "Open workspaces" })).toBeEnabled()
   const reloadedReview = page.getByRole("region", { name: "Workspace change review" })
-  await reloadedReview.getByText("2 workspace changes need review", { exact: true }).click()
+  await expect(reloadedReview.getByRole("button", { name: "Create authorized change from this review" })).toBeVisible()
   const afterReload = await page.evaluate(async hash => {
     const { WorkspaceStorage } = await import("/src/storage.ts")
     const evidence = await new WorkspaceStorage().loadCausalEvidence((await import("/src/test/stateFixture.ts")).useTincanban().activeWorkspace.id)
@@ -165,7 +165,7 @@ test("Given an offline editor change accepted before revocation, when the signed
   await page.reload()
   await expect(page.getByRole("button", { name: "Open workspaces" })).toBeEnabled()
   const retriedReview = page.getByRole("region", { name: "Workspace change review" })
-  await retriedReview.getByText("2 workspace changes need review", { exact: true }).click()
+  await expect(retriedReview.getByRole("button", { name: "Create authorized change from this review" })).toBeVisible()
   await expect(retriedReview.locator("li").filter({ hasText: fixture.changeHash })
     .getByRole("list", { name: "Draft field changes" })).toContainText("Offline editor draft")
 
@@ -192,7 +192,7 @@ test("Given an offline editor change accepted before revocation, when the signed
     projectedItemTitle: "Offline editor draft", hasNewSignedAuthorization: true })
   const reviewHistory = page.getByRole("region", { name: "Workspace review history" })
   await expect(reviewHistory).toContainText(fixture.changeHash)
-  await expect(reviewHistory.locator("li").filter({ hasText: fixture.changeHash })).toContainText("Authorized change saved")
+  await expect(reviewHistory.locator("li").filter({ hasText: fixture.changeHash }).getByText("Authorized change saved")).toBeVisible()
   await expect(page.getByRole("region", { name: "Workspace change review" })).toContainText(fixture.dependentHash)
   expect(fixture.rawBytes.length).toBeGreaterThan(0)
 })

@@ -10,9 +10,8 @@ test("Given local storage fails, when tincanban opens, then it shows the cause w
 
   const alert = page.getByRole("alert")
   await expect(alert).toContainText("Could not open your local data")
-  await alert.getByText("Details", { exact: true }).click()
   await expect(alert).toContainText("Error: Storage failure injected")
-  await expect(alert).toContainText("Keep your website data. Reload to retry.")
+  await expect(alert.getByText("Keep your website data. Reload to retry.", { exact: true })).toBeVisible()
   await expect(alert.getByText("Error: Storage failure injected", { exact: true })).toBeInViewport()
   await expect(alert.getByRole("button", { name: "Reload" })).toHaveCount(0)
 })

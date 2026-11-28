@@ -42,9 +42,15 @@ const renaming = ref(false)
 const archivingId = ref("")
 const archiveError = ref("")
 const archiveBusy = ref(false)
-const showArchived = ref(false)
 const query = ref("")
-const scope = ref<"all" | "mine" | "shared">("all")
+const scopes = [
+  { key: "all", label: "All boards" },
+  { key: "mine", label: "Mine" },
+  { key: "shared", label: "Shared" },
+  { key: "archived", label: "Archived" },
+] as const
+const scope = ref<typeof scopes[number]["key"]>("all")
+const normalizedQuery = computed(() => query.value.trim().toLocaleLowerCase())
 const ownerIds = ref<Record<string, string>>({})
 const pinnedIds = ref<string[]>([])
 const recentIds = ref<string[]>([])
@@ -67,9 +73,12 @@ const filteredWorkspaces = computed(() => props.workspaces.filter(ws => {
   if (scope.value !== "all" && !ownerId) return false
   const mine = ownerId === props.currentPersonId
   const owner = ownerLabel(ws.id)
-  return (scope.value === "all" || (scope.value === "mine" ? mine : !mine)) &&
-    `${ws.title} ${displayTitle(ws.title)} ${owner} ${ownerIds.value[ws.id] ?? ""}`.toLocaleLowerCase().includes(query.value.trim().toLocaleLowerCase())
+  return (scope.value === "all" || (scope.value === "mine" ? mine : scope.value === "shared" && !mine)) &&
+    `${ws.title} ${displayTitle(ws.title)} ${owner} ${ownerIds.value[ws.id] ?? ""}`.toLocaleLowerCase().includes(normalizedQuery.value)
 }))
+const filteredArchive = computed(() => props.archivedWorkspaces.filter(ws =>
+  displayTitle(ws.title).toLocaleLowerCase().includes(normalizedQuery.value)
+))
 const pinnedWorkspaces = computed(() => pinnedIds.value.map(id => props.workspaces.find(ws => ws.id === id)).filter((ws): ws is typeof props.workspaces[number] => Boolean(ws)))
 const recentWorkspaces = computed(() => recentIds.value.map(id => props.workspaces.find(ws => ws.id === id)).filter((ws): ws is typeof props.workspaces[number] => Boolean(ws)).slice(0, 5))
 const directoryGroups = computed(() => {
@@ -199,10 +208,11 @@ function readDirectoryPreferences(value: unknown): { pinned: string[]; recent: s
   <DialogWindow :window-id="`workspaces:${currentPersonId || 'local'}`" :workspace-id="windowWorkspaceId" :title="isCreating ? 'Create workspace' : 'Workspaces'" :busy="importing || creatingWorkspace" @close="emit('close')">
     <section v-if="!isCreating" class="dialog dialog-window-content workspace-directory-content">
       <section class="board-directory" aria-label="Board discovery">
-        <label class="board-directory-search">Search boards<input v-model="query" type="search" aria-label="Search boards" placeholder="Title or owner" /></label>
+        <label class="board-directory-search">Search boards<input v-model="query" type="search" aria-label="Search boards" :placeholder="scope === 'archived' ? 'Title' : 'Title or owner'" /></label>
         <div class="board-directory-filters" role="group" aria-label="Board filters">
-          <button v-for="filter in ['all', 'mine', 'shared'] as const" :key="filter" type="button" :aria-pressed="scope === filter" @click="scope = filter">{{ filter === 'all' ? 'All boards' : filter === 'mine' ? 'Mine' : 'Shared' }}</button>
+          <button v-for="filter in scopes" :key="filter.key" type="button" :aria-pressed="scope === filter.key" :disabled="archiveBusy" @click="scope = filter.key; archiveError = ''">{{ filter.label }}</button>
         </div>
+      <template v-if="scope !== 'archived'">
       <slot name="recovery" />
       <div class="workspace-list">
         <section v-for="group in directoryGroups" :key="group.key" :aria-label="group.label ? `${group.label} boards` : 'Matching boards'">
@@ -244,17 +254,17 @@ function readDirectoryPreferences(value: unknown): { pinned: string[]; recent: s
         </section>
         <p v-if="!filteredWorkspaces.length" class="dialog-copy" role="status">No boards match this search.</p>
       </div>
-
-      </section>
-
-      <button v-if="archivedWorkspaces.length" class="button button-quiet" type="button" @click="showArchived = !showArchived">{{ showArchived ? 'Hide archived' : 'Show archived' }}</button>
-      <div v-if="showArchived" class="workspace-list" aria-label="Archived workspaces">
-        <div v-for="ws in archivedWorkspaces" :key="ws.id" class="workspace-item">
+      </template>
+      <section v-else class="workspace-list" aria-label="Archived workspaces">
+        <div v-for="ws in filteredArchive" :key="ws.id" class="workspace-item">
           <div class="workspace-label"><strong>{{ displayTitle(ws.title) }}</strong></div>
           <div class="workspace-item-actions"><button class="button button-quiet button-small" type="button" :disabled="archiveBusy" @click="restoreArchived(ws.id)">{{ archiveBusy ? 'Restoring…' : 'Restore workspace' }}</button></div>
         </div>
+        <p v-if="!archivedWorkspaces.length" class="dialog-copy" role="status">No archived boards.</p>
+        <p v-else-if="!filteredArchive.length" class="dialog-copy" role="status">No archived boards match this search.</p>
         <p v-if="archiveError" class="form-error" role="alert">{{ archiveError }}</p>
-      </div>
+      </section>
+      </section>
 
       <div class="dialog-actions">
         <button class="button button-primary" type="button" @click="isCreating = true">New workspace</button>
@@ -294,7 +304,6 @@ function readDirectoryPreferences(value: unknown): { pinned: string[]; recent: s
 .workspace-delete-confirm { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-3); border-top: 1px solid var(--soft); }
 .workspace-delete-confirm p { flex-basis: 100%; margin: 0; }
 .workspace-directory-content > .dialog-actions { flex-wrap: wrap; margin-top: var(--space-4); }
-.workspace-directory-content > .workspace-list { margin-top: var(--space-3); }
 @container board-directory (max-width: 34rem) {
   .workspace-item { grid-template-columns: minmax(0, 1fr); }
   .workspace-item-actions { justify-content: flex-start; max-width: none; padding: 0 var(--space-3) var(--space-3); }

@@ -39,8 +39,7 @@ async function apply() {
 </script>
 
 <template>
-  <details class="mesh-relay-settings">
-    <summary>Mesh relay</summary>
+  <section class="mesh-relay-settings" aria-label="Mesh relay settings">
     <form class="mesh-relay-form" aria-label="Mesh relay" @submit.prevent="apply">
       <label>
         Relay mode
@@ -61,13 +60,11 @@ async function apply() {
       <p class="form-error mesh-relay-message" role="alert">{{ error }}</p>
       <button class="button button-small" type="submit" :disabled="saving">Save and reload</button>
     </form>
-  </details>
+  </section>
 </template>
 
 <style scoped>
-.mesh-relay-settings > summary { cursor: pointer; }
 .mesh-relay-form, .mesh-relay-form label { display: grid; gap: var(--space-2); }
-.mesh-relay-form { margin-block-start: var(--space-2); }
 .mesh-relay-message { min-height: 1lh; margin: 0; }
 .mesh-relay-form .button { justify-self: start; }
 </style>

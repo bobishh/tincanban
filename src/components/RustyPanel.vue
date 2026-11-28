@@ -8,7 +8,6 @@ import RustyMark from "./RustyMark.vue"
 import RustyCredentialConflictRecovery from "./RustyCredentialConflictRecovery.vue"
 const props = defineProps<{ controller: BlindReplicationController; workspaceId: string; owner: boolean }>()
 const address = ref("")
-const adding = ref(false)
 const failure = ref("")
 const pending = ref(false)
 const updatingOrigin = ref("")
@@ -62,7 +61,6 @@ async function connect() {
     const result = await props.controller.addRustyConnection(address.value, props.workspaceId)
     if (result.kind === "identity-consent") { window.location.assign(result.portalUrl); return }
     address.value = ""
-    adding.value = false
   })
 }
 async function updateDeviceAccess(origin: string) {
@@ -75,7 +73,7 @@ async function forget() {
   await run(async () => {
     await props.controller.forgetRusty(origin, props.workspaceId)
     forgettingOrigin.value = ""
-    if (props.owner) { address.value = origin; adding.value = true }
+    if (props.owner) address.value = origin
   })
 }
 </script>
@@ -83,12 +81,11 @@ async function forget() {
   <section class="rusty-panel" aria-label="Rusty">
     <ul v-if="servers.length" class="rusty-connections">
       <li v-for="server in servers" :key="server.origin">
-        <details class="rusty-server">
-          <summary class="rusty-connection">
+        <section class="rusty-server">
+          <div class="rusty-connection">
             <RustyMark compact /><strong>{{ server.name }}</strong>
             <span class="rusty-status" :class="{ 'is-synced': server.status === 'Synced' }" role="status">{{ server.status }}</span>
-            <span class="rusty-chevron" aria-hidden="true">⌄</span>
-          </summary>
+          </div>
           <div class="rusty-server-details">
             <code class="technical-value">{{ server.origin }}</code>
             <time v-if="server.lastSyncedAt" :datetime="new Date(server.lastSyncedAt).toISOString()">{{ syncTime(server.lastSyncedAt) }}</time>
@@ -103,7 +100,7 @@ async function forget() {
               <p>{{ operation.kind === 'device-revocation' ? 'Device removal pending' : 'Connection recovery pending' }}</p>
               <p v-if="operation.kind === 'device-revocation'">{{ deviceDisplayName({ deviceId: operation.deviceId, name: controller.registeredDevices?.value.find(device => device.deviceId === operation.deviceId)?.displayName }) }}</p>
               <p v-if="operation.progress">{{ removalSteps[operation.progress.phase] }}</p>
-              <details v-if="operation.progress"><summary>Recovery details</summary><p>{{ operation.progress.confirmedScopes }} / {{ operation.progress.scopeCount }} storage updates confirmed. {{ operation.progress.frozenWorkers }} / {{ operation.progress.workerCount }} automations paused; {{ operation.progress.rotatedWorkers }} updated. Device revocation confirmed: {{ operation.progress.personConfirmed ? 'yes' : 'no' }}.</p></details>
+              <p v-if="operation.progress">{{ operation.progress.confirmedScopes }} / {{ operation.progress.scopeCount }} storage updates confirmed. {{ operation.progress.frozenWorkers }} / {{ operation.progress.workerCount }} automations paused; {{ operation.progress.rotatedWorkers }} updated. Device revocation confirmed: {{ operation.progress.personConfirmed ? 'yes' : 'no' }}.</p>
               <p v-if="operation.signerDeviceId !== controller.currentDeviceId.value">Continue on the device that started this operation.</p>
               <button class="button" type="button" :disabled="busy || operation.signerDeviceId !== controller.currentDeviceId.value" @click="run(() => controller.resumeRustyOperation(operation.origin))">Resume</button>
             </section>
@@ -117,18 +114,15 @@ async function forget() {
             </section>
             <button v-else class="button button-quiet" type="button" :disabled="busy" @click="forgettingOrigin = server.origin">Forget Rusty on this device</button>
           </div>
-        </details>
+        </section>
       </li>
     </ul>
     <div v-else class="rusty-empty"><RustyMark compact /><strong>Rusty</strong><span>P2P only</span></div>
     <div class="rusty-actions">
       <button v-if="records.some(config => !config.removalPending)" class="button button-quiet" type="button" :disabled="busy" @click="run(controller.syncNow)">Sync now</button>
-      <button v-if="owner && !adding && !servers.length" class="button" type="button" :disabled="busy" @click="adding = true">Add Rusty</button>
-      <details v-if="owner && servers.length && !adding" class="rusty-additional"><summary>Connection settings</summary><button class="button" type="button" :disabled="busy" @click="adding = true">Add Rusty</button></details>
-      <form v-if="owner && adding" @submit.prevent="connect">
+      <form v-if="owner" @submit.prevent="connect">
         <label for="rusty-address">Address</label>
-        <div class="rusty-connect"><input id="rusty-address" v-model="address" aria-label="Address" placeholder="rusty.example" autocomplete="url" required /><button class="button" type="submit" :disabled="busy">Connect</button></div>
-        <button class="button button-quiet" type="button" :disabled="busy" @click="adding = false">Cancel</button>
+        <div class="rusty-connect"><input id="rusty-address" v-model="address" aria-label="Address" placeholder="rusty.example" autocomplete="url" required /><button class="button" type="submit" :disabled="busy">Add Rusty</button></div>
       </form>
     </div>
     <p v-if="failure" role="alert">{{ failure }}</p>
@@ -139,18 +133,14 @@ async function forget() {
 .rusty-connections { padding: 0; margin: 0; list-style: none; }
 .rusty-connections > li + li { margin-top: var(--space-2); }
 .rusty-server { border: 1px solid var(--line); }
-.rusty-connection { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: var(--space-2); min-block-size: var(--control-size); padding: var(--space-2); cursor: pointer; list-style: none; }
-.rusty-connection::-webkit-details-marker { display: none; }
+.rusty-connection { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); min-block-size: var(--control-size); padding: var(--space-2); }
 .rusty-status { min-inline-size: 10ch; text-align: end; }
 .rusty-status.is-synced { color: var(--success, #166534); }
-.rusty-chevron { transition: transform .15s; }
-.rusty-server[open] > summary .rusty-chevron { transform: rotate(180deg); }
 .rusty-server-details { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2); border-top: 1px solid var(--line); }
 .rusty-server-details > code, .rusty-server-details > p, .rusty-conflict, .rusty-local-access { flex-basis: 100%; }
 .technical-value { overflow-wrap: anywhere; min-width: 0; }
 .rusty-actions, .rusty-empty { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .rusty-actions > form { flex-basis: 100%; }
-.rusty-additional > .button { margin-top: var(--space-2); }
 p { margin: 0; }
 form { display: grid; gap: var(--space-1); }
 .rusty-connect { display: flex; gap: var(--space-2); }

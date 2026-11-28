@@ -76,9 +76,8 @@ async function connectRusty(page: Page, origin: string) {
   await page.getByRole("button", { name: "Sync", exact: true }).click()
 
   const panel = page.getByRole("region", { name: "Rusty", exact: true })
-  await panel.getByRole("button", { name: "Add Rusty", exact: true }).click()
   await panel.getByLabel("Address", { exact: true }).fill(origin)
-  await panel.getByRole("button", { name: "Connect", exact: true }).click()
+  await panel.getByRole("button", { name: "Add Rusty", exact: true }).click()
   const boardConnection = panel.locator(".rusty-connection").first()
   await expect(boardConnection.getByText("Synced", { exact: true })).toBeVisible({ timeout: 30_000 })
   await expect(panel.getByRole("button", { name: "Sync now", exact: true })).toBeEnabled()

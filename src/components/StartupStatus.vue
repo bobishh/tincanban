@@ -15,7 +15,10 @@ defineProps<{
     </span>
     <div class="startup-status-copy">
       <span>{{ error ? (viewOnly ? 'Checks could not finish. Saved board is view only.' : error.message) : message }}</span>
-      <details v-if="error"><summary>Details</summary><p>{{ error.detail }}</p><p v-if="error.stage === 'storage'">Keep your website data. Reload to retry.</p></details>
+      <template v-if="error">
+        <p v-if="error.stage === 'storage'">Keep your website data. Reload to retry.</p>
+        <p class="startup-error-detail">{{ error.detail }}</p>
+      </template>
     </div>
     <span v-if="viewOnly && !error" class="startup-status-mode">View only</span>
   </aside>
@@ -28,8 +31,7 @@ defineProps<{
 .startup-status-mode { margin-left: auto; flex-shrink: 0; padding: var(--space-1) var(--space-2); border: 1px solid var(--line); border-radius: 3px 5px 4px 2px; background: var(--soft); font-size: .7rem; white-space: nowrap; }
 .startup-status-error { color: var(--red); align-items: start; }
 .startup-status-error .startup-status-mark { color: var(--red); }
-.startup-status-copy details { margin-top: var(--space-1); color: var(--muted); }
-.startup-status-copy summary { cursor: pointer; }
+.startup-error-detail { color: var(--muted); }
 .startup-status-copy p { margin: var(--space-1) 0 0; overflow-wrap: anywhere; }
 .startup-screen { width: auto; margin: 0; padding: var(--space-5); gap: var(--space-5); font: 600 18px/1.4 system-ui, sans-serif; }
 </style>

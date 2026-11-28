@@ -1,4 +1,4 @@
-import { expect, test, type Browser, type Page } from "./support/coverage"
+import { expect, test, type Page } from "./support/coverage"
 import { ensureJobSearchWorkspace } from "./support/workspaces"
 
 async function inviteEditor(host: Page, guest: Page) {
@@ -17,17 +17,8 @@ async function inviteEditor(host: Page, guest: Page) {
 }
 
 async function selectMember(dialog: ReturnType<Page["getByRole"]>, text: string) {
-  const member = dialog.getByRole("list", { name: "Mesh members" }).getByRole("button").filter({ hasText: text }).first()
+  const member = dialog.locator(".mesh-member").filter({ hasText: text }).first()
   await expect(member).toBeVisible({ timeout: 30_000 })
-  if (await member.getAttribute("aria-pressed") !== "true") await member.click()
-}
-
-async function addLead(page: Page, company: string) {
-  await page.getByRole("button", { name: /Add lead to/ }).first().click()
-  await page.getByLabel("Company *").fill(company)
-  await page.getByLabel("Role *").fill("Engineer")
-  await page.getByRole("button", { name: "Create item" }).click()
-  await page.getByRole("button", { name: "Close detail" }).click()
 }
 
 test("Given an owner names an editor successor, when the editor claims succession, then every peer accepts the new owner", async ({ page, browser }) => {
@@ -95,11 +86,9 @@ test("Given editor quorum recovery, when a majority votes, then one vote stays p
     await expect(secondDialog.getByText("Editor quorum: 2 of 2.")).toBeVisible({ timeout: 30_000 })
     for (const dialog of [firstDialog, secondDialog]) {
 
-      const otherEditor = dialog.getByRole("list", { name: "Mesh members" }).getByRole("button")
-        .filter({ hasText: "editor", hasNotText: "You" }).first()
+      const otherEditor = dialog.locator(".mesh-member").filter({ hasText: "editor", hasNotText: "You" }).first()
       await expect(otherEditor).toBeVisible({ timeout: 30_000 })
-      await otherEditor.click()
-      await expect(dialog.getByLabel("Selected mesh member").getByText("Connected to this tab")).toBeVisible({ timeout: 30_000 })
+      await expect(otherEditor.getByText("Connected to this tab", { exact: true })).toBeVisible({ timeout: 30_000 })
     }
     await page.close()
 
@@ -110,12 +99,9 @@ test("Given editor quorum recovery, when a majority votes, then one vote stays p
     await expect(firstDialog.getByText(/^Vote recorded for /)).toBeVisible()
     await expect(firstDialog.getByRole("button", { name: /^Vote for / })).toHaveCount(0)
 
-    const candidate = secondDialog.getByRole("list", { name: "Mesh members" }).getByRole("button")
-      .filter({ hasText: "editor", hasNotText: "You" }).first()
+    const candidate = secondDialog.locator(".mesh-member").filter({ hasText: "editor", hasNotText: "You" }).first()
     await expect(candidate).toBeVisible({ timeout: 30_000 })
-    if (await candidate.getAttribute("aria-pressed") !== "true") await candidate.click()
-
-    await secondDialog.getByRole("button", { name: /^Vote for / }).click()
+    await candidate.getByRole("button", { name: /^Vote for / }).click()
 
     await expect(firstDialog.getByRole("button", { name: "Claim ownership" })).toBeVisible({ timeout: 30_000 })
     await firstDialog.getByRole("button", { name: "Claim ownership" }).click()

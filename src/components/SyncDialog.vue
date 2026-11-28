@@ -116,9 +116,7 @@ const invitationChoices = computed(() => (props.availableWorkspaces ?? []).map(w
 const isEnrollmentHost = computed(
   () => props.step === "enroll-host" || props.step === "enroll-host-pending",
 )
-const selectedMemberId = ref("")
 const confirmingRemoval = ref("")
-watch(selectedMemberId, () => { confirmingRemoval.value = "" })
 const rejectedSource = computed(() => {
   const diagnostic = props.meshDiagnostic ?? ""
   const source = diagnostic.match(/^Workspace .+ from ([A-Za-z0-9_-]{8,})\s*:/)?.[1]
@@ -135,7 +133,6 @@ const keepLocalCopy = ref(true)
 const confirmingReconnect = ref(false)
 const reconnectCancelled = ref(false)
 watch(() => props.step, () => { reconnectCancelled.value = false })
-const selectedMember = computed(() => peopleMembers.value.find(member => member.personId === selectedMemberId.value))
 const peopleMembers = computed(() => (props.meshMembers ?? []).filter(member => !member.deviceList.length || !member.deviceList.every(device => isKeeper(device.userAgent))).map(member => {
   const deviceList = member.deviceList.filter(device => !isKeeper(device.userAgent))
   if (member.self) for (const device of props.blindReplication?.registeredDevices.value ?? []) {
@@ -147,11 +144,11 @@ const peopleMembers = computed(() => (props.meshMembers ?? []).filter(member => 
     onlineDevices: activeDevices.filter(device => device.online).length,
     online: activeDevices.some(device => device.online), reconnecting: activeDevices.some(device => device.reconnecting) }
 }))
+watch(peopleMembers, members => {
+  if (confirmingRemoval.value && !members.some(member => member.personId === confirmingRemoval.value)) confirmingRemoval.value = ""
+}, { immediate: true })
 const removedDeviceRecords = computed(() => props.myDeviceRemoval?.jobs.value.filter(myDeviceRemovalComplete) ?? [])
 
-watch(peopleMembers, members => {
-  if (!members.some(member => member.personId === selectedMemberId.value)) selectedMemberId.value = ""
-}, { immediate: true })
 const now = ref(Date.now())
 let clock: ReturnType<typeof setInterval> | undefined
 onMounted(() => { clock = setInterval(() => { now.value = Date.now() }, 500) })
@@ -178,11 +175,6 @@ function toggleWorkspace(id: string) {
   }
 }
 
-function reviewRejectedSource() {
-  if (!rejectedSource.value?.member) return
-  selectedMemberId.value = rejectedSource.value.member.personId
-}
-
 const guestWorkspaces = computed(() => {
   if (props.invitationWorkspaces && props.invitationWorkspaces.length > 0) {
     return props.invitationWorkspaces
@@ -198,6 +190,14 @@ function selectPairingLink(event: FocusEvent | MouseEvent) {
 }
 
 function deviceConnectionLabel(device: { deviceId: string; online: boolean; reconnecting: boolean }) { return device.deviceId === props.localDeviceId ? "Open in this tab" : device.online ? "Connected to this tab" : device.reconnecting ? "Checking connection" : "No connection" }
+function reviewRejectedSource(trigger: EventTarget | null) {
+  const personId = rejectedSource.value?.member?.personId
+  if (!personId) return
+  const people = (trigger as HTMLElement | null)?.closest(".sync-people")
+  const card = people?.querySelector<HTMLElement>(`.mesh-member[data-person-id="${CSS.escape(personId)}"]`)
+  card?.scrollIntoView({ block: "nearest" })
+  card?.focus()
+}
 </script>
 
 <template>
@@ -234,90 +234,88 @@ function deviceConnectionLabel(device: { deviceId: string; online: boolean; reco
             <template v-else> Source device {{ rejectedSource.source }}.</template>
           </p>
           <p>This board kept its accepted data. The source still has rejected changes. Removing its access stops attempts for this workspace; review its local copy first if needed.</p>
-          <button v-if="rejectedSource.member" class="button" type="button" @click="reviewRejectedSource">Review source device</button>
+          <button v-if="rejectedSource.member" class="button" type="button" @click="reviewRejectedSource($event.currentTarget)">Review source device</button>
           <p v-else>Source device is not currently listed among known members.</p>
         </section>
         <p v-else-if="networkOnline !== false && meshDiagnostic && (meshMembers || []).some(member => !member.self)" class="sync-error" role="status">{{ workspaceConnected ? "Sync issue:" : "Reconnect:" }} {{ meshDiagnostic }}</p>
         <div class="sync-participant-browser">
         <div class="mesh-member-list" role="list" aria-label="Mesh members">
-          <button
+          <article
             v-for="member in peopleMembers"
             :key="member.personId"
             :data-person-id="member.personId"
             class="mesh-member"
-            :class="{ 'is-selected': selectedMemberId === member.personId }"
-            type="button"
-            :aria-pressed="selectedMemberId === member.personId"
-            :aria-expanded="selectedMemberId === member.personId"
-            @click="selectedMemberId = selectedMemberId === member.personId ? '' : member.personId"
+            tabindex="-1"
           >
+            <div class="mesh-member-summary">
             <ParticipantAvatar :person-id="member.personId" :avatar-data="memberAvatars?.[member.personId]" /><span class="mesh-member-presence" :class="member.online ? 'is-online' : member.reconnecting ? 'is-reconnecting' : 'is-offline'" aria-hidden="true"></span>
             <span class="mesh-member-name"><strong>{{ member.name }}</strong><small>{{ member.devices }} {{ member.devices === 1 ? 'device' : 'devices' }}{{ member.self ? ' · You' : '' }}</small>
               <span class="mesh-member-role">{{ member.role }}{{ member.personId === succession?.successorPersonId ? ' · Named successor' : '' }}</span>
             </span>
-          </button>
-          <p v-if="!peopleMembers.length" class="mesh-member-empty">No people connected to this board.</p>
-        </div>
-
-        <section v-if="selectedMember" class="mesh-member-action" aria-label="Selected mesh member">
-          <strong>{{ selectedMember.name }}</strong>
-          <ul class="mesh-device-list" role="list" :aria-label="`Devices for ${selectedMember.name}`">
-            <li v-for="device in selectedMember.deviceList" :key="device.deviceId" class="mesh-device">
+            </div>
+        <section class="mesh-member-action" :aria-label="`Details and actions for ${member.name}`">
+          <ul class="mesh-device-list" role="list" :aria-label="`Devices for ${member.name}`">
+            <li v-for="device in member.deviceList" :key="device.deviceId" class="mesh-device">
               <div class="mesh-device-head">
                 <span class="mesh-device-presence" :class="device.online ? 'is-online' : device.reconnecting ? 'is-reconnecting' : 'is-offline'" aria-hidden="true"></span>
                 <strong>{{ deviceDisplayName(device) }}</strong>
               </div>
               <div class="mesh-device-actions">
                 <small class="mesh-device-status">{{ deviceConnectionLabel(device) }}</small>
-                <MyDeviceRemovalControl v-if="selectedMember.self && device.deviceId !== localDeviceId && myDeviceRemoval"
+                <MyDeviceRemovalControl v-if="member.self && device.deviceId !== localDeviceId && myDeviceRemoval"
                   :device-id="device.deviceId" :name="deviceDisplayName(device)" :workspace-id="activeWorkspaceId" :controller="myDeviceRemoval" />
-                <DeviceRemovalControl v-else-if="!selectedMember.self && device.deviceId !== localDeviceId && canManageMesh"
-                  :person-id="selectedMember.personId" :device-id="device.deviceId" :name="deviceDisplayName(device)" :active-workspace-id="activeWorkspaceId"
+                <DeviceRemovalControl v-else-if="!member.self && device.deviceId !== localDeviceId && canManageMesh"
+                  :person-id="member.personId" :device-id="device.deviceId" :name="deviceDisplayName(device)" :active-workspace-id="activeWorkspaceId"
                   :removable-device-workspaces="removableDeviceWorkspaces" :remove-device="removeDevice" />
               </div>
               <div class="mesh-device-details">
                 <small>{{ device.description || 'Browser / OS unknown' }}</small>
                 <code>{{ device.deviceId }}</code>
-                <small v-if="device.tabs">{{ device.tabs }} known {{ device.tabs === 1 ? 'browser session' : 'browser sessions' }}</small>
-                <small v-if="device.lastSeen && !device.online && !device.reconnecting">Last seen {{ new Date(device.lastSeen).toLocaleString() }}</small>
+                <small v-if="device.tabs">{{ device.tabs }} known {{ device.tabs === 1 ? 'browser session' : 'browser sessions' }}</small><small v-if="device.lastSeen && !device.online && !device.reconnecting">Last seen {{ new Date(device.lastSeen).toLocaleString() }}</small>
                 <small v-if="device.tabs">Session counts may include closed tabs.</small>
               </div>
             </li>
           </ul>
-          <details v-if="selectedMember.self && removedDeviceRecords.length" class="removed-device-history">
-            <summary>Removed device records ({{ removedDeviceRecords.length }})</summary>
+          <div v-if="member.self && removedDeviceRecords.length" class="removed-device-history">
+            <strong>Removed device records ({{ removedDeviceRecords.length }})</strong>
             <p class="dialog-copy">Kept separately from active devices on this browser. Signed workspace and server revocations remain authoritative; catalog records on other devices can still contain this device.</p>
             <div v-for="record in removedDeviceRecords" :key="record.deviceId" class="mesh-device">
               <strong>{{ deviceDisplayName(record) }}</strong><code>{{ record.deviceId.slice(0, 8) }}</code>
               <MyDeviceRemovalControl v-if="myDeviceRemoval" :device-id="record.deviceId" :name="deviceDisplayName(record)" :workspace-id="activeWorkspaceId" :controller="myDeviceRemoval" />
             </div>
-          </details>
-          <OwnershipRecoveryPanel :members="peopleMembers" :selected-person-id="selectedMemberId" :has-mesh="hasMesh" :succession="succession"
+          </div>
+          <OwnershipRecoveryPanel mode="member" :members="peopleMembers" :selected-person-id="member.personId" :has-mesh="hasMesh" :succession="succession"
             :current-role="currentRole" :current-person-id="currentPersonId" :can-manage-mesh="canManageMesh" :can-claim-succession="canClaimSuccession"
             @set-successor="emit('setSuccessor', $event)" @vote-successor="emit('voteSuccessor', $event)" @claim-succession="emit('claimSuccession')" />
-          <button v-if="canManageMesh && (selectedMember.role === 'editor' || selectedMember.role === 'visitor')" class="button" type="button" @click="emit('renewPeerAccess', selectedMember.personId)">Refresh access</button>
-          <button v-if="canManageMesh && selectedMember.role === 'visitor'" class="button" type="button" @click="emit('promotePeer', selectedMember.personId)">Make editor</button>
-          <p v-if="canManageMesh && selectedMember.role !== 'owner' && !selectedMember.online" class="dialog-copy">This member must be online before ownership can move.</p>
-          <p v-else-if="canManageMesh && selectedMember.role !== 'owner'" class="dialog-copy">They become owner. You keep editor access.</p>
+          <button v-if="canManageMesh && (member.role === 'editor' || member.role === 'visitor')" class="button" type="button" @click="emit('renewPeerAccess', member.personId)">Refresh access</button>
+          <button v-if="canManageMesh && member.role === 'visitor'" class="button" type="button" @click="emit('promotePeer', member.personId)">Make editor</button>
+          <p v-if="canManageMesh && member.role !== 'owner' && !member.online" class="dialog-copy">This member must be online before ownership can move.</p>
+          <p v-else-if="canManageMesh && member.role !== 'owner'" class="dialog-copy">They become owner. You keep editor access.</p>
           <button
-            v-if="canManageMesh && selectedMember.role !== 'owner'"
+            v-if="canManageMesh && member.role !== 'owner'"
             class="button button-danger"
             type="button"
-            :disabled="!selectedMember.online || Boolean(transferringOwnership)"
-            @click="emit('transferOwnership', selectedMember.personId)"
-          >{{ transferringOwnership === selectedMember.personId ? 'Transferring…' : 'Transfer ownership' }}</button>
-          <button v-if="canManageMesh && !selectedMember.self && selectedMember.role !== 'owner' && !confirmingRemoval" class="button button-danger" type="button"
-            :disabled="Boolean(revokingPersonId)" @click="confirmingRemoval = selectedMember.personId">Remove participant</button>
-          <section v-if="canManageMesh && !selectedMember.self && selectedMember.role !== 'owner' && confirmingRemoval === selectedMember.personId" class="mesh-member-action" aria-label="Remove participant confirmation">
-            <p>Remove {{ selectedMember.name }} and all their devices from {{ invitationWorkspaceTitle || 'this workspace' }}? Other workspaces are kept. Existing copies cannot be erased.</p>
+            :disabled="!member.online || Boolean(transferringOwnership)"
+            @click="emit('transferOwnership', member.personId)"
+          >{{ transferringOwnership === member.personId ? 'Transferring…' : 'Transfer ownership' }}</button>
+          <button v-if="canManageMesh && !member.self && member.role !== 'owner' && confirmingRemoval !== member.personId" class="button button-danger" type="button"
+            :disabled="Boolean(revokingPersonId)" @click="confirmingRemoval = member.personId">Remove participant</button>
+          <section v-if="canManageMesh && !member.self && member.role !== 'owner' && confirmingRemoval === member.personId" class="mesh-member-action" aria-label="Remove participant confirmation">
+            <p>Remove {{ member.name }} and all their devices from {{ invitationWorkspaceTitle || 'this workspace' }}? Other workspaces are kept. Existing copies cannot be erased.</p>
             <div class="dialog-actions">
               <button class="button button-danger" type="button" :disabled="Boolean(revokingPersonId)" @click="emit('revokePerson', confirmingRemoval)">{{ revokingPersonId ? 'Removing…' : 'Remove participant and all devices' }}</button>
               <button class="button button-quiet" type="button" :disabled="Boolean(revokingPersonId)" @click="confirmingRemoval = ''">Cancel</button>
             </div>
           </section>
         </section>
+          </article>
+          <p v-if="!peopleMembers.length" class="mesh-member-empty">No people connected to this board.</p>
         </div>
-        <div class="dialog-actions sync-primary-actions">
+        </div>
+        <OwnershipRecoveryPanel mode="board" :members="peopleMembers" :has-mesh="hasMesh" :succession="succession"
+          :current-role="currentRole" :current-person-id="currentPersonId" :can-manage-mesh="canManageMesh" :can-claim-succession="canClaimSuccession"
+          @set-successor="emit('setSuccessor', $event)" @vote-successor="emit('voteSuccessor', $event)" @claim-succession="emit('claimSuccession')" />
+     <div class="dialog-actions sync-primary-actions">
           <button v-if="currentRole === 'editor' || currentRole === 'visitor'" class="button" type="button" @click="emit('startOwnerReconnect')">Connect owner device</button>
           <button v-if="canManageMesh" class="button" type="button" @click="emit('selectSyncWorkspace')">Add someone</button>
           <button class="button" type="button" @click="emit('selectSyncAll')">Add my device</button>

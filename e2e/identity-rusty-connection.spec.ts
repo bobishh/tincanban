@@ -37,9 +37,8 @@ test("Given a signed-in board owner, when approving Add Rusty in Identity, then 
   try {
     await page.getByRole("button", { name: "Sync", exact: true }).click()
     const storage = page.getByRole("region", { name: "Rusty", exact: true })
-    await storage.getByRole("button", { name: "Add Rusty", exact: true }).click()
     await storage.getByLabel("Address", { exact: true }).fill(rusty.origin)
-    await storage.getByRole("button", { name: "Connect", exact: true }).click()
+    await storage.getByRole("button", { name: "Add Rusty", exact: true }).click()
     await page.getByRole("heading", { name: "Authorize app device" }).waitFor()
     await page.getByLabel("Allow this app device and add the listed verified Rusty service keys to the shared Identity catalog.").check()
     await page.getByRole("button", { name: "Approve device and link services", exact: true }).click()

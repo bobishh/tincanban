@@ -14,7 +14,19 @@ test("Given automatic live sync, when Sync opens, then participants and storage 
   await page.getByRole("button", { name: "Sync", exact: true }).click()
   const dialog = page.getByRole("dialog", { name: "Device sync" })
   await expect(dialog.getByRole("list", { name: "Mesh members" })).toBeVisible()
+  await expect(dialog.getByRole("region", { name: /^Details and actions for / }).first()).toBeVisible()
+  await expect(dialog.getByRole("region", { name: "Persistent storage" }).getByRole("button", { name: "Add Rusty", exact: true })).toBeVisible()
   await expect(dialog.getByRole("button", { name: /(?:Start|Stop) live sync/ })).toHaveCount(0)
+})
+
+test("Given identity settings, when Mesh relay is visible, then relay controls need no disclosure click", async ({ page }) => {
+  await page.goto("/")
+  await page.getByRole("button", { name: "Settings", exact: true }).click()
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true })
+  await settings.getByRole("tab", { name: "Identity", exact: true }).click()
+  const form = settings.getByRole("form", { name: "Mesh relay" })
+  await expect(form.getByLabel("Relay mode")).toBeVisible()
+  await expect(form.getByRole("button", { name: "Save and reload" })).toBeVisible()
 })
 
 test("Given Device sync shows an invalid-link failure, when it renders recovery actions, then Dismiss remains and Close is not duplicated", async ({ page }) => {

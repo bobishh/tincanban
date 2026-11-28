@@ -89,55 +89,51 @@ async function restore(hash: string) {
     <p v-if="showExternalError" class="causal-review-error" role="alert">{{ error }}</p>
     <button v-if="showExternalError" class="button button-small" type="button"
       aria-label="Dismiss review error" @click="dismissedExternalError = error">Dismiss</button>
-    <details :open="Boolean(showExternalError)">
-      <summary>{{ activeChanges.length ? `${activeChanges.length} workspace changes need review` : 'Workspace access update needs retry' }}</summary>
-      <ul class="causal-review-list">
-        <li v-for="change in activeChanges" :key="change.hash">
-          <div><strong>{{ change.action }}</strong><span>{{ change.resolved ? 'Authorized change saved' : change.status.type === 'pending' ? 'Waiting for dependency' : 'Quarantined' }}</span></div>
-          <small>{{ change.personId ?? change.actor }} · {{ change.deviceId ?? 'Unknown device' }} · {{ reviewTime(change.time) }}</small>
-          <CopyableCode :value="change.hash" label="Change hash" />
-          <p>{{ change.status.reason }}</p>
-          <ul v-if="change.preview.length" class="causal-review-preview" aria-label="Draft field changes">
-            <li v-for="(line, index) in change.preview" :key="index">{{ line }}</li>
-          </ul>
-          <p v-else-if="change.status.type === 'pending'">Waiting for dependencies to be available and authorized.</p>
-          <button v-if="canReview && change.status.type === 'quarantined'" class="button button-small" type="button"
-            :disabled="Boolean(busyHash) || showExternalError" @click="review(change.hash)">
-            {{ busyHash === change.hash ? 'Creating authorized change…' : 'Create authorized change from this review' }}
-          </button>
-          <button class="button button-small" type="button" :disabled="Boolean(busyHash)" @click="dismiss(change.hash)">
-            Dismiss review
-          </button>
-        </li>
-      </ul>
-    </details>
+    <h2 v-if="activeChanges.length" class="causal-review-heading">{{ activeChanges.length === 1 ? '1 workspace change needs review' : `${activeChanges.length} workspace changes need review` }}</h2>
+    <ul v-if="activeChanges.length" class="causal-review-list">
+      <li v-for="change in activeChanges" :key="change.hash">
+        <div><strong>{{ change.action }}</strong><span>{{ change.resolved ? 'Authorized change saved' : change.status.type === 'pending' ? 'Waiting for dependency' : 'Quarantined' }}</span></div>
+        <small>{{ change.personId ?? change.actor }} · {{ change.deviceId ?? 'Unknown device' }} · {{ reviewTime(change.time) }}</small>
+        <CopyableCode :value="change.hash" label="Change hash" />
+        <p>{{ change.status.reason }}</p>
+        <ul v-if="change.preview.length" class="causal-review-preview" aria-label="Draft field changes">
+          <li v-for="(line, index) in change.preview" :key="index">{{ line }}</li>
+        </ul>
+        <p v-else-if="change.status.type === 'pending'">Waiting for dependencies to be available and authorized.</p>
+        <button v-if="canReview && change.status.type === 'quarantined'" class="button button-small" type="button"
+          :disabled="Boolean(busyHash) || showExternalError" @click="review(change.hash)">
+          {{ busyHash === change.hash ? 'Creating authorized change…' : 'Create authorized change from this review' }}
+        </button>
+        <button class="button button-small" type="button" :disabled="Boolean(busyHash)" @click="dismiss(change.hash)">
+          Dismiss review
+        </button>
+      </li>
+    </ul>
   </section>
   <div v-if="actionError && !actionErrorDismissed" class="causal-review-save-error">
     <p role="alert" class="causal-review-error">{{ actionError }}</p>
     <button class="button button-small" type="button" aria-label="Dismiss review error" @click="actionErrorDismissed = true">Dismiss error</button>
   </div>
   <section v-if="historyChanges.length" class="causal-review-history" aria-label="Workspace review history">
-    <details>
-      <summary>{{ historyChanges.length }} change{{ historyChanges.length === 1 ? '' : 's' }} in review history</summary>
-      <ul class="causal-review-list">
-        <li v-for="change in historyChanges" :key="change.hash">
-          <div><strong>{{ change.action }}</strong><span>{{ change.resolved ? 'Authorized change saved' : change.status.type === 'pending' ? 'Waiting for dependency' : 'Quarantined' }}</span></div>
-          <small>{{ change.personId ?? change.actor }} · {{ change.deviceId ?? 'Unknown device' }} · {{ reviewTime(change.time) }}</small>
-          <CopyableCode :value="change.hash" label="Change hash" />
-          <p>{{ change.status.reason }}</p>
-          <ul v-if="change.preview.length" class="causal-review-preview" aria-label="Draft field changes">
-            <li v-for="(line, index) in change.preview" :key="index">{{ line }}</li>
-          </ul>
-          <button v-if="!change.resolved" class="button button-small" type="button" :disabled="Boolean(busyHash)" @click="restore(change.hash)">Restore review</button>
-          <button v-if="temporaryDismissed.has(change.hash) && !change.resolved" class="button button-small" type="button"
-            :disabled="Boolean(busyHash)" @click="dismiss(change.hash)">Retry save dismissal</button>
-          <button v-if="canReview && change.status.type === 'quarantined' && !change.resolved" class="button button-small" type="button"
-            :disabled="Boolean(busyHash) || showExternalError" @click="review(change.hash)">
-            {{ busyHash === change.hash ? 'Creating authorized change…' : 'Create authorized change from this review' }}
-          </button>
-        </li>
-      </ul>
-    </details>
+    <h2 class="causal-review-heading">Workspace review history</h2>
+    <ul class="causal-review-list">
+      <li v-for="change in historyChanges" :key="change.hash">
+        <div><strong>{{ change.action }}</strong><span>{{ change.resolved ? 'Authorized change saved' : change.status.type === 'pending' ? 'Waiting for dependency' : 'Quarantined' }}</span></div>
+        <small>{{ change.personId ?? change.actor }} · {{ change.deviceId ?? 'Unknown device' }} · {{ reviewTime(change.time) }}</small>
+        <CopyableCode :value="change.hash" label="Change hash" />
+        <p>{{ change.status.reason }}</p>
+        <ul v-if="change.preview.length" class="causal-review-preview" aria-label="Draft field changes">
+          <li v-for="(line, index) in change.preview" :key="index">{{ line }}</li>
+        </ul>
+        <button v-if="!change.resolved" class="button button-small" type="button" :disabled="Boolean(busyHash)" @click="restore(change.hash)">Restore review</button>
+        <button v-if="temporaryDismissed.has(change.hash) && !change.resolved" class="button button-small" type="button"
+          :disabled="Boolean(busyHash)" @click="dismiss(change.hash)">Retry save dismissal</button>
+        <button v-if="canReview && change.status.type === 'quarantined' && !change.resolved" class="button button-small" type="button"
+          :disabled="Boolean(busyHash) || showExternalError" @click="review(change.hash)">
+          {{ busyHash === change.hash ? 'Creating authorized change…' : 'Create authorized change from this review' }}
+        </button>
+      </li>
+    </ul>
   </section>
 </template>
 
@@ -145,7 +141,7 @@ async function restore(hash: string) {
 .causal-review-banner { margin: 0 var(--space-4) var(--space-3); padding: var(--space-3) var(--space-4); border: 1px solid var(--warning, #9a6b12); border-radius: 10px; background: var(--surface, white); }
 .causal-review-history { margin: 0 var(--space-4) var(--space-3); }
 .causal-review-save-error { margin: 0 var(--space-4) var(--space-3); padding: var(--space-2) var(--space-3); border-left: 3px solid var(--danger, #9b2c2c); }
-.causal-review-banner summary { cursor: pointer; font-weight: 700; }
+.causal-review-heading { margin: 0; font-size: 1rem; }
 .causal-review-list { display: grid; gap: var(--space-3); padding-left: var(--space-4); }
 .causal-review-list li { display: grid; gap: var(--space-1); }
 .causal-review-list li > div:first-child { display: flex; gap: var(--space-3); align-items: baseline; }

@@ -6,7 +6,6 @@ for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 900 })
     await page.goto("/")
     await ensureJobSearchWorkspace(page)
-    if (width < 768) await page.getByRole("button", { name: "Filters", exact: true }).click()
     const workMode = page.getByRole("group", { name: "Filters" }).getByRole("combobox", { name: "Work mode", exact: true })
     const remote = workMode.getByRole("option", { name: "Remote", exact: true })
     const remoteId = await remote.getAttribute("value")

@@ -6,7 +6,6 @@ test("Given relay settings, when saving valid explicit relay addresses, then kee
   await page.getByRole("button", { name: "Settings", exact: true }).click()
   const settings = page.getByRole("dialog", { name: "Settings", exact: true })
   await settings.getByRole("tab", { name: "Identity", exact: true }).click()
-  await settings.getByText("Mesh relay", { exact: true }).click()
   const form = settings.getByRole("form", { name: "Mesh relay" })
   await form.getByLabel("Relay mode").selectOption("custom")
   await form.getByRole("textbox", { name: "Relay URLs", exact: true }).fill("http://private-relay.invalid")
@@ -18,7 +17,6 @@ test("Given relay settings, when saving valid explicit relay addresses, then kee
   await Promise.all([page.waitForEvent("domcontentloaded"), form.getByRole("button", { name: "Save and reload" }).click()])
   await page.getByRole("button", { name: "Settings", exact: true }).click()
   await settings.getByRole("tab", { name: "Identity", exact: true }).click()
-  await settings.getByText("Mesh relay", { exact: true }).click()
   await expect(form.getByLabel("Relay mode")).toHaveValue("custom")
   await expect(form.getByRole("textbox", { name: "Relay URLs", exact: true })).toHaveValue(allowedRelays)
 })
@@ -40,7 +38,6 @@ test("Given Rusty-only relay settings, when Rusty advertises a relay, then save 
     await page.getByRole("button", { name: "Settings", exact: true }).click()
     const settings = page.getByRole("dialog", { name: "Settings", exact: true })
     await settings.getByRole("tab", { name: "Identity", exact: true }).click()
-    await settings.getByText("Mesh relay", { exact: true }).click()
     return settings.getByRole("form", { name: "Mesh relay" })
   }
   const form = await open()

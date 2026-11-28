@@ -290,9 +290,8 @@ async function connectBlindRusty(page: Page, origin: string): Promise<void> {
   await page.getByRole("button", { name: "Sync", exact: true }).click()
 
   const panel = page.getByRole("region", { name: "Rusty", exact: true })
-  await panel.getByRole("button", { name: "Add Rusty", exact: true }).click()
   await panel.getByLabel("Address", { exact: true }).fill(origin)
-  await panel.getByRole("button", { name: "Connect", exact: true }).click()
+  await panel.getByRole("button", { name: "Add Rusty", exact: true }).click()
   await expect(panel.locator(":scope > .rusty-connections").getByText("Synced", { exact: true })).toBeVisible({ timeout: 30_000 })
 }
 

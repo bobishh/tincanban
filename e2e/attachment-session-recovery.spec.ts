@@ -311,9 +311,8 @@ test("Given an owner with two archived history generations, when adding my phone
     const host = source.getByRole("dialog", { name: /^(Device sync|Settings)$/ })
 
     const panel = host.getByRole("region", { name: "Rusty", exact: true })
-    await panel.getByRole("button", { name: "Add Rusty", exact: true }).click()
     await panel.getByLabel("Address", { exact: true }).fill(rusty.origin)
-    await panel.getByRole("button", { name: "Connect", exact: true }).click()
+    await panel.getByRole("button", { name: "Add Rusty", exact: true }).click()
     await expect(panel.locator(":scope > .rusty-connections").getByText("Synced", { exact: true })).toBeVisible({ timeout: 30_000 })
     await openSettingsFromSync(source, "Workspace")
     const maintenance = source.getByRole("dialog", { name: "Settings", exact: true }).getByRole("region", { name: "Workspace history" })
@@ -469,9 +468,8 @@ test("Given a compacted shared board, when its editor removes it offline, then d
     const ownerSync = owner.getByRole("dialog", { name: /^(Device sync|Settings)$/ })
 
     const rustyPanel = owner.getByRole("region", { name: "Rusty", exact: true })
-    await rustyPanel.getByRole("button", { name: "Add Rusty", exact: true }).click()
     await rustyPanel.getByLabel("Address", { exact: true }).fill(rusty.origin)
-    await rustyPanel.getByRole("button", { name: "Connect", exact: true }).click()
+    await rustyPanel.getByRole("button", { name: "Add Rusty", exact: true }).click()
     await expect(rustyPanel.locator(":scope > .rusty-connections").getByText("Synced", { exact: true })).toBeVisible({ timeout: 30_000 })
     await openSettingsFromSync(owner, "Workspace")
     const maintenance = ownerSync.getByRole("region", { name: "Workspace history" })

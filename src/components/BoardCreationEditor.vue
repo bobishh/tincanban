@@ -1,18 +1,16 @@
 <script setup lang="ts">
 import type { Preset } from "../domain/seeds"
 
-import { onMounted, ref, watch } from "vue"
+import { ref, watch } from "vue"
 import { createWorkspaceDoc } from "../domain/seeds"
 import { projectBoardSchema, type BoardSchemaDraft } from "../domain/schema"
 
 type CreationDraft = BoardSchemaDraft & { presetBindings: Record<string, string> }
 
 const props = defineProps<{ preset: Preset; modelValue: CreationDraft | null; disabled?: boolean }>()
-const emit = defineEmits<{ (event: "update:modelValue", value: CreationDraft): void }>()
+const emit = defineEmits<{ (event: "update:modelValue", value: CreationDraft | null): void }>()
 const draft = ref<CreationDraft>(props.modelValue ?? fromPreset(props.preset))
-const dirty = ref(false)
-const optionsExpanded = ref<string[]>([])
-const expandedFields = ref<string[]>([])
+const dirty = ref(props.modelValue !== null)
 
 function fromPreset(preset: Preset): CreationDraft {
   const doc = createWorkspaceDoc("creation-draft", "Board", "creation-owner", preset)
@@ -23,7 +21,6 @@ function fromPreset(preset: Preset): CreationDraft {
 function resetToPreset() {
   draft.value = fromPreset(props.preset)
   dirty.value = false
-  emit("update:modelValue", draft.value)
 }
 
 function markDirty() { dirty.value = true }
@@ -46,7 +43,6 @@ function addField() {
   markDirty()
   const field = { id: crypto.randomUUID(), title: "", valueType: "text" as const, required: false }
   draft.value.fields.push(field)
-  expandedFields.value.push(field.id)
 }
 function removeField(index: number) { markDirty(); draft.value.fields.splice(index, 1) }
 function addOption(field: CreationDraft["fields"][number]) {
@@ -64,22 +60,10 @@ function setFieldType(field: CreationDraft["fields"][number], value: string) {
   if (field.valueType === "select") field.options ??= []
   if (field.valueType === "number") { field.min ??= null; field.max ??= null }
 }
-function toggleField(id: string) {
-  expandedFields.value = expandedFields.value.includes(id)
-    ? expandedFields.value.filter(value => value !== id)
-    : [...expandedFields.value, id]
-}
-function toggleOptions(id: string) {
-  optionsExpanded.value = optionsExpanded.value.includes(id)
-    ? optionsExpanded.value.filter(value => value !== id)
-    : [...optionsExpanded.value, id]
-}
-
 watch(() => props.preset, () => {
   if (!dirty.value) resetToPreset()
 })
-watch(draft, value => emit("update:modelValue", value), { deep: true })
-onMounted(() => emit("update:modelValue", draft.value))
+watch([draft, dirty], ([value, modified]) => emit("update:modelValue", modified ? value : null), { deep: true })
 </script>
 
 <template>
@@ -113,29 +97,23 @@ onMounted(() => emit("update:modelValue", draft.value))
           <span class="sr-only">Field name</span>
           <input v-model="field.title" aria-label="Field name" />
         </label>
-        <button class="button button-quiet button-small" type="button" :aria-expanded="expandedFields.includes(field.id ?? '')" @click="toggleField(field.id ?? String(index))">{{ expandedFields.includes(field.id ?? '') ? 'Hide field details' : 'Edit field details' }}</button>
-        <template v-if="expandedFields.includes(field.id ?? '')">
-          <label>
-            <span>Field type</span>
-            <select :value="field.valueType" aria-label="Field type" @change="setFieldType(field, ($event.target as HTMLSelectElement).value)">
-              <option value="text">Text</option><option value="number">Number</option><option value="boolean">Yes or no</option>
-              <option value="select">Select</option><option value="url">URL</option><option value="date">Date</option><option value="datetime">Date and time</option>
-            </select>
-          </label>
-          <label v-if="field.valueType === 'text'"><span>Text format</span><select v-model="field.format" aria-label="Text format" @change="markDirty"><option :value="undefined">Plain text</option><option value="markdown">Markdown</option><option value="json">JSON</option><option value="code">Code</option></select></label>
-          <label class="creation-config-required"><input v-model="field.required" type="checkbox" aria-label="Required" /> Required</label>
-          <div v-if="field.valueType === 'select'" class="creation-config-options">
-            <button class="button button-quiet button-small" type="button" :aria-expanded="optionsExpanded.includes(field.id ?? '')" @click="toggleOptions(field.id ?? String(index))">{{ optionsExpanded.includes(field.id ?? '') ? 'Hide options' : 'Edit options' }}</button>
-            <div v-if="optionsExpanded.includes(field.id ?? '')" class="creation-config-options-list">
-              <div v-for="(option, optionIndex) in field.options ?? []" :key="option.id ?? optionIndex" class="creation-config-row">
-                <label><span class="sr-only">Option {{ optionIndex + 1 }}</span><input v-model="option.title" :aria-label="`Option ${optionIndex + 1}`" /></label>
-                <button class="button button-quiet button-small" type="button" :aria-label="`Remove option ${optionIndex + 1}`" @click="removeOption(field, optionIndex)">Remove</button>
-              </div>
-              <button class="button button-quiet button-small" type="button" @click="addOption(field)">Add option</button>
-            </div>
+        <label>
+          <span>Field type</span>
+          <select :value="field.valueType" aria-label="Field type" @change="setFieldType(field, ($event.target as HTMLSelectElement).value)">
+            <option value="text">Text</option><option value="number">Number</option><option value="boolean">Yes or no</option>
+            <option value="select">Select</option><option value="url">URL</option><option value="date">Date</option><option value="datetime">Date and time</option>
+          </select>
+        </label>
+        <label v-if="field.valueType === 'text'"><span>Text format</span><select v-model="field.format" aria-label="Text format" @change="markDirty"><option :value="undefined">Plain text</option><option value="markdown">Markdown</option><option value="json">JSON</option><option value="code">Code</option></select></label>
+        <label class="creation-config-required"><input v-model="field.required" type="checkbox" aria-label="Required" /> Required</label>
+        <div v-if="field.valueType === 'select'" class="creation-config-options">
+          <div v-for="(option, optionIndex) in field.options ?? []" :key="option.id ?? optionIndex" class="creation-config-row">
+            <label><span class="sr-only">Option {{ optionIndex + 1 }}</span><input v-model="option.title" :aria-label="`Option ${optionIndex + 1}`" /></label>
+            <button class="button button-quiet button-small" type="button" :aria-label="`Remove option ${optionIndex + 1}`" @click="removeOption(field, optionIndex)">Remove</button>
           </div>
-          <button class="button button-quiet button-small" type="button" :aria-label="`Remove field ${index + 1}`" @click="removeField(index)">Remove field</button>
-        </template>
+          <button class="button button-quiet button-small" type="button" @click="addOption(field)">Add option</button>
+        </div>
+        <button class="button button-quiet button-small creation-config-field-remove" type="button" :aria-label="`Remove field ${index + 1}`" @click="removeField(index)">Remove field</button>
       </section>
       <button class="button button-quiet button-small" type="button" @click="addField">Add field</button>
     </fieldset>
@@ -161,6 +139,6 @@ onMounted(() => emit("update:modelValue", draft.value))
 .creation-config-required { display: flex; align-items: center; gap: var(--space-2); min-height: var(--control-size-compact); font-size: .8rem; }
 .creation-config-required input { width: 18px; height: 18px; accent-color: var(--ink); }
 .creation-config-options { grid-column: 1 / -1; display: grid; gap: var(--space-2); }
-.creation-config-options-list { display: grid; gap: var(--space-2); min-width: 0; }
+.creation-config-field-remove { grid-column: 1 / -1; justify-self: start; }
 @media (max-width: 520px) { .creation-config-field { grid-template-columns: minmax(0, 1fr); } .creation-config-field > label:not(.creation-config-required) { grid-column: auto; } .creation-config-options { grid-column: auto; } .creation-config-column-row { grid-template-columns: minmax(0, 1fr) auto; } .creation-config-column-row > label { grid-column: 1 / -1; } .creation-config-order { grid-column: 1; } .creation-config-column-remove { grid-column: 2; } }
 </style>

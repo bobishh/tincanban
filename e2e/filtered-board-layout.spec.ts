@@ -126,7 +126,6 @@ test("Given a fresh desktop board, when filtering, searching, and moving a card,
 test("Given a mobile status filter, when one column remains then it uses the screen without redundant navigation", async ({ page }, testInfo) => {
   await createBoard(page)
   await page.setViewportSize({ width: 390, height: 844 })
-  await page.getByRole("button", { name: /^Filters/ }).click()
   await page.getByRole("group", { name: "Filters" }).getByRole("combobox", { name: "Status", exact: true }).selectOption({ label: "Doing" })
   await expect(page.locator(".board > .column")).toHaveCount(1)
   await expect(page.getByRole("navigation", { name: "Board columns" })).toHaveCount(0)

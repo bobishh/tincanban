@@ -34,9 +34,8 @@ test("Given an expired Reflux participant, when the owner upgrades access throug
     await approveRustyForFixture(page, rusty.origin)
     await page.getByRole("button", { name: "Sync", exact: true }).click()
     const panel = page.getByRole("region", { name: "Rusty", exact: true })
-    await panel.getByRole("button", { name: "Add Rusty", exact: true }).click()
     await panel.getByLabel("Address", { exact: true }).fill(rusty.origin)
-    await panel.getByRole("button", { name: "Connect", exact: true }).click()
+    await panel.getByRole("button", { name: "Add Rusty", exact: true }).click()
     await Promise.race([
       panel.locator(":scope > .rusty-connections").getByText("Synced", { exact: true }).waitFor({ timeout: 45_000 }),
       panel.getByRole("alert").waitFor({ timeout: 45_000 }).then(async () => { throw new Error(await panel.getByRole("alert").innerText()) }),

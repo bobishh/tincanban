@@ -78,9 +78,8 @@ test("Given confirmed Rusty attachment coverage, when the source browser closes,
     await source.getByRole("button", { name: "Sync", exact: true }).click()
 
     const rustyPanel = source.getByRole("region", { name: "Rusty", exact: true })
-    await rustyPanel.getByRole("button", { name: "Add Rusty", exact: true }).click()
     await rustyPanel.getByLabel("Address", { exact: true }).fill(service.origin)
-    await rustyPanel.getByRole("button", { name: "Connect", exact: true }).click()
+    await rustyPanel.getByRole("button", { name: "Add Rusty", exact: true }).click()
     // First connection registers Identity and board scopes before uploading every attachment chunk.
     await expect(rustyPanel.locator(":scope > .rusty-connections").getByText("Synced", { exact: true }))
       .toBeVisible({ timeout: browserName === "webkit" ? 60_000 : 30_000 })
@@ -182,9 +181,8 @@ test("Given file uploads are unavailable, when a card is edited, then its metada
     await page.getByRole("button", { name: "Sync", exact: true }).click()
 
     const panel = page.getByRole("region", { name: "Rusty", exact: true })
-    await panel.getByRole("button", { name: "Add Rusty", exact: true }).click()
     await panel.getByLabel("Address", { exact: true }).fill(rusty.origin)
-    await panel.getByRole("button", { name: "Connect", exact: true }).click()
+    await panel.getByRole("button", { name: "Add Rusty", exact: true }).click()
     await expect(panel.locator(":scope > .rusty-connections").getByText("Synced", { exact: true })).toBeVisible({ timeout: 30_000 })
     await page.getByRole("dialog", { name: "Device sync" }).getByRole("button", { name: "Close", exact: true }).click()
     await open.click()
@@ -192,7 +190,6 @@ test("Given file uploads are unavailable, when a card is edited, then its metada
     await expect(status).toContainText("Rusty unavailable", { timeout: 30_000 })
     await expect(status).not.toContainText("Complete on Rusty")
     const before = metadataUploads
-    await detail.locator("summary").filter({ hasText: /^Quick note$/ }).click()
     await detail.getByRole("textbox", { name: "Quick note", exact: true }).fill("Card saves while file upload waits")
     await detail.getByRole("button", { name: "Add note", exact: true }).click()
     await expect(detail.getByRole("textbox", { name: "Quick note", exact: true })).toHaveValue("")

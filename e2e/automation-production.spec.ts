@@ -55,9 +55,8 @@ test.describe.serial("production automation proof", () => {
       await page.getByRole("button", { name: "Sync", exact: true }).click()
 
   const panel = page.getByRole("region", { name: "Rusty", exact: true })
+      await panel.getByLabel("Address", { exact: true }).fill(rustyOrigin)
       await panel.getByRole("button", { name: "Add Rusty", exact: true }).click()
-  await panel.getByLabel("Address", { exact: true }).fill(rustyOrigin)
-      await panel.getByRole("button", { name: "Connect", exact: true }).click()
       await expect(panel.locator(":scope > .rusty-connections").getByText("Synced", { exact: true })).toBeVisible({ timeout: 60_000 })
 
       const secrets = await workerSecrets()

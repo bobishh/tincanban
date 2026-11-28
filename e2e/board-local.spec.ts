@@ -97,15 +97,12 @@ test("Given several leads, when filters intersect, then only matching cards rema
   await expect(page.getByRole("button", { name: "Open VREY — Product" })).toHaveCount(0)
 })
 
-test("Given an iPhone 17e portrait viewport, when tincanban opens, then filters stay hidden until opened", async ({ page }) => {
+test("Given an iPhone 17e portrait viewport, when tincanban opens, then the status filter is immediately usable", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto("/")
 
   const filters = page.getByRole("group", { name: "Filters" })
-  await expect(filters).toBeHidden()
-  await page.getByRole("button", { name: "Filters", exact: true }).click()
-  await expect(filters).toBeVisible()
-
+  await expect(filters.getByRole("combobox", { name: "Status", exact: true })).toBeInViewport()
 
 })
 

@@ -125,13 +125,11 @@ input[type="radio"],
 .keeper-row,
 .keeper-code,
 .identity-login-card,
-.workspace-customize-toggle,
 .status-strip button,
 .component-row,
 .document-preview-text,
 .document-preview-message,
 .workspace-active-badge,
-.filters-toggle,
 .schema-field-item,
 input:not([type="checkbox"]):not([type="radio"]),
 select,
@@ -202,7 +200,6 @@ textarea) {
 
 .workspace-item-active,
 .workspace-preset,
-.workspace-customize-toggle,
 .document-preview-message {
   --ink-surface-0: url("/assets/ink-surface-0.svg?v=1#soft");
   --ink-focus-0: url("/assets/ink-focus-0.svg?v=3#soft");
@@ -215,7 +212,6 @@ textarea) {
 .template-item:hover,
 .template-item.active,
 .settings-nav-button.active,
-.mesh-member.is-selected,
 .keeper-row:hover,
 .keeper-code,
 .sync-checkbox-item:has(input:checked) {
@@ -289,13 +285,11 @@ textarea) {
 .keeper-row,
 .keeper-code,
 .identity-login-card,
-.workspace-customize-toggle,
 .status-strip button,
 .component-row,
 .document-preview-text,
 .document-preview-message,
 .workspace-active-badge,
-.filters-toggle,
 .schema-field-item,
 input:not([type="checkbox"]):not([type="radio"]),
 select,
@@ -380,8 +374,4 @@ input[type="radio"]:focus-visible {
   border-image-slice: 12 fill !important;
   border-image-width: 3.4px !important;
   border-image-outset: .7px !important;
-}
-
-.mesh-member.is-selected {
-  transform: none;
 }

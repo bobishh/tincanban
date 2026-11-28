@@ -150,7 +150,6 @@ for (const width of [390]) for (const fail of [false, true]) test(`Given a saved
   await page.evaluate(() => window.dispatchEvent(new Event("tincanban:finish-history-check")))
   if (fail) {
     await expect(page.getByRole("alert", { name: "Board status" })).toContainText("Saved board is view only")
-    await page.getByRole("alert", { name: "Board status" }).getByText("Details", { exact: true }).click()
     await expect(page.getByRole("alert", { name: "Board status" }).getByText(/History check failed/)).toBeInViewport()
     await expect(page.getByRole("alert", { name: "Board status" }).locator(".startup-status-mark")).toHaveText("!")
     expect(await page.getByRole("alert", { name: "Board status" }).locator(".startup-status-mark").evaluate(element => element.getAnimations({ subtree: true }).length)).toBe(0)
