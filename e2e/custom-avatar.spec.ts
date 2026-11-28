@@ -115,9 +115,10 @@ test("Given identity photo settings, when one crop is saved and another workspac
 
 test("Given a photo draft, when workspace projection fails, then profile stays saved and projection retries after reload", async ({ page }) => {
   await openAvatarSettings(page)
-  const input = page.getByLabel("Choose photo")
+  const photo = page.getByRole("region", { name: "Identity photo" })
+  const input = photo.getByLabel("Choose photo")
   await input.setInputFiles({ name: "broken.png", mimeType: "image/png", buffer: Buffer.from("not an image") })
-  await expect(page.getByRole("alert")).toContainText("could not be decoded")
+  await expect(page.getByRole("alert").filter({ hasText: "Photo could not be decoded" })).toBeVisible()
 
   await input.setInputFiles({ name: "portrait.png", mimeType: "image/png", buffer: await portraitFixture(page) })
   const crop = page.getByRole("dialog", { name: "Crop profile photo" })
