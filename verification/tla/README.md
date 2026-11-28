@@ -110,10 +110,25 @@ classifier; the browser regression must verify those.
 
 ## Startup admission and scope shutdown
 
-`SavedAdmission` binds local admission reuse to six finite dimensions: raw history,
-proofs, authority, projection heads, decisions and policy. Classification and atomic
-commit are assumptions backed by implementation tests. Mutants omit authority,
-ignore a race, accept remote checkpoint trust or publish local marker renewal.
+`SavedAdmission` binds local admission reuse to raw history, proofs, authority,
+projection heads, decisions, policy and the durable revision. A deployment changes
+the build independently of policy. Appending a verified delta updates the revision,
+heads and checkpoint atomically. Restart discards the in-flight check while retaining
+the last committed checkpoint. Classification and atomic storage are assumptions
+backed by implementation tests. Mutants omit authority, ignore a race, trust a
+remote checkpoint or publish local marker renewal.
+
+`OpenWorkspaceAccess` covers an editor's grant, a signed handover, and signed
+revocations on ancestor and concurrent branches. A saved view can omit a required
+control point. The former owner can revoke at or before the handover frontier,
+and the current owner can revoke on a visible concurrent branch.
+`sh scripts/check-sdk-core.sh` generates the graph using the SDK's pinned TLC,
+then checks every `Decide` edge against both real MetaMesh Rust access entry
+points with signed records and Automerge branches. The open-document entry point
+receives the control graph and empty snapshot bytes. The serialized entry point
+receives the full bytes. The native test covers the bounded policy decisions.
+Browser graph projection and IndexedDB persistence are covered by their own tests.
+
 `ScopeShutdown` distinguishes callback self-drain from drain under a mutation lock.
 Under weak fairness for serviceable callbacks, closing eventually frees the scope;
 its two unsafe variants must violate this temporal property. Neither model provides

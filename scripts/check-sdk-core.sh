@@ -23,12 +23,24 @@ if [ "$actual" != "$TOOLS_SHA256" ]; then
   exit 1
 fi
 
-for model in SessionImplementationStates DeliveryImplementationStates; do
+generate_graph() {
+  directory=$1
+  model=$2
   "$java" -Xmx1g -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
     -cleanup -deadlock -noGenerateSpecTE -metadir "$work/$model-state" -workers 2 \
     -dump dot,actionlabels "$work/$model.dot" \
-    -config "$sdk/formal/$model.cfg" "$sdk/formal/$model.tla"
+    -config "$directory/$model.cfg" "$directory/$model.tla"
   python3 "$sdk/formal/export_graph.py" "$work/$model.dot" "$work/$model.json"
+}
+
+generate_graph "$root/verification/tla" OpenWorkspaceAccess
+CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$sdk/target"} \
+TINCANBAN_TLC_OPEN_ACCESS_GRAPH="$work/OpenWorkspaceAccess.json" \
+  cargo test --locked --release --manifest-path "$root/Cargo.toml" \
+    -p tincanban-authority --test open_workspace_access -- --ignored --nocapture
+
+for model in SessionImplementationStates DeliveryImplementationStates; do
+  generate_graph "$sdk/formal" "$model"
 done
 
 # These tests require fresh model graphs. --include-ignored also runs the large

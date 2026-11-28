@@ -48,8 +48,9 @@ the headless product and automation boundaries. These checks enforce structural
 contracts; domain ownership and client/server compatibility also require review
 and behavior tests. See [architecture guidance](AGENTS.md).
 
-The SDK core check generates fresh TLC graphs and includes every Rust library test,
-including the large signed-history regression. Native SDK/service interoperability
+The SDK core check generates fresh TLC graphs, compares saved-board access decisions
+with the Rust policy, and includes every SDK Rust library test, including the large
+signed-history regression. Native SDK/service interoperability
 runs in `npm run test:rusty-management`; build Rusty, `history_archive_verify` and
 `verify_service_login` first. Missing binaries fail setup. Identity browser scenarios
 run with `playwright.identity-bootstrap.config.ts` and an isolated Identity provider,

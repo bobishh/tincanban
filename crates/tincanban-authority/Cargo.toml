@@ -8,3 +8,6 @@ publish = false
 automerge = "0.12"
 meta-mesh-core = { git = "https://github.com/bobishh/meta-mesh.git", rev = "beb9840c15ca79cbc45f8e3c221b2dcbdf941d3e" }
 serde_json = "1"
+
+[dev-dependencies]
+checkpoint-policy = { package = "meta-mesh-core", path = "../../vendor/meta-mesh/crates/meta-mesh-core" }
