@@ -9,6 +9,7 @@ import { isInlineNarrativeNote } from "./narrative"
 import { seedBoard } from "./seeds"
 import { err } from "./commandTypes"
 import { entitySchema } from "./entitySchemas"
+import { cardCanvasValueKey } from "./cardCanvasPreferences"
 import type { CommandByKind, CommandContext, CommandHandler, PreparedCommand } from "./commandHandlerTypes"
 import { applyRenumbering, computeColumnInsertionRank, computeInsertionRank, findRootBoardId } from "./commandSupport"
 
@@ -87,6 +88,7 @@ function createItemInDraft(draft: WorkspaceDocumentV2, command: CommandByKind<"c
 export const patchItem: CommandHandler<"patchItem"> = (doc, command, context) => {
   const item = doc.entities[command.entityId]
   if (!isItem(item)) return err("not_found", `Item ${command.entityId} not found`)
+  if (command.values && Object.hasOwn(command.values, cardCanvasValueKey)) return err("invalid_input", "Card layout must use the layout command")
   if (command.title !== undefined && !command.title.trim()) return err("invalid_input", "Item title cannot be empty", "title")
   const foldError = validateNarrativeFold(doc, item, command)
   if (!foldError.ok) return foldError

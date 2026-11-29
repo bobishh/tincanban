@@ -71,6 +71,7 @@ const commandCapabilities: Record<Command["kind"], WorkspaceCapability | "entity
   createItem: "content.write",
   createItemWithApplicationSource: "content.write",
   patchItem: "content.write",
+  setCardLayout: "content.write",
   restoreItemVersion: "content.write",
   moveEntity: "entity",
   renameEntity: "entity",

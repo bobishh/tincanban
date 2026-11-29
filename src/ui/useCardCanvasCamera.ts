@@ -1,0 +1,82 @@
+import { computed, shallowRef } from "vue"
+
+type Point = { x: number; y: number }
+type Pointer = { point: Point; canPan: boolean }
+
+export function useCardCanvasCamera() {
+  const camera = shallowRef({ x: 0, y: 0, scale: 1 })
+  const pointers = new Map<number, Pointer>()
+  let suppressClick = false
+  const transform = computed(() => `translate(${camera.value.x}px, ${camera.value.y}px) scale(${camera.value.scale})`)
+  const point = (event: PointerEvent | WheelEvent) => {
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top }
+  }
+
+  function moveCamera(from: Point, to: Point, scale: number) {
+    const previous = camera.value
+    const nextScale = Math.min(2, Math.max(0.25, scale))
+    const ratio = nextScale / previous.scale
+    camera.value = { x: to.x - (from.x - previous.x) * ratio, y: to.y - (from.y - previous.y) * ratio, scale: nextScale }
+  }
+
+  function start(event: PointerEvent) {
+    if (!pointers.size) suppressClick = false
+    const target = event.target as Element
+    if (event.button !== 0 || target.closest("[data-canvas-move]")) return
+    const interactive = Boolean(target.closest("button, input, textarea, select, a, [contenteditable]"))
+    if (event.pointerType === "mouse" && (interactive || target.closest("[data-canvas-block]"))) return
+    pointers.set(event.pointerId, { point: point(event), canPan: !interactive })
+    if (event.pointerType === "mouse") (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+  }
+
+  function move(event: PointerEvent) {
+    const pointer = pointers.get(event.pointerId)
+    if (!pointer) return
+    const before = gesture()
+    pointer.point = point(event)
+    if (!pointer.canPan && pointers.size < 2) return
+    const after = gesture()
+    suppressClick ||= pointers.size > 1
+    moveCamera(before.center, after.center, camera.value.scale * after.distance / before.distance)
+  }
+
+  function gesture() {
+    const [first, second] = [...pointers.values()].map(pointer => pointer.point)
+    if (!second) return { center: first!, distance: 1 }
+    return {
+      center: { x: (first!.x + second.x) / 2, y: (first!.y + second.y) / 2 },
+      distance: Math.max(1, Math.hypot(second.x - first!.x, second.y - first!.y)),
+    }
+  }
+
+  function end(event: PointerEvent) { pointers.delete(event.pointerId) }
+
+  function click(event: MouseEvent) {
+    if (!suppressClick || event.detail === 0) return
+    event.preventDefault()
+    event.stopPropagation()
+    suppressClick = false
+  }
+
+  function wheel(event: WheelEvent) {
+    if (!event.ctrlKey && !event.metaKey) return
+    event.preventDefault()
+    const anchor = point(event)
+    moveCamera(anchor, anchor, camera.value.scale * Math.exp(-event.deltaY * 0.01))
+  }
+
+  function zoom(factor: number, viewport: HTMLElement) {
+    const center = { x: viewport.clientWidth / 2, y: viewport.clientHeight / 2 }
+    moveCamera(center, center, camera.value.scale * factor)
+  }
+
+  function focus(position: Point) {
+    const { scale } = camera.value
+    camera.value = { x: 20 - position.x * scale, y: 20 - position.y * scale, scale }
+  }
+
+  function reset() { camera.value = { x: 0, y: 0, scale: 1 } }
+
+  return { camera, transform, start, move, end, click, wheel, zoom, focus, reset }
+}

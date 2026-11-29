@@ -1,0 +1,23 @@
+[data-paper-color="yellow"] { --paper-color: #f6e8a4; --paper-ink: #7d5d12; }
+[data-paper-color="blue"] { --paper-color: #d9e9f3; --paper-ink: #235b81; }
+[data-paper-color="pink"] { --paper-color: #f4dbe0; --paper-ink: #913a51; }
+[data-paper-color="green"] { --paper-color: #e1eacb; --paper-ink: #4c622a; }
+[data-paper-color="orange"] { --paper-color: #f5deca; --paper-ink: #8d421e; }
+[data-paper-color="lilac"] { --paper-color: #e5dff1; --paper-ink: #5c4785; }
+
+.paper-board-notes {
+  appearance: none;
+  border: 0;
+  border-image-source: none !important;
+  background: transparent;
+  color: inherit;
+  font: 600 .75rem/1.25 system-ui, sans-serif;
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+}
+.paper-note-count { display: inline-flex; align-items: center; gap: var(--space-1); padding: .08em .3em; background: var(--paper-color); }
+.paper-note-count > span { width: .56em; height: .56em; background: var(--paper-ink); border-radius: 50%; }

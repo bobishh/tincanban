@@ -11,6 +11,8 @@ import { planWorkspaceMigration } from "./workspaceMigration"
 import { createItemWithApplicationSource, recordApplicationSource } from "./commandApplicationSource"
 import { err } from "./commandTypes"
 
+type ImmediateCommand = Exclude<Command, { kind: "setCardLayout" }>
+
 const handlers = {
   migrateWorkspaceFormat: (doc, _command, context) => planWorkspaceMigration(doc, context.nowIso),
   createWorkspace: basic.createWorkspace,
@@ -43,9 +45,10 @@ const handlers = {
   createAutomation: automation.createAutomation,
   configureAutomation: automation.configureAutomation,
   setAutomationState: automation.setAutomationState,
-} satisfies { [K in Command["kind"]]: CommandHandler<K> }
+} satisfies { [K in ImmediateCommand["kind"]]: CommandHandler<K> }
 
 export function prepareCommand(doc: Automerge.Doc<WorkspaceDocumentV2>, command: Command, nowIso: string, beforeHeads: Heads, actorPersonId?: string): PreparedCommand {
+  if (command.kind === "setCardLayout") return err("invalid_input", "Card layout requires its prepared handler")
   const targetId = "entityId" in command ? command.entityId : "id" in command ? command.id : undefined
   if (targetId && (targetId.startsWith("application-source:") || doc.entities[targetId]?.kind === "application_source")) {
     return err("permission_denied", "Application source records are immutable")
@@ -53,6 +56,6 @@ export function prepareCommand(doc: Automerge.Doc<WorkspaceDocumentV2>, command:
   if (targetId && doc.entities[targetId] && ["createItem", "createTemplate", "addDocument", "recordArtifact"].includes(command.kind)) {
     return err("conflict", "Entity ID already exists; creation cannot replace retained data")
   }
-  const handler = handlers[command.kind] as CommandHandler<Command["kind"]>
+  const handler = handlers[command.kind] as CommandHandler<ImmediateCommand["kind"]>
   return handler(doc, command, { nowIso, beforeHeads, actorPersonId } as CommandContext)
 }

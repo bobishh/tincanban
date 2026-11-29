@@ -1,11 +1,11 @@
 import { itemDiscussions } from "../chat/itemDiscussions"
-import { itemReferenceChoices } from "../chat/referenceChoices"
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from "vue"
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import type { useAppController } from "./useAppController"
 import { conversationMessages, conversationRoot, MAX_REFERENCES, type Anchor, type MessageContext } from "../chat/context"
 import { getChatScope } from "../chat/service"
 import type { StoredChatMessage } from "../chat/store"
-import { createSourceHighlighter, findSourceOwner } from "../chat/sourceSelection"
+import type { createSourceHighlighter } from "../chat/sourceHighlight"
+import { findSourceOwner } from "../chat/sourceSelection"
 import { createMessageNavigation, type Discussion } from "./messageNavigation"
 import { focusSpatialWindow } from "../ui/windowManager"
 import { isItem, type Item } from "../domain/model"
@@ -18,9 +18,10 @@ export function useObjectConversations(app: ReturnType<typeof useAppController>)
   const scope = ref("")
   const discussions = ref<Discussion[]>([])
   const sourceState = ref("")
+  const notesItemId = ref<string | null>(null)
   const navigationState = ref("")
   const linkedMessageId = ref("")
-  const highlighter = createSourceHighlighter(state => { sourceState.value = state })
+  let highlighter: ReturnType<typeof createSourceHighlighter> | undefined
   const { navigate, dismiss: dismissLink } = createMessageNavigation(app, discussions, navigationState, linkedMessageId)
   const workspaceId = computed(() => app.workspace.activeWorkspace.id)
   const currentDiscussions = computed(() => discussions.value.filter(view => view.workspaceId === workspaceId.value))
@@ -30,11 +31,6 @@ export function useObjectConversations(app: ReturnType<typeof useAppController>)
     discuss(source.itemId, source.fieldId, source.selection, destinationId))
   const cardDiscussions = computed(() => itemDiscussions(app.collaboration.device.chat.messages.value,
     scope.value, app.workspace.activeBoard.value?.id ?? ""))
-  const fieldTitles = computed(() => Object.fromEntries<string>([
-    ["title", "Title"], ["narrative", "Description"], ["overview", "Overview"],
-    ...app.workspace.boardFields.value.map(field => [field.id, field.title] as const),
-  ]))
-  const referenceChoices = createReferenceChoices(app, scope)
 
   async function discuss(itemId: string, fieldId?: string, selected?: Anchor["selection"], destinationId?: string) {
     const requestedWorkspace = workspaceId.value
@@ -88,46 +84,54 @@ export function useObjectConversations(app: ReturnType<typeof useAppController>)
   }
   const messages = (view: Discussion) => conversationMessages(app.collaboration.device.chat.messages.value as StoredChatMessage[], { anchor: view.anchor, rootId: view.rootId }) as typeof app.collaboration.device.chat.messages.value
   function close(view: Discussion) { dismissLink(view.id); discussions.value = discussions.value.filter(candidate => candidate !== view) }
+  function openNotes(item: Item) {
+    notesItemId.value = item.id
+    app.actions.openBoardItem(item)
+    findSourceOwner(item.id)?.querySelector("[data-card-content-layout]")?.dispatchEvent(new Event("tincanban:reveal-notes"))
+  }
+
   function openCard(item: Item, event: MouseEvent) {
     if ((event.target as Element).closest("a, input, button")) return
+    notesItemId.value = null
     app.actions.openBoardItem(item)
   }
 
   async function openReference(anchor: Anchor) {
-    highlighter.clear()
+    highlighter?.clear()
     sourceState.value = ""
     if (!app.collaboration.permissions.confirmedRole.value || app.collaboration.device.sync.isWorkspaceAccessRevoked(workspaceId.value)) { sourceState.value = "Workspace access unavailable"; return }
     if (anchor.workspaceScope !== scope.value) { sourceState.value = "Workspace unavailable"; return }
     const item = app.workspace.getActiveDoc()?.entities[anchor.itemId]
     if (anchor.boardId !== app.workspace.activeBoard.value?.id || !item || !isItem(item) || isItemArchived(item)) { sourceState.value = "Source unavailable"; return }
     app.actions.openBoardItem(item)
+    const sourceModule = anchor.fieldId ? await import("../chat/sourceHighlight") : undefined
     await nextTick()
     const owner = findSourceOwner(anchor.itemId)
-    const sourceWindow = owner?.closest<HTMLElement>("[data-window-id]")
-    if (sourceWindow) focusSpatialWindow(workspaceId.value, sourceWindow.dataset.windowId!)
-    if (anchor.fieldId && owner) highlighter.highlight(owner, anchor)
+    if (!owner) return
+    focusSpatialWindow(workspaceId.value, owner.dataset.windowId!)
+    if (sourceModule) await revealSource(owner, anchor, sourceModule.createSourceHighlighter)
+  }
+
+  async function revealSource(owner: HTMLElement, anchor: Anchor, createHighlight: typeof createSourceHighlighter) {
+    if (anchor.workspaceScope !== scope.value) return
+    owner.querySelector("[data-card-content-layout]")?.dispatchEvent(new Event("tincanban:reveal-source"))
+    await nextTick()
+    highlighter ??= createHighlight(state => { sourceState.value = state })
+    highlighter.highlight(owner, anchor)
   }
 
   watch(() => [workspaceId.value, app.workspace.ready.value], async () => {
-    highlighter.clear(); actions.clear(); sourceState.value = ""; linkedMessageId.value = ""; scope.value = ""
+    highlighter?.clear(); actions.clear(); sourceState.value = ""; linkedMessageId.value = ""; scope.value = ""
     if (!app.workspace.ready.value) return
     const id = workspaceId.value
     try { const next = await getChatScope(id); if (id === workspaceId.value) scope.value = next } catch { /* workspace not available yet */ }
   }, { immediate: true })
-  registerConversationNavigation(() => { void navigate() }, () => highlighter.clear())
-  return { scope, currentDiscussions, openChats, cardDiscussions, fieldTitles, referenceChoices, ...actions, sourceState, navigationState, linkedMessageId, discuss, messages, close, openReference, openThread, openCard, navigate, dismissLink,
+  registerConversationNavigation(() => { void navigate() }, () => highlighter?.clear())
+  return { scope, notesItemId, openNotes, currentDiscussions, openChats, cardDiscussions, ...actions, sourceState, navigationState, linkedMessageId, discuss, messages, close, openReference, openThread, openCard, navigate, dismissLink,
     openCardDiscussion: (itemId: string) => {
       const messageId = cardDiscussions.value.get(itemId)?.messageId
       return messageId ? openThread(messageId) : discuss(itemId)
     } }
-}
-
-function createReferenceChoices(app: ReturnType<typeof useAppController>, scope: Ref<string>) {
-  return computed(() => itemReferenceChoices(
-    Object.values(app.workspace.getActiveDoc()?.entities ?? {}).filter((entity): entity is Item => isItem(entity) && !isItemArchived(entity)),
-    app.workspace.boardFields.value, scope.value, app.workspace.activeBoard.value?.id ?? "",
-    app.workspace.activeBoard.value?.cardPresentation?.narrativeFieldId,
-  ))
 }
 
 function registerConversationNavigation(navigate: () => void, clear: () => void) {

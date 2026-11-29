@@ -1,19 +1,32 @@
 <script setup lang="ts">
+import "../styles/card-paper.css"
+import { computed, shallowRef } from "vue"
 import { MarkdownContent } from "../ui/markdownContent"
 import SpatialWindow from "./SpatialWindow.vue"
 import CardFields from "./CardFields.vue"
 import QuickNoteForm from "./QuickNoteForm.vue"
-import type { Item, FieldDefinition, Column } from "../domain/entitySchemas"
+import type { Item, FieldDefinition, Column, WorkspaceDocumentV2 } from "../domain/entitySchemas"
 import type { HistoryEntry } from "../domain/historyTypes"
-import type { Document, DocumentInput } from "../types"
 import CardStageStrip from "./CardStageStrip.vue"
 import type { CardStageButton } from "../domain/cardStageButtons"
 import ItemHistoryControl from "./ItemHistoryControl.vue"
-import type { AttachmentCoverageStatus } from "./attachmentCoveragePresentation"
+import CardContentLayout from "./CardContentLayout.vue"
+import { displayFieldValue } from "../domain/cardPresentation"
+import { groupCardCorrespondence } from "../domain/cardCorrespondence"
+import { sheetKind, stickyColor, stickyKind, type CardPaperDraft } from "../domain/cardPaper"
+import { readApplicationSourceData } from "../domain/applicationSourceData"
+import { isInlineNarrativeNote } from "../domain/narrative"
+import type { Command } from "../domain/commandTypes"
+import type { Document } from "../types"
+import CardPaperEditor from "./CardPaperEditor.vue"
+import CardPaperBlock from "./CardPaperBlock.vue"
+import CardCorrespondence from "./CardCorrespondence.vue"
+import { cardFieldBlockId } from "../domain/cardCanvasPreferences"
+import { readCardCanvas, type CardCanvas } from "../domain/cardCanvas"
+import type { CardContentBlock } from "../ui/cardCanvasBlocks"
 
 const props = defineProps<{
   workspaceId?: string
-  attachmentCoverage?: Record<string, AttachmentCoverageStatus[]>
   readOnly?: boolean
   itemSaving?: boolean
   item: Item
@@ -25,9 +38,12 @@ const props = defineProps<{
   narrativeFieldId?: string
   subitems: Item[]
   fields: FieldDefinition[]
-  documents: Document[]
-  saveDocument: (document: Omit<DocumentInput, "itemId">) => Promise<void>
-  updateDocument: (documentId: string, content: string) => Promise<void>
+  documents?: Document[]
+  workspaceDocument?: WorkspaceDocumentV2 | null
+  focusNotes?: boolean
+  execute?: (command: Command) => Promise<void>
+  defaultPreview?: string[]
+  discussBlock?: (itemId: string, fieldId: string) => void
   history?: HistoryEntry[]
   historyNames?: Record<string, string>
   historyLoading?: boolean
@@ -56,6 +72,79 @@ const emit = defineEmits<{
   (e: "saveNote"): void
   (e: "updateMarkdown", item: Item, markdown: string): void
 }>()
+const draft = shallowRef<CardPaperDraft>()
+const canvasLayout = computed(() => readCardCanvas(props.item))
+const intakeSources = computed(() => Object.values(props.workspaceDocument?.entities ?? {}).flatMap(entity =>
+  entity.kind === "application_source" && entity.placement.parentId === props.item.id && !entity.archivedAt
+    ? [readApplicationSourceData(entity.data)] : []))
+const correspondence = computed(() => groupCardCorrespondence([
+  { anchor: "narrative", title: "Description", text: props.narrative },
+  ...props.fields.flatMap(field => {
+    const value = props.item.values[field.id]
+    return field.valueType === "text" && !field.archivedAt && field.id !== props.narrativeFieldId && typeof value === "string"
+      ? [{ anchor: field.id, title: field.title, text: value }] : []
+  }),
+]))
+const visibleNarrative = computed(() => correspondence.value.visibleText.get("narrative") ?? props.narrative)
+const presentedItem = computed(() => {
+  if (!correspondence.value.visibleText.size) return props.item
+  const values = { ...props.item.values }
+  for (const field of props.fields) {
+    const text = correspondence.value.visibleText.get(field.id)
+    if (text !== undefined) values[field.id] = text
+  }
+  return { ...props.item, values }
+})
+const documents = computed(() => (props.documents ?? []).filter(document =>
+  !isInlineNarrativeNote({ ...document, content: document.content ?? null })))
+const files = computed(() => documents.value.filter(document => document.kind !== sheetKind && !stickyColor(document.kind)))
+const ungroupedFiles = computed(() => {
+  const grouped = new Set(canvasLayout.value?.groups.flatMap(group => group.blocks))
+  return files.value.filter(document => !grouped.has(`document:${document.id}`))
+})
+
+const blocks = computed<CardContentBlock[]>(() => {
+  const content: CardContentBlock[] = []
+  if (visibleNarrative.value) content.push({ id: "description", title: "Description", kind: "description" })
+  for (const field of props.fields) {
+    if (field.id !== props.narrativeFieldId && !field.archivedAt && displayFieldValue(field, presentedItem.value.values[field.id]))
+      content.push({ id: cardFieldBlockId(field.id), title: field.title, kind: "field", field })
+  }
+  for (const document of documents.value) {
+    const color = stickyColor(document.kind)
+    content.push({ id: `document:${document.id}`, title: document.title,
+      kind: color ? "sticky" : document.kind === sheetKind ? "sheet" : "file", document, color })
+  }
+  if (correspondence.value.messages.length || correspondence.value.deliveries || intakeSources.value.length)
+    content.push({ id: "correspondence", title: "Correspondence", kind: "correspondence" })
+  content.push({ id: "files", title: "Files", kind: "files" }, { id: "subitems", title: "Subitems", kind: "subitems" })
+  return content
+})
+
+function discussionField(block: CardContentBlock) {
+  if (block.kind === "field") return block.field.id
+  if (block.kind === "description") return "narrative"
+  return block.id
+}
+
+async function saveContentLayout(value: CardCanvas, expected: CardCanvas | null) {
+  await props.execute?.({ kind: "setCardLayout", entityId: props.item.id, value, expected })
+}
+
+function editPaper(document: Document) {
+  draft.value = { id: document.id, title: document.title, content: document.content ?? "", color: stickyColor(document.kind) }
+}
+
+async function savePaperDraft(paper: CardPaperDraft) {
+  if (paper.id) await props.execute?.({ kind: "patchDocument", documentId: paper.id, title: paper.title,
+    content: paper.content, ...(paper.color && { noteColor: paper.color }) })
+  else await props.execute?.({ kind: "addDocument", itemId: props.item.id, documentKind: paper.color ? stickyKind(paper.color) : sheetKind,
+    title: paper.title, content: paper.content, format: "markdown" })
+}
+
+async function archivePaper(entityId: string) { await props.execute?.({ kind: "setEntityArchived", entityId, archived: true }) }
+
+function discuss(block: CardContentBlock) { props.discussBlock?.(props.item.id, discussionField(block)) }
 </script>
 
 <template>
@@ -91,44 +180,63 @@ const emit = defineEmits<{
       </div>
       <div class="detail-layout" data-detail-layout>
         <div class="detail-primary" data-detail-primary role="region" aria-label="Item content">
-          <div v-if="narrative" class="detail-section" :data-discussion-field="narrativeFieldId">
-            <span class="detail-label">Description</span>
-            <MarkdownContent class="detail-copy reading-prose" data-discussion-field="narrative" data-discussion-text :source="narrative" :editable-tasks="!readOnly" @task-toggle="emit('updateMarkdown', item, $event)" />
-          </div>
-          <section v-if="fields.length" class="detail-section detail-configured-fields" aria-label="Configured fields">
-            <span class="detail-label">Fields</span>
-            <CardFields :fields="fields" :item="item" />
-          </section>
-          <slot name="documents" />
+          <CardContentLayout :key="item.id" :blocks="blocks" :layout="canvasLayout" :focus-notes="focusNotes" :default-preview="defaultPreview ?? []"
+            :save="!readOnly && execute ? saveContentLayout : undefined"
+            :can-discuss="Boolean(discussBlock)" @discuss="discuss">
+            <template v-if="!readOnly && execute" #actions>
+              <div v-if="!draft" class="paper-create">
+                <button class="paper-text-button" type="button" @click="draft = { title: '', content: '', color: 'yellow' }">Add sticky note</button>
+                <button class="paper-text-button" type="button" @click="draft = { title: '', content: '' }">Add Markdown sheet</button>
+              </div>
+              <CardPaperEditor v-else :draft="draft" :save="savePaperDraft" :archive="archivePaper" @close="draft = undefined" />
+            </template>
+            <template #default="{ block, compact }">
+              <div v-if="block.kind === 'description'" class="detail-section" :class="{ 'canvas-detail-section': compact }" :data-discussion-field="narrativeFieldId">
+                <div v-if="!compact" class="detail-block-heading">
+                  <span class="detail-label">Description</span>
+                  <button v-if="discussBlock" class="button button-small button-quiet" type="button" aria-label="Discuss Description" @click="discuss(block)">Discuss</button>
+                </div>
+                <MarkdownContent class="detail-copy reading-prose" data-discussion-field="narrative" data-discussion-text :source="visibleNarrative" :editable-tasks="!readOnly && visibleNarrative === narrative" @task-toggle="emit('updateMarkdown', item, $event)" />
+              </div>
+              <section v-else-if="block.kind === 'fields' || block.kind === 'field'" class="detail-section detail-configured-fields"
+                :class="{ 'canvas-detail-section': compact }" aria-label="Configured fields">
+                <span v-if="block.kind === 'fields'" class="detail-label">Details</span>
+                <CardFields :fields="block.kind === 'field' ? [block.field] : fields" :item="presentedItem" :compact="compact"
+                  :discuss="!compact && discussBlock ? fieldId => discussBlock?.(item.id, fieldId) : undefined" />
+              </section>
+              <CardPaperBlock v-else-if="block.kind === 'sticky' || block.kind === 'sheet'" :document="block.document" :anchor="block.id"
+                :color="block.color" :compact="compact" :can-edit="!readOnly && Boolean(execute)" :can-discuss="Boolean(discussBlock)"
+                @edit="editPaper(block.document)" @discuss="discuss(block)" />
+              <CardCorrespondence v-else-if="block.kind === 'correspondence'" :messages="correspondence.messages"
+                :deliveries="correspondence.deliveries" :sources="intakeSources" :original="correspondence.original" :compact="compact"
+                :can-discuss="Boolean(discussBlock)" @discuss="discussBlock?.(item.id, $event)" />
+              <section v-else-if="block.kind === 'file'" :data-discussion-field="block.id" data-discussion-text>
+                <slot name="documents" :files="[block.document]" mode="single" />
+                <button v-if="!compact && discussBlock" class="paper-text-button" type="button" @click="discuss(block)">Discuss file</button>
+              </section>
+              <section v-else-if="block.kind === 'files'" data-discussion-field="files" data-discussion-text>
+                <slot name="documents" :files="ungroupedFiles" :mode="compact ? 'add' : 'all'" />
+                <button v-if="!compact && discussBlock" class="button button-small button-quiet" type="button" aria-label="Discuss Files" @click="discuss(block)">Discuss files</button>
+              </section>
+              <section v-else class="detail-section detail-subsection" :class="{ 'canvas-detail-section': compact }" data-discussion-field="subitems" data-discussion-text>
+                <div class="section-heading detail-section-head">
+                  <div>
+                    <span v-if="!compact" class="detail-label">Subitems</span>
+                    <h3>{{ subitems.length ? `${subitems.length} subitems` : "No subitems" }}</h3>
+                  </div>
+                  <button class="button button-small" type="button" :disabled="readOnly || itemSaving" @click="emit('addSubitem', item.id)">+ Add subitem</button>
+                </div>
+                <div v-if="subitems.length" class="subitem-list">
+                  <div v-for="sub in subitems" :key="sub.id" class="subitem-row">
+                    <span>{{ sub.title }}</span>
+                    <button class="button button-small button-quiet" type="button" :aria-label="`Move ${sub.title}`" :disabled="readOnly" @click="emit('startMove', sub)">Move</button>
+                  </div>
+                </div>
+                <button v-if="!compact && discussBlock" class="button button-small button-quiet" type="button" aria-label="Discuss Subitems" @click="discuss(block)">Discuss subitems</button>
+              </section>
+            </template>
+          </CardContentLayout>
           <slot name="discussion" />
-
-        <section class="detail-section detail-subsection">
-          <div class="section-heading detail-section-head">
-            <div>
-              <span class="detail-label">Subitems</span>
-              <h3>{{ subitems.length ? `${subitems.length} subitems` : "No subitems" }}</h3>
-            </div>
-            <button class="button button-small" type="button" :disabled="readOnly || itemSaving" @click="emit('addSubitem', item.id)">+ Add subitem</button>
-          </div>
-
-          <div v-if="subitems.length" class="subitem-list">
-            <div
-              v-for="sub in subitems"
-              :key="sub.id"
-              class="subitem-row"
-            >
-              <span>{{ sub.title }}</span>
-              <button
-                class="button button-small button-quiet"
-                type="button"
-                :aria-label="`Move ${sub.title}`"
-                :disabled="readOnly" @click="emit('startMove', sub)"
-              >
-                Move
-              </button>
-            </div>
-          </div>
-        </section>
         </div>
       </div>
 
@@ -145,8 +253,12 @@ const emit = defineEmits<{
 </template>
 
 <style src="../styles/design-system/reading-fonts.css"></style>
+<style src="../styles/card-paper-detail.css"></style>
 <style scoped>
-.detail-subsection { padding-top: var(--space-4); }
+.paper-create { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.detail-block-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.canvas-detail-section { padding: 0; }
+.detail-subsection:not(.canvas-detail-section) { padding-top: var(--space-4); }
 .detail-section-head { margin-bottom: var(--space-3); }
 .detail-section-head h3 { margin: 0; font-size: 1rem; }
 .subitem-list { display: grid; gap: var(--space-2); }

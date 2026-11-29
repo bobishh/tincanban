@@ -128,18 +128,3 @@ function groupConversations(messages: StoredChatMessage[], index: Map<string, St
   }).sort((left, right) => compareMessageOrder(left[0]!, right[0]!))
   return ordered.flat()
 }
-
-export type SelectionResolution = { state: "exact" | "relocated"; start: number; end: number } | { state: "changed" | "unavailable" }
-export function resolveAnchorSelection(text: string | undefined, selection: AnchorSelection): SelectionResolution {
-  if (text === undefined) return { state: "unavailable" }
-  const matches = (start: number) => text.slice(start, start + selection.exact.length) === selection.exact &&
-    text.slice(Math.max(0, start - selection.prefix.length), start) === selection.prefix &&
-    text.slice(start + selection.exact.length, start + selection.exact.length + selection.suffix.length) === selection.suffix
-  if (matches(selection.start)) return { state: "exact", start: selection.start, end: selection.end }
-  const candidates: number[] = []
-  for (let start = text.indexOf(selection.exact); start >= 0; start = text.indexOf(selection.exact, start + 1)) {
-    if (matches(start)) candidates.push(start)
-    if (candidates.length > 1) return { state: "changed" }
-  }
-  return candidates.length === 1 ? { state: "relocated", start: candidates[0]!, end: candidates[0]! + selection.exact.length } : { state: "changed" }
-}

@@ -1,3 +1,5 @@
+import type { NoteColor } from "./cardPaper"
+import type { CardCanvas } from "./cardCanvas"
 import type { Preset } from "./seeds"
 import type * as Automerge from "@automerge/automerge/slim";
 import type {
@@ -30,6 +32,7 @@ export type Command =
   | { kind: "createItem"; id?: string; parentId: string; title: string; body?: string; values?: Record<string, FieldValue>; beforeId?: string | null }
   | { kind: "createItemWithApplicationSource"; id: string; parentId: string; title: string; body?: string; values?: Record<string, FieldValue>; beforeId?: string | null; data: ApplicationSourceData }
   | { kind: "patchItem"; entityId: string; title?: string; body?: string; values?: Record<string, FieldValue>; foldNarrativeSources?: NarrativeFoldSources }
+  | { kind: "setCardLayout"; entityId: string; expected: CardCanvas | null; value: CardCanvas }
   | { kind: "restoreItemVersion"; entityId: string; changeHash: string;
       archived?: { baselineId: string; historyEpoch: number; observation: "admitted" | "pending" | "quarantined"; item: Item } }
   | { kind: "moveEntity"; entityId: string; parentId: string; beforeId?: string | null }
@@ -61,7 +64,7 @@ export type Command =
       file?: FileReference | null;
       localPath?: string;
     }
-  | { kind: "patchDocument"; documentId: string; title?: string; content?: string | null }
+  | { kind: "patchDocument"; documentId: string; title?: string; content?: string | null; noteColor?: NoteColor }
   | { kind: "createTemplate"; id?: string; title: string; markdown: string }
   | { kind: "patchTemplate"; templateId: string; title?: string; markdown?: string }
   | {

@@ -6,9 +6,11 @@ function preloadOfflineDetailChunks() {
   if (typeof navigator === "undefined" || !navigator.onLine) return Promise.resolve()
   if (!detailChunksPromise) {
     detailChunksPromise = Promise.all([
-      import("../components/SpatialWindow.vue"),
+      import("../components/DialogWindow.vue"),
       import("../components/QuickNoteForm.vue"),
       import("../components/ItemDetailDialog.vue"),
+      import("../domain/commandCardLayout"),
+      import("../chat/sourceHighlight"),
       import("../components/ItemFormDialog.vue"),
       import("../components/ItemDocuments.vue"),
       import("../attachmentBlobStore"),

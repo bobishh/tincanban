@@ -1,3 +1,6 @@
+import { readCardCanvas } from "./cardCanvas"
+import { cardCanvasValueKey } from "./cardCanvasPreferences"
+import { validateWorkspaceDoc } from "./validation"
 import { hasEntityKind } from "./model"
 import { readFile } from "node:fs/promises"
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
@@ -46,6 +49,44 @@ describe("Transaction wrapper, commands, and publication queue (Requirement 1.6)
     expect(result.value.proof).toBeTruthy()
     expect(() => Automerge.change(initialDoc, draft => { draft.title = "Stale view" })).toThrow()
     Automerge.free(result.value.newDoc)
+  })
+
+  it("saves a card canvas without changing content and rejects stale or overlapping layouts", async () => {
+    const queue = createCommandQueue(initialDoc, profile)
+    const column = Object.values(initialDoc.entities).find(entity => hasEntityKind(entity, "column"))!
+    const company = Object.values(initialDoc.entities).find(entity => hasEntityKind(entity, "field") && entity.title === "Company")!
+    const role = Object.values(initialDoc.entities).find(entity => hasEntityKind(entity, "field") && entity.title === "Role")!
+    const created = await queue.transact({ kind: "createItem", parentId: column.id, title: "Canvas card", body: "Existing notes",
+      values: { [company.id]: "Acme", [role.id]: "Engineer" } })
+    if (!created.ok) throw new Error(created.error.message)
+    const entityId = created.value.receipt.changedEntityIds[0]!
+    const beforeLayout = Automerge.clone(queue.getDocument())
+    const previous = queue.getDocument().entities[entityId] as Item
+    const field = `field:${company.id}`
+    const group = { id: "group:intake" as const, title: "Email intake", blocks: [field, "files"] }
+    const layout = { positions: [{ id: "description", x: 70, y: 90 }], collapsed: [group.id], groups: [group], preview: [field] }
+    const command = { kind: "setCardLayout" as const, entityId, expected: null, value: layout }
+    expect((await queue.transact(command)).ok).toBe(true)
+    const saved = queue.getDocument().entities[entityId] as Item
+    expect(readCardCanvas(saved)).toEqual(layout)
+    expect(saved).toEqual({ ...previous, values: { ...previous.values, [cardCanvasValueKey]: expect.any(String) } })
+    expect(validateWorkspaceDoc(queue.getDocument()).ok).toBe(true)
+    const oldTab = Automerge.change(beforeLayout, draft => {
+      (draft.entities[entityId] as Item).body = "Offline content edit"
+    })
+    const merged = Automerge.merge(Automerge.clone(queue.getDocument()), oldTab)
+    expect((merged.entities[entityId] as Item).body).toBe("Offline content edit")
+    expect(readCardCanvas(merged.entities[entityId] as Item)).toEqual(layout)
+    Automerge.free(oldTab)
+    Automerge.free(merged)
+    expect(await queue.transact(command)).toMatchObject({ ok: false, error: { code: "conflict" } })
+    expect(await queue.transact({ ...command, expected: layout, value: {
+      ...layout, groups: [group, { ...group, id: "group:duplicate" }],
+    } })).toMatchObject({ ok: false, error: { code: "invalid_input" } })
+    await queue.transact({ kind: "patchItem", entityId, title: "Renamed" })
+    expect(readCardCanvas(queue.getDocument().entities[entityId] as Item)).toEqual(layout)
+    expect((await queue.transact({ kind: "restoreItemVersion", entityId, changeHash: created.value.receipt.changeHash })).ok).toBe(true)
+    expect(readCardCanvas(queue.getDocument().entities[entityId] as Item)).toBeUndefined()
   })
 
   it("executes createItem and patchItem, produces native metadata, and signs a change proof", async () => {

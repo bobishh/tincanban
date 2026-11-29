@@ -6,10 +6,12 @@ import { activeFilterCount, defaultBoardFilters, matchesItemFilters } from "../f
 import { isArchiveColumn, isItemArchived } from "../domain/archive"
 import { projectEntityHistory } from "../domain/history"
 import { isItem, type AttachedDocument, type Item } from "../domain/model"
+import { noteColors, sheetKind, stickyColor, type NoteColor } from "../domain/cardPaper"
+import { cardCanvasValueKey, cardFieldBlockId, storedCardLayout } from "../domain/cardCanvasPreferences"
 import { configuredCardFields, narrativeFieldId } from "../domain/cardPresentation"
 import type { WorkspaceDocumentV2 } from "../domain/entitySchemas"
 import { orderItemsByPriority, projectItemPriority } from "../domain/priority"
-import { itemNarrative } from "../domain/narrative"
+import { isInlineNarrativeNote, itemNarrative } from "../domain/narrative"
 import type { PeerHistoryRemoteRead } from "../sync/workspacePeerHistoryRecoverySources"
 import type { PeerHistoryBaselineDescriptor } from "../sync/workspaceSetHistory"
 import { useArchivedItemHistory } from "./useArchivedItemHistory"
@@ -47,11 +49,11 @@ function useBoardPresentation(core: AppBoardContext) {
     const policy = tincanban.activeBoard.value?.priorityPolicy
     return policy?.evaluator === "weighted-rules-v1" ? [policy.priorityFieldId, policy.fitFieldId].filter((id): id is string => Boolean(id)) : []
   })
-  const notesByItem = computed(() => {
+  const documentsByItem = computed(() => {
     void tincanban.docVersion.value
     const notes = new Map<string, AttachedDocument[]>()
     for (const entity of Object.values(tincanban.getActiveDoc()?.entities ?? {})) {
-      if (entity.kind !== "document" || entity.documentKind !== "note" || entity.archivedAt || !entity.placement.parentId) continue
+      if (entity.kind !== "document" || entity.archivedAt || !entity.placement.parentId) continue
       const attached = notes.get(entity.placement.parentId) ?? []
       attached.push(entity)
       notes.set(entity.placement.parentId, attached)
@@ -62,7 +64,7 @@ function useBoardPresentation(core: AppBoardContext) {
     void tincanban.docVersion.value
     return searchableItemTextById(
       tincanban.getActiveDoc() ?? undefined,
-      notesByItem.value,
+      documentsByItem.value,
       textNotesFieldId(),
     )
   })
@@ -70,11 +72,10 @@ function useBoardPresentation(core: AppBoardContext) {
   const textNotesFieldId = () => narrativeFieldId(tincanban.activeBoard.value, tincanban.boardFields.value)
   const narrativeForCard = computed(() => {
     void tincanban.docVersion.value
-    const notes = notesByItem.value
+    const notes = documentsByItem.value
     const notesFieldId = textNotesFieldId()
     return cachedItemProjection(item => itemNarrative(item, notesFieldId, notes.get(item.id) ?? []))
   })
-  const cardSummaryFields = (item: Item) => configuredCardFields(item, tincanban.boardFields.value, tincanban.activeBoard.value?.cardPresentation?.summaryFieldIds ?? [])
   const fieldsForCard = computed(() => {
     void tincanban.docVersion.value
     const fields = tincanban.boardFields.value
@@ -82,6 +83,7 @@ function useBoardPresentation(core: AppBoardContext) {
   })
   const cardNotes = (item: Item) => narrativeForCard.value(item)
   const cardFields = (item: Item) => fieldsForCard.value(item)
+  const { cardSummaryFields, cardDefaultPreview, cardNoteColorCounts } = useCardSummary(tincanban, cardFields)
   // Priority depends on workspace data, never on the current search query.
   // Filtering an already ordered column preserves its stable priority order.
   const orderedItemsByColumn = computed(() => {
@@ -137,7 +139,52 @@ function useBoardPresentation(core: AppBoardContext) {
     highlightTimer = setTimeout(() => { movedItemId.value = null; movedColumnId.value = null }, 700)
   }
   const clearHighlightTimer = () => { if (highlightTimer) clearTimeout(highlightTimer) }
-  return { workspaceLabel, entityName, addItemLabel, itemFormColumns, itemFormParentValue, computedItemFieldIds, cardNotes, cardFields, cardSummaryFields, cardNoteSearchMatch, columnColor, columnStatus, itemsForColumn, totalItems, visibleItems, hasFilters, expandFilteredCards, workspacePresenceSummary, visibleColumns, clearFilters, trackBoardScroll, resetBoardScroll, highlightMoved, clearHighlightTimer }
+  return { workspaceLabel, entityName, addItemLabel, itemFormColumns, itemFormParentValue, computedItemFieldIds, cardNotes, cardFields, cardSummaryFields, cardDefaultPreview, cardNoteColorCounts, cardNoteSearchMatch, columnColor, columnStatus, itemsForColumn, totalItems, visibleItems, hasFilters, expandFilteredCards, workspacePresenceSummary, visibleColumns, clearFilters, trackBoardScroll, resetBoardScroll, highlightMoved, clearHighlightTimer }
+}
+
+function useCardSummary(tincanban: AppBoardContext["tincanban"], cardFields: (item: Item) => ReturnType<typeof configuredCardFields>) {
+  const defaultSummaryFields = (item: Item) => configuredCardFields(item, tincanban.boardFields.value, tincanban.activeBoard.value?.cardPresentation?.summaryFieldIds ?? [])
+  const cardDefaultPreview = (item: Item) => [
+    ...(item.body ? ["description"] : []), ...defaultSummaryFields(item).map(field => cardFieldBlockId(field.id)),
+  ]
+  const countsByItem = computed(() => {
+    void tincanban.docVersion.value
+    const counts = new Map<string, { files: number; subitems: number; colors: Map<NoteColor, number> }>()
+    for (const entity of Object.values(tincanban.getActiveDoc()?.entities ?? {})) {
+      const parentId = entity.placement.parentId
+      if (!parentId) continue
+      const count = counts.get(parentId) ?? { files: 0, subitems: 0, colors: new Map<NoteColor, number>() }
+      if (entity.kind === "document" && !entity.archivedAt && !isInlineNarrativeNote(entity)) {
+        const color = stickyColor(entity.documentKind)
+        if (color) count.colors.set(color, (count.colors.get(color) ?? 0) + 1)
+        else if (entity.documentKind !== sheetKind) count.files += 1
+      }
+      else if (isItem(entity) && !isItemArchived(entity)) count.subitems += 1
+      else continue
+      counts.set(parentId, count)
+    }
+    return counts
+  })
+  function cardSummaryFields(item: Item) {
+    const selection = storedCardLayout(item)?.preferences.preview
+    if (!selection) return defaultSummaryFields(item)
+    const fields = new Map(cardFields(item).map(field => [cardFieldBlockId(field.id), field]))
+    if (selection.includes("files") || selection.includes("subitems")) {
+      const counts = countsByItem.value.get(item.id)
+      if (counts?.files) fields.set("files", { id: "files", title: "Files", value: String(counts.files) })
+      if (counts?.subitems) fields.set("subitems", { id: "subitems", title: "Subitems", value: String(counts.subitems) })
+    }
+    return selection.flatMap(id => fields.get(id) ?? [])
+  }
+  function cardNoteColorCounts(item: Item) {
+    if (!storedCardLayout(item)?.preferences.noteColorsOnBoard) return []
+    const colors = countsByItem.value.get(item.id)?.colors
+    return noteColors.flatMap(color => {
+      const count = colors?.get(color)
+      return count ? [{ color, count }] : []
+    })
+  }
+  return { cardSummaryFields, cardDefaultPreview, cardNoteColorCounts }
 }
 
 function searchableItemTextById(
@@ -149,15 +196,18 @@ function searchableItemTextById(
   if (!doc) return searchable
   for (const entity of Object.values(doc.entities)) {
     if (!isItem(entity)) continue
-    const narrative = itemNarrative(entity, notesFieldId, notes.get(entity.id) ?? [])
-    const fieldText = Object.values(entity.values).filter(value => value !== null).join(" ")
+    const documents = notes.get(entity.id) ?? []
+    const narrative = itemNarrative(entity, notesFieldId, documents)
+    const paperText = documents.flatMap(document =>
+      document.documentKind === sheetKind || stickyColor(document.documentKind) ? [document.title, document.content ?? ""] : []).join(" ")
+    const fieldText = Object.entries(entity.values).filter(([id, value]) => id !== cardCanvasValueKey && value !== null).map(([, value]) => value).join(" ")
     const searchableNarrative = narrative.toLowerCase()
     const prefix = `${entity.title} `
     const searchablePrefix = prefix.toLowerCase()
     searchable.set(entity.id, {
       narrative: searchableNarrative,
       narrativeOffset: searchablePrefix.length,
-      text: `${searchablePrefix}${searchableNarrative} ${fieldText.toLowerCase()}`,
+      text: `${searchablePrefix}${searchableNarrative} ${fieldText.toLowerCase()} ${paperText.toLowerCase()}`,
     })
   }
   return searchable

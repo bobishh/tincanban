@@ -1,4 +1,4 @@
-import { MAX_QUOTE_CONTEXT, MAX_QUOTE_LENGTH, resolveAnchorSelection, type Anchor, type AnchorSelection } from "./context"
+import { MAX_QUOTE_CONTEXT, MAX_QUOTE_LENGTH, type AnchorSelection } from "./context"
 
 export type SelectedSource = { itemId: string; fieldId: string; selection: AnchorSelection; x: number; y: number }
 export function captureSelectedSource(): SelectedSource | null {
@@ -28,64 +28,4 @@ function selectedSource(range: Range) {
 }
 export function findSourceOwner(itemId: string) {
   return document.querySelector<HTMLElement>(`[data-window-id] [data-discussion-item="${CSS.escape(itemId)}"]`)?.closest<HTMLElement>("[data-window-id]")
-}
-function sourceRange(source: HTMLElement, start: number, end: number): Range | undefined {
-  const walker = document.createTreeWalker(source, NodeFilter.SHOW_TEXT)
-  const range = document.createRange()
-  let offset = 0, node = walker.nextNode(), started = false
-  while (node) {
-    const length = node.textContent?.length ?? 0
-    if (!started && start >= offset && start < offset + length) { range.setStart(node, start - offset); started = true }
-    if (started && end <= offset + length) { range.setEnd(node, end - offset); return range }
-    offset += length; node = walker.nextNode()
-  }
-}
-function clearMarks(source: HTMLElement) {
-  source.querySelectorAll("mark[data-reference-highlight]").forEach(mark => mark.replaceWith(...mark.childNodes))
-  source.normalize()
-}
-function markSelection(source: HTMLElement, selection: AnchorSelection): boolean {
-  const resolution = resolveAnchorSelection(source.textContent ?? "", selection)
-  if (!("start" in resolution)) return false
-  const range = sourceRange(source, resolution.start, resolution.end)
-  if (!range) return false
-  const mark = document.createElement("mark")
-  mark.dataset.referenceHighlight = "true"
-  mark.append(range.extractContents()); range.insertNode(mark)
-  mark.scrollIntoView({ block: "center" })
-  return true
-}
-export function createSourceHighlighter(setState: (state: string) => void) {
-  let observer: MutationObserver | undefined
-  let highlightedSource: HTMLElement | undefined
-  let frame = 0
-  function clear() {
-    observer?.disconnect(); observer = undefined
-    cancelAnimationFrame(frame); frame = 0
-    if (highlightedSource?.isConnected) clearMarks(highlightedSource)
-    highlightedSource = undefined
-  }
-  function highlight(owner: HTMLElement, anchor: Anchor) {
-    clear()
-    const update = () => {
-      if (!owner.isConnected) return
-      const source = owner.querySelector<HTMLElement>(`[data-discussion-field="${CSS.escape(anchor.fieldId!)}"][data-discussion-text]`)
-      if (!source) { setState(`Source unavailable${anchor.selection ? ` · ${anchor.selection.exact}` : ""}`); return }
-      highlightedSource = source
-      if (!anchor.selection) { source.scrollIntoView({ block: "center" }); source.focus({ preventScroll: true }); return }
-      observer?.disconnect()
-      clearMarks(source)
-      const matched = markSelection(source, anchor.selection)
-      setState(matched ? "" : `Source changed · ${anchor.selection.exact}`)
-      observer?.observe(owner, { childList: true, subtree: true, characterData: true })
-    }
-    update()
-    if (!anchor.selection) return
-    observer = new MutationObserver(() => {
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(update)
-    })
-    observer.observe(owner, { childList: true, subtree: true, characterData: true })
-  }
-  return { clear, highlight }
 }

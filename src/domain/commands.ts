@@ -47,7 +47,10 @@ async function executeCommandInternal(doc: Automerge.Doc<WorkspaceDocumentV2>, c
   }
   const transactionId = crypto.randomUUID()
   const beforeHeads = Automerge.getHeads(doc).sort()
-  const prepared = prepareCommand(doc, command, new Date().toISOString(), beforeHeads, profile.identity.personId)
+  const nowIso = new Date().toISOString()
+  const prepared = command.kind === "setCardLayout"
+    ? (await import("./commandCardLayout")).setCardLayout(doc, command, { nowIso, beforeHeads, actorPersonId: profile.identity.personId })
+    : prepareCommand(doc, command, nowIso, beforeHeads, profile.identity.personId)
   if (!prepared.ok) return prepared
   const metadata = commandMetadata(transactionId, command.kind, prepared.value.changedEntityIds, profile, authorityGrantHash)
   if (command.kind === "restoreItemVersion" && command.archived) metadata.restoredFrom = {

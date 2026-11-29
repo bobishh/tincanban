@@ -1,3 +1,4 @@
+import { noteColors, stickyColor, stickyKind } from "./cardPaper"
 import { textFormatSchema } from "./entitySchemas"
 import { hasEntityKind } from "./model"
 import type { AttachedDocument, Column, DocumentTemplate, FieldDefinition, WorkspaceDocumentV2 } from "./model"
@@ -142,11 +143,16 @@ export const addDocument: CommandHandler<"addDocument"> = (doc, command, context
 }
 
 export const patchDocument: CommandHandler<"patchDocument"> = (doc, command, context) => {
-  if (!hasEntityKind(doc.entities[command.documentId], "document")) return err("not_found", `Document ${command.documentId} not found`)
+  const document = doc.entities[command.documentId]
+  if (!hasEntityKind(document, "document")) return err("not_found", `Document ${command.documentId} not found`)
+  if (command.title !== undefined && !command.title.trim()) return err("invalid_input", "Document title is required", "title")
+  if (command.noteColor !== undefined && (!stickyColor(document.documentKind) || !noteColors.includes(command.noteColor)))
+    return err("invalid_input", "Color can only be set on a sticky note", "noteColor")
   return { ok: true, value: { changedEntityIds: [command.documentId], apply: draft => {
     const target = draft.entities[command.documentId] as AttachedDocument
     if (command.title !== undefined) target.title = command.title.trim()
     if (command.content !== undefined) target.content = command.content
+    if (command.noteColor) target.documentKind = stickyKind(command.noteColor)
     target.updatedAt = context.nowIso
   } } }
 }

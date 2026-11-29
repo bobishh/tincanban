@@ -1,10 +1,13 @@
 <script setup lang="ts" generic="ItemType extends import('../domain/entitySchemas').Item, ColumnType extends { id: string; title: string; collapsible?: boolean; archive?: true; items: ItemType[] }">
 import { defineAsyncComponent, ref, type Component } from "vue"
 import BoardColumns from "./BoardColumns.vue"
+import type { NoteColor } from "../domain/cardPaper"
 import BoardItemCard from "./BoardItemCard.vue"
 
 type CardPresentation = {
   notes: string
+  previewDescription?: string
+  noteColors?: Array<{ color: NoteColor; count: number }>
   searchQuery?: string
   searchMatchIndex?: number
   summaryFields?: Array<{ id: string; title: string; value: string }>
@@ -39,6 +42,7 @@ const emit = defineEmits<{
   open: [item: ItemType, event: MouseEvent]
   select: [item: ItemType]
   discuss: [itemId: string]
+  notes: [item: ItemType]
   taskToggle: [item: ItemType, markdown: string]
   scroll: [event: Event]
 }>()
@@ -58,7 +62,7 @@ const boardElement = ref<HTMLElement | null>(null)
       <template #card="{ item, column }">
         <BoardItemCard :item="item" :can-edit-items="canEditItems" :has-filters="hasFilters" v-bind="cardPresentation(item, column)"
           @open="(value, event) => emit('open', value as ItemType, event)" @select="emit('select', $event as ItemType)"
-          @discuss="emit('discuss', $event)" @task-toggle="(value, markdown) => emit('taskToggle', value as ItemType, markdown)" />
+          @discuss="emit('discuss', $event)" @notes="emit('notes', item)" @task-toggle="(value, markdown) => emit('taskToggle', value as ItemType, markdown)" />
       </template>
       <template #add-item="slotProps"><slot name="add-item" v-bind="slotProps" /></template>
     </BoardColumns>

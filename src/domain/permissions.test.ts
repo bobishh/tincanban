@@ -64,7 +64,10 @@ describe("workspace policy", () => {
       id: "item", title: "Item", body: "", placement: { parentId: column.id, rank: "0/1" },
       archivedAt: null, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", values: {},
     }
+    const layout: Command = { kind: "setCardLayout", entityId: "item", expected: null,
+      value: { positions: [], collapsed: [], groups: [], preview: null } }
     const contentCommands: Command[] = [
+      layout,
       { kind: "createItem", parentId: column.id, title: "New" },
       { kind: "patchItem", entityId: "item", body: "Updated" },
       { kind: "patchItem", entityId: "item", foldNarrativeSources: { expectedBody: "", notes: [] } },
@@ -82,6 +85,7 @@ describe("workspace policy", () => {
     expect(() => assertWorkspaceCommand("editor", doc, { kind: "setWorkspaceArchived", archived: true }))
       .toThrow("Only the owner can edit board structure")
     expect(() => assertWorkspaceCommand("owner", doc, { kind: "setWorkspaceArchived", archived: true })).not.toThrow()
+    expect(() => assertWorkspaceCommand("visitor", doc, layout)).toThrow("Visitors can only view this workspace")
     expect(() => assertWorkspaceCommand("visitor", doc, { kind: "patchItem", entityId: "item", body: "No" }))
       .toThrow("Visitors can only view this workspace")
   })

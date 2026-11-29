@@ -34,6 +34,7 @@ export const ItemDetailDialog = defineAsyncComponent<Component>({
   loadingComponent: pendingStatus("Opening item…"),
 })
 
+export const DialogWindow = defineAsyncComponent<Component>(() => import("../components/DialogWindow.vue"))
 export const WorkspacesDialog = defineAsyncComponent<Component>(() => import("../components/WorkspacesDialog.vue"))
 export const ColumnDialog = defineAsyncComponent<Component>(() => import("../components/ColumnDialog.vue"))
 export const SchemaEditorDialog = defineAsyncComponent<Component>(() => import("../components/SchemaEditorDialog.vue"))

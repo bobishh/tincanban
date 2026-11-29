@@ -1,5 +1,5 @@
 import { defineAsyncComponent, defineComponent, h, type Component } from "vue"
-import DialogWindow from "../components/DialogWindow.vue"
+import { DialogWindow } from "./lazyUiComponents"
 
 export function createLazySyncDialog(dismiss: () => unknown, workspaceId: () => string): Component {
   const component = (failed: boolean) => defineComponent({

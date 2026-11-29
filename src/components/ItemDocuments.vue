@@ -13,6 +13,7 @@ type DocumentDraft = Omit<DocumentInput, "itemId">
 
 const props = defineProps<{
   documents: Document[]
+  mode?: "all" | "add" | "single"
   workspaceId?: string
   attachmentCoverage?: Record<string, AttachmentCoverageStatus[]>
   readOnly?: boolean
@@ -36,7 +37,7 @@ const previewSaving = ref(false)
 const previewStatus = ref("")
 const previewTruncated = ref(false)
 let previewRequest = 0
-const visibleDocuments = computed(() => props.documents.filter(document => !isInlineNarrativeNote({ ...document, content: document.content ?? null, documentKind: document.kind })))
+const visibleDocuments = computed(() => props.mode === "add" ? [] : props.documents.filter(document => !isInlineNarrativeNote({ ...document, content: document.content ?? null, documentKind: document.kind })))
 
 function coverageFor(document: Document) {
   return attachmentCoveragePresentation(props.attachmentCoverage, props.workspaceId, document.file)
@@ -218,8 +219,8 @@ onBeforeUnmount(closePreview)
 
 <template>
   <section class="detail-section documents-section">
-    <div class="section-heading">
-      <div>
+    <div v-if="mode !== 'single'" class="section-heading">
+      <div v-if="mode !== 'add'">
         <span class="detail-label">Attached documents</span>
         <h3>{{ visibleDocuments.length ? `${visibleDocuments.length} attached` : "Nothing attached" }}</h3>
       </div>
@@ -249,7 +250,7 @@ onBeforeUnmount(closePreview)
       :key="document.id"
       class="document-row"
       role="group"
-      :aria-label="document.title"
+      :aria-label="document.title" :data-discussion-field="`document:${document.id}`" data-discussion-text tabindex="-1"
     >
       <span class="document-icon">{{ document.file ? "FILE" : "NOTE" }}</span>
       <div>

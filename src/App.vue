@@ -4,10 +4,10 @@ import { recordUsageAction } from "./usageActions"
 import { useAppController } from "./app/useAppController"
 import { useAppItemDocumentSave } from "./app/useAppItemDocumentSave"
 import { isArchiveColumn, isItemArchived } from "./domain/archive"
+import { storedCardLayout } from "./domain/cardCanvasPreferences"
 import { cardStageButtons } from "./domain/cardStageButtons"
 import { useCardAges } from "./app/useAgingClock"
 import { showEnteringElement, hideLeavingElement } from "./ui/modal"
-import DialogWindow from "./components/DialogWindow.vue"
 import TincanbanPageLayout from "./components/TincanbanPageLayout.vue"
 import TincanbanHeading from "./components/TincanbanHeading.vue"
 import BrandCan from "./components/BrandCan.vue"
@@ -33,7 +33,7 @@ import { useBoardAddress } from "./app/useBoardAddress"
 import { useMemberAvatars } from "./app/useMemberAvatars"
 import { useAppPublicBoards } from "./app/useAppPublicBoards"
 import { createWorkspaceInviteAction } from "./app/identityPortalFlow"
-import { CausalChangeReview, ColumnDialog, IdentitySettingsPanel, ItemDetailDialog, MeshRelaySettings, MobileDrawer, MoveItemDialog, ObjectConversationLayer, PublicBoardApp, SchemaEditorDialog, startOfflineDetailPreload, WorkspaceSettingsPanel, WorkspacesDialog } from "./app/lazyUiComponents"
+import { CausalChangeReview, ColumnDialog, DialogWindow, IdentitySettingsPanel, ItemDetailDialog, MeshRelaySettings, MobileDrawer, MoveItemDialog, ObjectConversationLayer, PublicBoardApp, SchemaEditorDialog, startOfflineDetailPreload, WorkspaceSettingsPanel, WorkspacesDialog } from "./app/lazyUiComponents"
 import WorkspaceSyncMount from "./components/WorkspaceSyncMount.vue"
 
 const app = useAppController()
@@ -103,7 +103,7 @@ const { toggleMobileMenu, closeMobileMenu } = uiControls
 const {
   workspaceLabel, entityName, addItemLabel, itemFormColumns, itemFormParentValue,
   computedItemFieldIds, visibleItems, hasFilters, workspacePresenceSummary,
-  visibleColumns, clearFilters, cardNotes, cardFields, cardSummaryFields, cardNoteSearchMatch, expandFilteredCards, columnColor, columnStatus, itemsForColumn,
+  visibleColumns, clearFilters, cardNotes, cardFields, cardSummaryFields, cardDefaultPreview, cardNoteColorCounts, cardNoteSearchMatch, expandFilteredCards, columnColor, columnStatus, itemsForColumn,
   trackBoardScroll, selectedItem, subitemsForSelectedItem,
   selectedItemHistory, editingItem, candidateParentsForMove, archivedHistoryLoading, archivedHistoryError,
   archivedHistoryNotice, archivedHistoryHasMore, loadEarlierItemHistory,
@@ -172,8 +172,11 @@ function setBoardElement(element: HTMLElement | null) { boardRef.value = element
 function boardCardPresentation(item: Parameters<typeof cardNotes>[0], column: Parameters<typeof cardAgeFor>[1]) {
   const match = cardNoteSearchMatch(item)
   const age = cardAgeFor(item, column)
-  return { notes: cardNotes(item), fields: cardFields(item), summaryFields: cardSummaryFields(item),
-    hasFilters: expandFilteredCards.value || Boolean(match), showFields: hasFilters.value,
+  const selection = storedCardLayout(item)?.preferences.preview
+  const notes = cardNotes(item)
+  return { notes, fields: selection ? [] : cardFields(item), summaryFields: cardSummaryFields(item),
+    noteColors: cardNoteColorCounts(item), previewDescription: selection ? (selection.includes("description") ? notes : "") : undefined,
+    hasFilters: !selection && (expandFilteredCards.value || Boolean(match)), showFields: !selection && hasFilters.value,
     searchQuery: match?.query, searchMatchIndex: match?.index,
     discussion: conversations.cardDiscussions.value.get(item.id), moved: movedItemId.value === item.id,
     ageLevel: age?.level, ageLabel: age?.label }
@@ -370,7 +373,7 @@ function saveProfile(draft: { name?: string; avatarData?: string | null; revisio
       :can-edit-items="canEditItems" :is-editing-board="isEditingBoard" :moved-column-id="movedColumnId"
       :card-presentation="boardCardPresentation" :on-element="setBoardElement"
       @toggle-column="toggleColumnCollapse" @edit-column="editingColumn = $event" @scroll="trackBoardScroll"
-      @open="openCard" @select="openBoardItem" @discuss="conversations.openCardDiscussion" @task-toggle="toggleCardTask">
+      @open="openCard" @select="openBoardItem" @discuss="conversations.openCardDiscussion" @notes="conversations.openNotes" @task-toggle="toggleCardTask">
       <template #before-item="{ column, item, index }">
               <div v-if="index > 0 && !isEditingBoard && canEditItems && !isArchiveColumn(column)" class="card-add-gap"><button class="column-add-button card-insert-button" type="button" :aria-label="`Add ${entityName} between cards in ${column.title}, before ${item.title}`" :disabled="savingItem" @click="openAddItem(column.id, item.id)">{{ addItemLabel }}</button></div>
       </template>
@@ -401,7 +404,7 @@ function saveProfile(draft: { name?: string; avatarData?: string | null; revisio
     />
 
 
-    <ObjectConversationLayer v-if="showConversationLayer" :workspace-id="activeWorkspace.id" :workspace-title="activeWorkspace.title" :chat="chat" :conversations="conversations"
+    <ObjectConversationLayer v-if="showConversationLayer" :workspace-id="activeWorkspace.id" :workspace-title="activeWorkspace.title" :chat="chat" :conversations="conversations" :document="getActiveDoc()" :board="activeBoard" :fields="boardFields"
       :can-view="chatCanView" :read-only="!canEditItems" :connected="devicePresence === 'connected'" :connection-label="chatConnectionLabel" :member-avatars="memberAvatars" @workspaces="showWorkspaces = true" @chat-close="chat.open.value = false" @source-dismiss="conversations.sourceState.value = ''" />
     <aside v-if="chat.toast.value" class="chat-toast" role="status">
       <button class="button button-quiet" type="button" @click="chat.open.value = true">{{ chat.toast.value.text }}</button>
@@ -427,17 +430,17 @@ function saveProfile(draft: { name?: string; avatarData?: string | null; revisio
     <ItemDetailDialog
       v-if="selectedItem"
       :workspace-id="activeWorkspace.id" :item="selectedItem" :columns="genericColumns" :card-stage-buttons="cardStageButtons(activeBoard, genericColumns)"
-      :attachment-coverage="app.collaboration.device.blindReplication.attachmentCoverage.value"
       :move-to-column="moveCardToColumn" :archived="Boolean(selectedItem && isItemArchived(selectedItem))"
       :narrative="selectedItem ? cardNotes(selectedItem) : ''"
       :narrative-field-id="activeBoard?.cardPresentation?.narrativeFieldId"
       :read-only="!canEditItems"
       :item-saving="savingItem"
+      :default-preview="cardDefaultPreview(selectedItem)"
+      :execute="app.workspace.executeCommandAsync"
+      :documents="documentsFor(selectedItem.id)" :workspace-document="getActiveDoc()" :focus-notes="conversations.notesItemId.value === selectedItem.id"
+      :discuss-block="chatCanView && canEditItems ? conversations.discuss : undefined"
       :subitems="subitemsForSelectedItem"
       :fields="boardFields.filter(field => field.id !== activeBoard?.cardPresentation?.narrativeFieldId)"
-      :documents="documentsFor(selectedItem.id)"
-      :save-document="saveSelectedItemDocument"
-      :update-document="updateDocumentMarkdown"
       :history="selectedItemHistory" :history-names="historyNames"
       :history-loading="archivedHistoryLoading" :history-error="archivedHistoryError"
       :history-notice="archivedHistoryNotice" :history-has-more="archivedHistoryHasMore"
@@ -448,7 +451,7 @@ function saveProfile(draft: { name?: string; avatarData?: string | null; revisio
       :quick-note="quickNoteDraft"
       :note-saving="quickNoteSaving"
       :note-error="quickNoteError"
-      @close="selectedItemId = null; historyRestoreError = ''; historyRestoreNotice = ''"
+      @close="conversations.notesItemId.value = null; selectedItemId = null; historyRestoreError = ''; historyRestoreNotice = ''"
       @edit="editItem"
       @add-subitem="handleAddSubitem"
       @start-move="handleStartMove"
@@ -459,8 +462,8 @@ function saveProfile(draft: { name?: string; avatarData?: string | null; revisio
       @save-note="saveQuickNote(selectedItem)"
       @update-markdown="updateItemMarkdown"
     >
-      <template #documents>
-        <ItemDocuments :documents="documentsFor(selectedItem.id)" :workspace-id="activeWorkspace.id"
+      <template #documents="{ files, mode }">
+        <ItemDocuments :documents="files" :mode="mode" :workspace-id="activeWorkspace.id"
           :attachment-coverage="app.collaboration.device.blindReplication.attachmentCoverage.value"
           :read-only="!canEditItems" :save="saveSelectedItemDocument" :update="updateDocumentMarkdown" />
       </template>

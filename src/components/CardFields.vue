@@ -2,7 +2,7 @@
 import type { FieldDefinition, Item } from "../domain/entitySchemas"
 import { displayFieldValue } from "../domain/cardPresentation"
 import { MarkdownContent } from "../ui/markdownContent"
-const props = defineProps<{ fields: FieldDefinition[]; item: Item }>()
+const props = defineProps<{ fields: FieldDefinition[]; item: Item; compact?: boolean; discuss?: (fieldId: string) => void }>()
 
 function isWideField(field: FieldDefinition) {
   const value = displayFieldValue(field, props.item.values[field.id])
@@ -16,7 +16,10 @@ function isWideField(field: FieldDefinition) {
   <dl class="configured-card-fields" data-discussion-text data-discussion-field="fields">
     <template v-for="field in fields" :key="field.id">
       <div v-if="displayFieldValue(field, item.values[field.id])" class="configured-card-field" :class="{ 'configured-card-field-wide': isWideField(field) }" :data-field-id="field.id">
-        <dt class="detail-label">{{ field.title }}</dt>
+        <dt class="detail-label" :class="{ 'canvas-field-label': compact }">
+          {{ field.title }}<button v-if="discuss" class="button button-small button-quiet field-discussion" type="button"
+            :aria-label="`Discuss ${field.title}`" @click="discuss(field.id)"></button>
+        </dt>
         <dd data-discussion-text :data-discussion-field="field.id">
           <MarkdownContent v-if="field.valueType === 'text' && field.format === 'markdown'" class="configured-card-markdown reading-prose" :source="displayFieldValue(field, item.values[field.id])" />
           <pre v-else-if="field.valueType === 'text' && (field.format === 'json' || field.format === 'code')"><code>{{ displayFieldValue(field, item.values[field.id]) }}</code></pre>
@@ -29,6 +32,9 @@ function isWideField(field: FieldDefinition) {
 </template>
 
 <style scoped>
+.canvas-field-label { display: none; }
+.field-discussion { margin-inline-start: var(--space-1); }
+.field-discussion::before { content: "﹒﹒﹒"; }
 .configured-card-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); align-items: start; gap: var(--space-4); min-width: 0; margin: 0; }
 .configured-card-field, dd { min-width: 0; margin: 0; }
 .configured-card-field-wide { grid-column: 1 / -1; }

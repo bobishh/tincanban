@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed } from "vue"
+import { computed, defineAsyncComponent, type Component } from "vue"
 import { MarkdownContent } from "../ui/markdownContent"
 import { previewCardNote } from "../ui/cardNotePreview"
+import type { NoteColor } from "../domain/cardPaper"
 import type { Item } from "../domain/entitySchemas"
 
 type CardField = { id: string; title: string; value: string }
@@ -11,6 +12,8 @@ type CardItem = Item
 const props = defineProps<{
   item: CardItem
   notes: string
+  previewDescription?: string
+  noteColors?: Array<{ color: NoteColor; count: number }>
   searchQuery?: string
   searchMatchIndex?: number
   summaryFields?: CardField[]
@@ -24,8 +27,11 @@ const props = defineProps<{
   ageLabel?: string
 }>()
 
+const CardNoteMarkers = defineAsyncComponent<Component>(() => import("./CardNoteMarkers.vue"))
 const notePreview = computed(() => previewCardNote(props.notes, props.searchQuery ?? "", props.searchMatchIndex ?? -1))
-const bodyPreview = computed(() => previewCardNote(props.item.body))
+const body = computed(() => props.previewDescription ?? props.item.body)
+const showContext = computed(() => props.previewDescription === undefined && ((props.hasFilters && props.notes) || (props.showFields && props.fields.length)))
+const bodyPreview = computed(() => previewCardNote(body.value))
 
 function selectCard(event: MouseEvent) {
   (event.currentTarget as HTMLButtonElement).focus()
@@ -36,6 +42,7 @@ const emit = defineEmits<{
   open: [item: CardItem, event: MouseEvent]
   select: [item: CardItem]
   discuss: [itemId: string]
+  notes: []
   taskToggle: [item: CardItem, markdown: string]
 }>()
 </script>
@@ -51,10 +58,13 @@ const emit = defineEmits<{
     <div class="card-layout">
       <div class="card-main">
           <strong>{{ item.title }}</strong>
-          <MarkdownContent v-if="item.body && !hasFilters" class="item-card-body" :source="bodyPreview" compact :editable-tasks="canEditItems && bodyPreview === item.body" @task-toggle="emit('taskToggle', item, $event)" />
+          <MarkdownContent v-if="body && (previewDescription !== undefined || !hasFilters)" class="item-card-body" :source="bodyPreview" compact :editable-tasks="canEditItems && bodyPreview === body" @task-toggle="emit('taskToggle', item, $event)" />
         <dl v-if="summaryFields?.length" class="card-fields card-summary"><div v-for="field in summaryFields" :key="field.id"><dt>{{ field.title }}</dt><dd>{{ field.value }}</dd></div></dl>
+        <div v-if="noteColors?.length" class="paper-board-note-space">
+          <CardNoteMarkers :colors="noteColors" @open="emit('notes')" />
+        </div>
       </div>
-      <div v-if="(hasFilters && notes) || (showFields && fields.length)" class="card-context">
+      <div v-if="showContext" class="card-context">
         <MarkdownContent v-if="hasFilters && notes" class="card-notes" :source="notePreview" compact :editable-tasks="canEditItems" @task-toggle="emit('taskToggle', item, $event)" />
         <dl v-if="showFields && fields.length" class="card-fields">
           <div v-for="field in fields" :key="field.id"><dt>{{ field.title }}</dt><dd>{{ field.value }}</dd></div>
@@ -68,3 +78,7 @@ const emit = defineEmits<{
     <span v-if="ageLevel && ageLevel !== 'fresh'" class="card-activity-age">{{ ageLabel }}</span>
   </article>
 </template>
+
+<style scoped>
+.paper-board-note-space { min-height: var(--space-6); }
+</style>

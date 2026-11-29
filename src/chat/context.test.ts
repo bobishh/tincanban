@@ -1,5 +1,6 @@
+import { resolveAnchorSelection } from "./sourceHighlight"
 import { describe, expect, it } from "vitest"
-import { conversationMessages, conversationRoot, normalizeMessageContext, resolveAnchorSelection, validateMessageContext, type Anchor, type MessageContext } from "./context"
+import { conversationMessages, conversationRoot, normalizeMessageContext, validateMessageContext, type Anchor, type MessageContext } from "./context"
 import type { StoredChatMessage } from "./store"
 const anchor: Anchor = { workspaceScope: "ws", boardId: "board", itemId: "item" }
 const context = (references = [anchor]): MessageContext => ({ references, mentions: [] })
