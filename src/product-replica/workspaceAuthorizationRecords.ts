@@ -1,3 +1,5 @@
+import type { WorkspaceAuthority } from "@meta-uber/mesh-workspace"
+import type { WasmIdentityCrypto } from "@meta-uber/mesh-transport/wasm"
 import { canonicalizeJson, type SignedEnvelope } from "../domain/identityCrypto"
 import type { DeviceCertificate, WorkspaceGrant } from "../domain/model"
 import type { StandingAutomationWorkspaceGrant } from "@meta-uber/mesh-workspace"
@@ -64,6 +66,27 @@ export function mergeAuthorizationRecords(existing: WorkspaceChangeAuthorization
 /** Different devices can reorder. The verifier selects the first certificate per device. */
 export function orderedDeviceCertificates(certificates: DeviceCertificate[]) {
   return (certificates ?? []).slice().sort((left, right) => left.payload.deviceId.localeCompare(right.payload.deviceId))
+}
+
+/** Adding a device preserves old proof chains. Replacing any existing device evidence does not. */
+export function retainsOwnerProofCertificates(previous: WorkspaceAuthority, next: WorkspaceAuthority,
+  verifyCertificateChain: typeof WasmIdentityCrypto.verifyDeviceCertificateChain) {
+  if (previous.personId !== next.personId || previous.publicKey !== next.publicKey) return false
+  const before = orderedDeviceCertificates(previous.certificates)
+  const after = orderedDeviceCertificates(next.certificates)
+  const previousDevices = new Set(before.map(certificate => certificate.payload.deviceId))
+  const retained = after.filter(certificate => previousDevices.has(certificate.payload.deviceId))
+  if (canonicalizeJson(before) !== canonicalizeJson(retained)) return false
+  const identity = { personId: next.personId, publicKey: next.publicKey, displayName: "" }
+  try {
+    for (const certificate of after) {
+      const deviceId = certificate.payload.deviceId
+      if (!previousDevices.has(deviceId))
+        verifyCertificateChain(identity, deviceId,
+          [certificate, ...after.filter(other => other !== certificate)])
+    }
+    return true
+  } catch { return false }
 }
 
 function proofCredentials({ publicKey, certificates, grant, automationOperation }: WorkspaceChangeAuthorization) {
