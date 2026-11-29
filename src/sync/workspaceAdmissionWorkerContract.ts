@@ -1,8 +1,9 @@
-import type { WorkspaceAdmissionInput, WorkspaceAdmissionResult } from "../product-replica"
+import type { WorkspaceAdmissionInput, WorkspaceAdmissionResult, WorkspaceAdmissionSource } from "../product-replica"
 import type { AccessWorkerRequest } from "./workspaceAccessInput"
 import type { WorkspaceRole } from "../domain/permissions"
 
 export type WorkspaceAdmissionRequest = { id: number; kind?: "admission"; input: WorkspaceAdmissionInput }
+  | { id: number; kind: "import"; input: WorkspaceAdmissionSource }
   | (AccessWorkerRequest & { kind: "access" })
 export type WorkspaceAdmissionResponse =
   | { type: "ready" }

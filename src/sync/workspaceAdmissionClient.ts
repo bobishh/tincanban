@@ -1,5 +1,5 @@
 import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
-import type { WorkspaceAdmissionInput, WorkspaceAdmissionResult } from "../product-replica"
+import type { WorkspaceAdmissionInput, WorkspaceAdmissionResult, WorkspaceAdmissionSource } from "../product-replica"
 import type { WorkspaceAdmissionRequest, WorkspaceAdmissionResponse } from "./workspaceAdmissionWorkerContract"
 import type { WorkspaceAccessInput } from "./workspaceAccessInput"
 import type { WorkspaceRole } from "../domain/permissions"
@@ -96,15 +96,23 @@ function dispatchNext(target: Worker) {
     const job = nextJob()
     const { request } = job
     try {
-      const buffers = (request.kind === "access" ? []
-        : [request.input.remote.buffer, ...(request.input.local ? [request.input.local.buffer] : [])]) as ArrayBuffer[]
       active = job
-      target.postMessage(request, buffers)
+      postPolicyRequest(target, request)
     } catch (error) {
       active = undefined
       rejectJob(job, error instanceof Error ? error : new Error(String(error)))
     }
   }
+}
+
+function postPolicyRequest(target: Worker, request: WorkspaceAdmissionRequest): void {
+  if (request.kind === "access") { target.postMessage(request, []); return }
+  // Transfer private copies. The caller still owns the exact bytes committed
+  // with its evidence hash, including after a failed job or a retry.
+  const remote = request.input.remote.slice()
+  const local = request.input.local?.slice()
+  const buffers = [remote.buffer, ...(local ? [local.buffer] : [])]
+  target.postMessage({ ...request, input: { ...request.input, remote, local } }, buffers as ArrayBuffer[])
 }
 
 function rejectJob(job: PolicyJob, error: Error) {
@@ -131,7 +139,7 @@ function installOnlineWarmup() {
 export async function runWorkspaceAdmission(input: WorkspaceAdmissionInput): Promise<WorkspaceAdmissionResult> {
   // The opaque Native baseline handle cannot cross the browser Worker boundary.
   // Keep compact-history admission on the same Native policy implementation.
-  if (input.receivedBasis) {
+  if (input.history.kind === "basis") {
     const { computeWorkspaceAdmission } = await import("../product-replica")
     return computeWorkspaceAdmission(input, meshRustRuntime().state)
   }
@@ -145,14 +153,25 @@ export async function runWorkspaceAdmission(input: WorkspaceAdmissionInput): Pro
   return result
 }
 
+/** Separate request for history with no local verified frontier. */
+export async function runWorkspaceInitialImport(input: WorkspaceAdmissionSource): Promise<WorkspaceAdmissionResult> {
+  if (input.receivedBasis || typeof window === "undefined") {
+    const { importWorkspaceHistory } = await import("../product-replica/workspaceHistoryImport")
+    return importWorkspaceHistory(input, meshRustRuntime().state)
+  }
+  const result = await runPolicyRequest(input, "import")
+  if (typeof result === "string") throw new Error("Workspace import response has the wrong type")
+  return result
+}
+
 export async function runWorkspaceAccess(input: WorkspaceAccessInput, diagnosticsEnabled = false): Promise<WorkspaceRole> {
   const result = await runPolicyRequest(input, "access", diagnosticsEnabled)
   if (typeof result !== "string") throw new Error("Workspace access response has the wrong type")
   return result
 }
 
-async function runPolicyRequest(input: WorkspaceAdmissionInput | WorkspaceAccessInput,
-  kind: "admission" | "access", diagnosticsEnabled = false): Promise<PolicyResult> {
+async function runPolicyRequest(input: WorkspaceAdmissionInput | WorkspaceAdmissionSource | WorkspaceAccessInput,
+  kind: "admission" | "import" | "access", diagnosticsEnabled = false): Promise<PolicyResult> {
   await warmWorkspaceAdmissionWorker()
   return new Promise<PolicyResult>((resolve, reject) => {
     const id = ++nextId
@@ -160,7 +179,8 @@ async function runPolicyRequest(input: WorkspaceAdmissionInput | WorkspaceAccess
     if (!target) { reject(new Error("Workspace admission worker is unavailable")); return }
     const request: WorkspaceAdmissionRequest = kind === "access"
       ? { id, kind, input: input as WorkspaceAccessInput, diagnosticsEnabled }
-      : { id, input: input as WorkspaceAdmissionInput }
+      : kind === "import" ? { id, kind, input: input as WorkspaceAdmissionSource }
+        : { id, input: input as WorkspaceAdmissionInput }
     const timer = setTimeout(() => failWorker(target, new Error("Workspace admission worker timed out")), admissionDeadlineMs)
     waiting.push({ request, resolve, reject, timer })
     dispatchNext(target)

@@ -2,7 +2,7 @@ import * as Automerge from "@automerge/automerge/slim"
 import { canonicalizeJson } from "../domain/identity"
 import { assertLearnedIdentityDeviceActive } from "../domain/identityAuthority"
 import type { WorkspaceDocumentV2 } from "../domain/model"
-import type { WorkspaceAdmissionBase, WorkspaceAdmissionResult, WorkspaceChangeAuthorization } from "../product-replica"
+import type { WorkspaceAdmissionBase, WorkspaceAdmissionInput, WorkspaceAdmissionResult, WorkspaceAdmissionSource, WorkspaceChangeAuthorization } from "../product-replica"
 import type { StoredCausalEvidence } from "../storageJournal"
 import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
 import type { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
@@ -11,13 +11,14 @@ import { authorityValidationFingerprint } from "./authorityFingerprint"
 import type { IncomingWorkspaceAdmissionContext } from "./changeAuthorization"
 import { meshTrace } from "./meshTrace"
 import { admissionInputHash, createAdmissionCheckpoint, matchesAdmissionCheckpoint,
-  type WorkspaceAdmissionCheckpoint } from "./workspaceAdmissionCheckpoint"
+  WorkspaceAdmissionFrontierUnavailable, type WorkspaceAdmissionCheckpoint } from "./workspaceAdmissionCheckpoint"
 
 // Keep only the latest exact packet result in memory. Durable projection reuse
 // uses the separate atomic admission checkpoint, never this network-input cache.
 const recent = new Map<string, { key: string; result: WorkspaceAdmissionResult; rawBytes: Uint8Array; documentBytes: number }>()
 const maxWorkspaces = 8
 const maxDocumentBytes = 16 * 1024 * 1024
+const estimatedDecisionBytes = 160
 
 export function reusedWorkspaceAdmission(workspaceId: string, key: string): { result: WorkspaceAdmissionResult; rawBytes: Uint8Array } | undefined {
   const entry = recent.get(workspaceId)
@@ -27,7 +28,7 @@ export function reusedWorkspaceAdmission(workspaceId: string, key: string): { re
 
 export function rememberWorkspaceAdmission(workspaceId: string, key: string, result: WorkspaceAdmissionResult, rawBytes: Uint8Array): void {
   recent.delete(workspaceId)
-  const documentBytes = rawBytes.byteLength + result.authorizedDocument.byteLength
+  const documentBytes = rawBytes.byteLength + result.authorizedDocument.byteLength + result.decisions.length * estimatedDecisionBytes
   if (documentBytes > maxDocumentBytes) return
   let retainedBytes = [...recent.values()].reduce((sum, entry) => sum + entry.documentBytes, 0)
   for (const [oldest, entry] of recent) {
@@ -44,15 +45,36 @@ export async function retainedAdmissionBase(heads: string[], evidence: StoredCau
   localBase?: WorkspaceAdmissionBase & { credentialFingerprint: string }): Promise<WorkspaceAdmissionBase | undefined> {
   if (localBase && localBase.credentialFingerprint === credentialFingerprint) return localBase
   const checkpoint = evidence?.admissionCheckpoint
-  const retained = checkpoint?.admittedBase
-  const records = evidence?.authorizationEvidence as WorkspaceAdmissionBase["records"] | undefined
-  if (!evidence || !checkpoint || !retained || checkpoint.incremental || !records?.length ||
-    evidence.decisions.some(decision => decision.status.type !== "admitted")) return
+  if (!evidence || !checkpoint?.admittedBase || checkpoint.incremental) return
+  const retained = checkpoint.admittedBase
+  const records = evidence.authorizationEvidence as WorkspaceAdmissionBase["records"] | undefined
+  if (!records?.length) return
   const evidenceHash = await admissionInputHash(evidence.bytes, { authorityIdentity: retained.authorityIdentity, records })
-  if (evidenceHash === retained.evidenceHash &&
-    await matchesAdmissionCheckpoint(checkpoint, checkpoint.inputHash, heads, evidence.decisions)) {
-    return { document: evidence.bytes, decisions: evidence.decisions, records, authorityIdentity: retained.authorityIdentity }
+  if (evidenceHash !== retained.evidenceHash ||
+    !await matchesAdmissionCheckpoint(checkpoint, checkpoint.inputHash, checkpoint.projectionHeads, evidence.decisions)) return
+  const fullyAdmitted = evidence.decisions.every(decision => decision.status.type === "admitted")
+  if (fullyAdmitted) {
+    if (canonicalizeJson([...heads].sort()) !== canonicalizeJson(checkpoint.projectionHeads)) return
+    return { document: evidence.bytes, heads, decisions: evidence.decisions, records, authorityIdentity: retained.authorityIdentity }
   }
+  return projectedAdmissionBase(evidence, { ...checkpoint, admittedBase: retained }, heads, records)
+}
+
+function projectedAdmissionBase(evidence: StoredCausalEvidence,
+  checkpoint: WorkspaceAdmissionCheckpoint & { admittedBase: NonNullable<WorkspaceAdmissionCheckpoint["admittedBase"]> },
+  heads: string[], records: WorkspaceAdmissionBase["records"]): WorkspaceAdmissionBase | undefined {
+  const raw = Automerge.load<WorkspaceDocumentV2>(evidence.bytes)
+  try {
+    if (Automerge.getHeads(raw).sort().join() !== [...heads].sort().join() ||
+      !Automerge.hasHeads(raw, checkpoint.projectionHeads)) return
+    const accepted = Automerge.clone(Automerge.view(raw, checkpoint.projectionHeads))
+    try {
+      const decisions = evidence.decisions.filter(decision => decision.status.type === "admitted")
+      const admitted = new Set(decisions.map(decision => decision.hash))
+      return { document: Automerge.save(accepted), heads: checkpoint.projectionHeads, decisions, authorityIdentity: checkpoint.admittedBase.authorityIdentity,
+        records: records.filter(record => record.signed.payload.hashes.some(hash => admitted.has(hash))) }
+    } finally { Automerge.free(accepted) }
+  } finally { Automerge.free(raw) }
 }
 
 export async function bindAdmittedBase(checkpoint: WorkspaceAdmissionCheckpoint, bytes: Uint8Array,
@@ -78,12 +100,32 @@ function rawAdmissionSnapshot(local: Automerge.Doc<WorkspaceDocumentV2> | undefi
   finally { Automerge.free(merged) }
 }
 
+export function incomingWorkspaceChangeHashes(local: Automerge.Doc<WorkspaceDocumentV2> | undefined,
+  remote: Automerge.Doc<WorkspaceDocumentV2>): string[] {
+  if (!local) return Automerge.getChangesMetaSince(remote, []).map(change => change.hash)
+  const localSnapshot = atCurrentHeads(local) ? local : Automerge.clone(local)
+  const remoteSnapshot = atCurrentHeads(remote) ? remote : Automerge.clone(remote)
+  try {
+    const localHeads = Automerge.getHeads(localSnapshot)
+    if (Automerge.hasHeads(localSnapshot, Automerge.getHeads(remoteSnapshot))) return []
+    if (Automerge.hasHeads(remoteSnapshot, localHeads)) return Automerge.getChangesMetaSince(remoteSnapshot, localHeads).map(change => change.hash)
+    // Use the same backend difference that Automerge.merge applies.
+    return Automerge.getBackend(localSnapshot).getChangesAdded(Automerge.getBackend(remoteSnapshot))
+      .map(change => Automerge.decodeChange(change).hash)
+  } finally {
+    if (localSnapshot !== local) Automerge.free(localSnapshot)
+    if (remoteSnapshot !== remote) Automerge.free(remoteSnapshot)
+  }
+}
+
+function atCurrentHeads(doc: Automerge.Doc<WorkspaceDocumentV2>) {
+  return Automerge.getHeads(doc).sort().join() === Automerge.getBackend(doc).getHeads().sort().join()
+}
+
 /** A learned Identity revocation applies to newly received commands before reusable admission results. */
 async function guardNewChangesAgainstLearnedIdentityRevocations(local: Automerge.Doc<WorkspaceDocumentV2> | undefined,
   remote: Automerge.Doc<WorkspaceDocumentV2>, authorizations: WorkspaceChangeAuthorization[]) {
-  const knownHashes = new Set(local ? Automerge.getChangesMetaSince(local, []).map(change => change.hash) : [])
-  const incomingHashes = new Set(Automerge.getChangesMetaSince(remote, []).map(change => change.hash)
-    .filter(hash => !knownHashes.has(hash)))
+  const incomingHashes = new Set(incomingWorkspaceChangeHashes(local, remote))
   const devicesByPerson = new Map<string, Set<string>>()
   for (const authorization of authorizations) {
     const { personId, deviceId, hashes } = authorization.signed.payload
@@ -139,33 +181,78 @@ function authorityChangedFields(before: object | null, after: object | null): st
     .filter(key => canonicalizeJson(left[key] ?? null) !== canonicalizeJson(right[key] ?? null))
 }
 
-export async function evaluateReceivedWorkspace(local: Automerge.Doc<WorkspaceDocumentV2> | undefined,
-  remote: Automerge.Doc<WorkspaceDocumentV2>,
-  { credential, frozenCredential, knownAuthority, combinedBundle, context }: IncomingWorkspaceAdmissionContext,
+export function evaluateReceivedWorkspace(local: Automerge.Doc<WorkspaceDocumentV2> | undefined,
+  remote: Automerge.Doc<WorkspaceDocumentV2>, admission: IncomingWorkspaceAdmissionContext,
   readCredential: () => Promise<IncomingWorkspaceAdmissionContext["credential"]>,
   receivedBasis?: WasmVerifiedReceivedHistoryBaseline, storedEvidence?: StoredCausalEvidence,
   localBase?: WorkspaceAdmissionBase & { credentialFingerprint: string }) {
+  return checkWorkspaceAdmission(local, remote, admission, readCredential, receivedBasis, admitWorkspaceTail, storedEvidence, localBase)
+}
+
+async function admitWorkspaceTail(source: WorkspaceAdmissionSource, frontier: WorkspaceAdmissionInput["history"] | undefined) {
+  if (!frontier) throw new WorkspaceAdmissionFrontierUnavailable()
+  return (await import("./workspaceAdmissionClient")).runWorkspaceAdmission({ ...source, history: frontier })
+}
+
+/** Used for the first import and the separate recovery of an unavailable local frontier. */
+export function importReceivedWorkspace(local: Automerge.Doc<WorkspaceDocumentV2> | undefined,
+  remote: Automerge.Doc<WorkspaceDocumentV2>, admission: IncomingWorkspaceAdmissionContext,
+  readCredential: () => Promise<IncomingWorkspaceAdmissionContext["credential"]>,
+  receivedBasis?: WasmVerifiedReceivedHistoryBaseline) {
+  return checkWorkspaceAdmission(local, remote, admission, readCredential, receivedBasis, admitImportedWorkspace)
+}
+
+async function admitImportedWorkspace(source: WorkspaceAdmissionSource, frontier: WorkspaceAdmissionInput["history"] | undefined) {
+  if (frontier) return admitWorkspaceTail(source, frontier)
+  return (await import("./workspaceAdmissionClient")).runWorkspaceInitialImport(source)
+}
+
+async function checkWorkspaceAdmission(local: Automerge.Doc<WorkspaceDocumentV2> | undefined,
+  remote: Automerge.Doc<WorkspaceDocumentV2>,
+  { credential, frozenCredential, knownAuthority, combinedBundle, context }: IncomingWorkspaceAdmissionContext,
+  readCredential: () => Promise<IncomingWorkspaceAdmissionContext["credential"]>,
+  receivedBasis: WasmVerifiedReceivedHistoryBaseline | undefined, evaluate: typeof admitWorkspaceTail,
+  storedEvidence?: StoredCausalEvidence, localBase?: WorkspaceAdmissionBase & { credentialFingerprint: string }) {
   const learnedIdentityAuthorities = await guardNewChangesAgainstLearnedIdentityRevocations(local, remote, combinedBundle.records)
   const startedAt = performance.now()
   meshTrace("workspace.admission.started", { workspaceId: remote.id, epoch: credential?.epoch ?? null })
   // Heads identify the exact documents. A repeated check can skip building their raw union.
   const sourceHeads = { remote: Automerge.getHeads(remote).sort(), local: local && local !== remote ? Automerge.getHeads(local).sort() : null }
-  const reuseKey = canonicalizeJson({ sourceHeads, ...context, receivedBasis: receivedHistoryBasisIdentity(receivedBasis), learnedIdentityAuthorities })
-  const reused = reusedWorkspaceAdmission(remote.id, reuseKey)
+  const reuseKey = localAdmissionCacheKey(local, remote, { sourceHeads, ...context,
+    receivedBasis: receivedHistoryBasisIdentity(receivedBasis), learnedIdentityAuthorities })
+  const reused = reuseKey ? reusedWorkspaceAdmission(remote.id, reuseKey) : undefined
   const base = await retainedAdmissionBase(sourceHeads.local ?? sourceHeads.remote, storedEvidence, frozenCredential, localBase)
   const rawBytes = reused?.rawBytes ?? rawAdmissionSnapshot(local, remote, base, sourceHeads.local)
   // Causal admission uses signed change-time authority, not receiver wall time.
-  const plan = reused?.result ?? await (await import("./workspaceAdmissionClient")).runWorkspaceAdmission({ workspaceId: remote.id,
-    receivedBasis, remote: rawBytes.slice(), authorization: combinedBundle, knownAuthority, now: Date.now(),
-    admittedBase: base,
-  })
-  if (reused) meshTrace("workspace.admission.reused", { workspaceId: remote.id, elapsedMs: Math.round(performance.now() - startedAt) })
-  else if (plan.profile) meshTrace("workspace.admission.profile", { workspaceId: remote.id, ...plan.profile, baseAvailable: Boolean(base) })
+  const source = { workspaceId: remote.id, receivedBasis, remote: rawBytes, authorization: combinedBundle, knownAuthority, now: Date.now() }
+  const frontier = verifiedAdmissionFrontier(base, receivedBasis)
+  if (!frontier && evaluate === admitWorkspaceTail) throw new WorkspaceAdmissionFrontierUnavailable()
+  const plan = reused?.result ?? await evaluate(source, frontier)
+  traceCheckedAdmission(remote.id, startedAt, plan, Boolean(reused), Boolean(base))
   const admissionCheckpoint = await incomingAdmissionCheckpoint(rawBytes, context, plan)
   // Authority may change while either policy computation or hashing yields.
   const currentCredential = await readCredential()
   traceAdmissionAuthority(remote.id, credential, currentCredential, frozenCredential, startedAt, plan)
   await assertLearnedIdentityAuthoritiesUnchanged(learnedIdentityAuthorities)
-  if (!reused) rememberWorkspaceAdmission(remote.id, reuseKey, plan, rawBytes)
-  return { ...structuredClone(plan), rawBytes, credentialFingerprint: frozenCredential, admissionCheckpoint, authorizationEvidence: structuredClone(plan.verifiedAuthorizations) }
+  if (reuseKey && !reused) rememberWorkspaceAdmission(remote.id, reuseKey, plan, rawBytes)
+  return { ...plan, authorizedDocument: plan.authorizedDocument.slice(), rawBytes, credentialFingerprint: frozenCredential,
+    admissionCheckpoint, authorizationEvidence: plan.verifiedAuthorizations }
+}
+
+function verifiedAdmissionFrontier(base: WorkspaceAdmissionBase | undefined,
+  receivedBasis: WasmVerifiedReceivedHistoryBaseline | undefined): WorkspaceAdmissionInput["history"] | undefined {
+  if (base) return { kind: "admitted", base }
+  if (receivedBasis) return { kind: "basis", basis: receivedBasis }
+}
+
+function traceCheckedAdmission(workspaceId: string, startedAt: number, plan: WorkspaceAdmissionResult, reused: boolean, baseAvailable: boolean) {
+  if (reused) meshTrace("workspace.admission.reused", { workspaceId, elapsedMs: Math.round(performance.now() - startedAt) })
+  else if (plan.profile) meshTrace("workspace.admission.profile", { workspaceId, ...plan.profile, baseAvailable })
+}
+
+function localAdmissionCacheKey(local: Automerge.Doc<WorkspaceDocumentV2> | undefined,
+  remote: Automerge.Doc<WorkspaceDocumentV2>, input: unknown): string | undefined {
+  const maxChanges = maxDocumentBytes / estimatedDecisionBytes
+  if (Automerge.stats(remote).numChanges > maxChanges || local && Automerge.stats(local).numChanges > maxChanges) return
+  return canonicalizeJson(input)
 }

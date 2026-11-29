@@ -1,6 +1,6 @@
 import * as Automerge from "@automerge/automerge/slim"
 import type { WorkspaceDocumentV2 } from "./domain/model"
-import { reclassifyStoredWorkspace, sameWorkspaceHeads } from "./stateCausalAdmission"
+import { reclassifyStoredWorkspace, sameWorkspaceHeads, trackWorkspaceAdmission } from "./stateCausalAdmission"
 import { stateRuntime } from "./stateContext"
 import type * as IncomingWorkspace from "./stateIncomingWorkspace"
 import { publishCommittedWorkspace, refreshCausalReview, refreshAvailableWorkspaces, updateReactiveState } from "./statePersistence"
@@ -28,7 +28,11 @@ export function createSyncActions() {
   };
 }
 
-async function reclassifyWorkspace(id: string, storage = defaultStorage): Promise<void> {
+function reclassifyWorkspace(id: string, storage = defaultStorage): Promise<void> {
+  return trackWorkspaceAdmission(id, publishReclassifiedWorkspace(id, storage))
+}
+
+async function publishReclassifiedWorkspace(id: string, storage: WorkspaceStorage): Promise<void> {
   let result: Awaited<ReturnType<typeof reclassifyStoredWorkspace>> | undefined
   let transferred = false
   try {
@@ -54,7 +58,6 @@ async function reclassifyWorkspace(id: string, storage = defaultStorage): Promis
 }
 
 async function switchWorkspaceWithAdmission(id: string, storage = defaultStorage): Promise<void> {
-  await reclassifyWorkspace(id, storage)
   await switchWorkspace(id, storage)
   await refreshCausalReview(storage, id)
   await refreshAvailableWorkspaces(storage)

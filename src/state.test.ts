@@ -80,7 +80,7 @@ describe("Repository-backed state and projections (Requirement 1.8)", () => {
     expect(app.activeWorkspace.title).toBe("Saved without duplicate preparation")
   })
 
-  it("Given an obsolete preparation hint, When saving after its durable basis changed, Then revalidate before committing", async () => {
+  it("Given an obsolete preparation hint, When saving after its durable basis changed, Then reject the write until separate recovery", async () => {
     const app = useTincanban()
     await createLeadFixture(app, { company: "Stale preparation", role: "Engineer", status: "lead" })
     await app.executeCommandAsync({ kind: "renameWorkspace", title: "Prepared basis" })
@@ -92,11 +92,16 @@ describe("Repository-backed state and projections (Requirement 1.8)", () => {
     await persistWorkspaceForTest(doc.id, doc, Automerge.save(doc), [], undefined, evidence)
     const read = vi.spyOn(defaultStorage, "readDeltaFrontier").mockResolvedValueOnce(frontier)
     const admission = vi.spyOn(changeAuthorization, "evaluateIncomingWorkspaceAdmission")
+    const recover = vi.spyOn(changeAuthorization, "recoverStoredWorkspaceAdmission")
     try {
+      await expect(app.executeCommandAsync({ kind: "renameWorkspace", title: "Revalidated save" })).rejects.toThrow(/checkpoint/)
+      expect(recover).not.toHaveBeenCalled()
+      expect(app.activeWorkspace.title).toBe("Prepared basis")
+      await createSyncActions().reclassifyWorkspace(doc.id)
+      expect(recover).toHaveBeenCalledOnce()
       await app.executeCommandAsync({ kind: "renameWorkspace", title: "Revalidated save" })
-      expect(admission).toHaveBeenCalledOnce()
       expect(app.activeWorkspace.title).toBe("Revalidated save")
-    } finally { read.mockRestore(); admission.mockRestore() }
+    } finally { read.mockRestore(); admission.mockRestore(); recover.mockRestore() }
   })
 
   it("Given a prepared delta basis, When its owner device is revoked, Then reject the edit and retain the durable document", async () => {
@@ -361,7 +366,7 @@ describe("Repository-backed state and projections (Requirement 1.8)", () => {
     } finally { pool.mockRestore(); admission.mockRestore() }
   })
 
-  it.each(["missing", "policy", "raw", "decisions", "pending"])("Given %s admission evidence, When a local card is archived, Then complete admission runs before saving", async changed => {
+  it.each(["missing", "policy", "raw", "decisions", "pending"])("Given %s admission evidence, When a local card is archived, Then require separate checkpoint recovery", async changed => {
     const app = useTincanban()
     await createLeadFixture(app, { company: "Fallback save", role: "Engineer", status: "lead" })
     const doc = app.getActiveDoc()!
@@ -377,12 +382,17 @@ describe("Repository-backed state and projections (Requirement 1.8)", () => {
       Automerge.free(raw)
     }
     await persistWorkspaceForTest(doc.id, doc, Automerge.save(doc), [], undefined, evidence)
-    const admission = vi.spyOn(changeAuthorization, "evaluateIncomingWorkspaceAdmission")
+    const recover = vi.spyOn(changeAuthorization, "recoverStoredWorkspaceAdmission")
     try {
-      await app.executeCommandAsync({ kind: "setEntityArchived", entityId: item.id, archived: true })
-      expect(admission).toHaveBeenCalledOnce()
+      const command = { kind: "setEntityArchived" as const, entityId: item.id, archived: true }
+      await expect(app.executeCommandAsync(command)).rejects.toThrow(/checkpoint/)
+      expect(recover).not.toHaveBeenCalled()
+      expect(JSON.parse((app.getActiveDoc()!.entities[item.id] as { lifecycle: string }).lifecycle).state).not.toBe("archived")
+      await createSyncActions().reclassifyWorkspace(doc.id)
+      expect(recover).toHaveBeenCalledOnce()
+      await app.executeCommandAsync(command)
       expect(JSON.parse((app.getActiveDoc()!.entities[item.id] as { lifecycle: string }).lifecycle).state).toBe("archived")
-    } finally { admission.mockRestore() }
+    } finally { recover.mockRestore() }
   })
 
   it("Given unchanged admitted data, When only the local admission checkpoint is renewed, Then it persists without publishing a shared change", async () => {
@@ -450,6 +460,31 @@ describe("Repository-backed state and projections (Requirement 1.8)", () => {
     expect(app.ready.value).toBe(!fail)
     if (fail) expect(error).toMatchObject({ message: "History check failed" })
     expect(app.workspace.items.map(item => item.title.split(" — ")[0])).toContain("Saved preview")
+  })
+
+  it("Given a second saved board lost its checkpoint, when switching to it, then show its saved view and block commands while recovery runs", async () => {
+    const app = useTincanban()
+    const first = app.activeWorkspace.id
+    const second = await app.createWorkspaceAsync("Saved board awaiting recovery", "blank")
+    const evidence = (await defaultStorage.loadCausalEvidence(second.id))!
+    delete evidence.admissionCheckpoint
+    await persistWorkspaceForTest(second.id, second, Automerge.save(second), [], undefined, evidence)
+    await app.switchWorkspace(first)
+    const recover = changeAuthorization.recoverStoredWorkspaceAdmission
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const started = vi.spyOn(changeAuthorization, "recoverStoredWorkspaceAdmission").mockImplementation(async (...args) => {
+      await gate
+      return recover(...args)
+    })
+    const switching = app.switchWorkspace(second.id)
+    try {
+      await vi.waitFor(() => expect(started).toHaveBeenCalledOnce())
+      expect(app.activeWorkspace.title).toBe("Saved board awaiting recovery")
+      await expect(app.executeCommandAsync({ kind: "renameWorkspace", title: "While pending" })).rejects.toThrow(/still being checked/)
+    } finally { release(); await switching; started.mockRestore() }
+    await app.executeCommandAsync({ kind: "renameWorkspace", title: "After recovery" })
+    expect(app.activeWorkspace.title).toBe("After recovery")
   })
 
   it("rejects an invalid configured workspace before durable or active-state changes", async () => {
@@ -682,9 +717,11 @@ describe("Repository-backed state and projections (Requirement 1.8)", () => {
     if (mode === "snapshot") {
       const raw = Automerge.save(candidate.value.newDoc)
       const previous = (await defaultStorage.loadCausalEvidence(base.id))!
-      await persistWorkspaceForTest(base.id, candidate.value.newDoc, raw, authorizations, undefined, {
-        bytes: raw, decisions: [...previous.decisions, { hash: candidate.value.receipt.changeHash, status: { type: "admitted", role: "owner" } }],
-        authorizationEvidence: [...previous.authorizationEvidence ?? [], ...authorizations],
+      const accepted = await changeAuthorization.evaluateIncomingWorkspaceAdmission(base, candidate.value.newDoc,
+        { ...bundle, records: authorizations }, [], undefined, previous)
+      await persistWorkspaceForTest(base.id, candidate.value.newDoc, raw, accepted.verifiedAuthorizations, undefined, {
+        bytes: accepted.rawBytes, decisions: accepted.decisions, authorizationEvidence: accepted.authorizationEvidence,
+        admissionCheckpoint: accepted.admissionCheckpoint,
       })
     } else {
       if (!intermediate?.ok) throw new Error("Delta fixture is missing its admitted basis change")

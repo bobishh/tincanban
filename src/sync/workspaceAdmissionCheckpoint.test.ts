@@ -42,7 +42,7 @@ it("Given a committed admitted base, when the next sync offers a new head, then 
   const evidence = { bytes, decisions: baseDecisions, authorizationEvidence: records, admissionCheckpoint }
 
   await expect(retainedAdmissionBase(["head"], evidence, "current-credential")).resolves.toEqual({
-    document: bytes, decisions: baseDecisions, records, authorityIdentity: "effective-authority",
+    document: bytes, heads: ["head"], decisions: baseDecisions, records, authorityIdentity: "effective-authority",
   })
   await expect(retainedAdmissionBase(["other"], evidence, "current-credential")).resolves.toBeUndefined()
   await expect(retainedAdmissionBase(["head"], { ...evidence, bytes: Uint8Array.of(4) }, "current-credential")).resolves.toBeUndefined()

@@ -70,7 +70,7 @@ for (const policyChanged of [false, true]) test(`Given startup debug and ${polic
   for (const stage of ["entry", "policy-wasm", "admission-worker-init", "automerge-wasm", "identity-load", "initial-workspace-load", "workspace-preview", "history-reclassification", policyChanged ? "reclassify-reuse-projection" : "reclassify-startup-admission", "workspace-projection", "personal-root-load", "start-sync", "access-active-workspace", "access-history-frontiers", "access-policy", "access-worker-wasm", "access-worker-decide", "access-current-owner", "access-ui-commit"]) {
     await expect.poll(() => entries.slice(before).some(item => event(item) === "startup.phase.started" && attr(item, "code.operation") === stage), { message: `Missing checkpoint: ${stage}` }).toBe(true)
   }
-  expect(entries.slice(before).some(item => event(item) === "startup.phase.started" && attr(item, "code.operation") === "reclassify-admit-history")).toBe(policyChanged)
+  expect(entries.slice(before).some(item => event(item) === "startup.phase.started" && attr(item, "code.operation") === "reclassify-recover-admission")).toBe(policyChanged)
   expect(entries.slice(before).some(item => event(item) === "startup.phase.started" && attr(item, "code.operation") === "reclassify-commit")).toBe(policyChanged)
   expect(entries.slice(before).some(item => event(item) === "startup.phase.started" && attr(item, "code.operation") === "reclassify-load-evidence")).toBe(policyChanged)
   expect(entries.slice(before).some(item => attr(item, "code.operation") === "access-serialize")).toBe(false)

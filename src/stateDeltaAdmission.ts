@@ -11,11 +11,11 @@ import { assertLocalCommandTransition } from "./sync/localCommandTransition"
 import { prepareWorkspaceDelta } from "./workspaceDeltaJournal"
 import type { ChangeProof, TransactionReceipt } from "./domain/model"
 import type { WorkspaceChangeAuthorization } from "./sync/workspaceChangeProofStore"
+import type { WorkspaceAdmissionBase } from "./product-replica"
 import type { WorkspaceRole } from "./domain/permissions"
 import { meshTrace } from "./sync/meshTrace"
 import { bindIncomingPacketDeltaBasis } from "./stateIncomingPacketCache"
 import { matchesWorkspaceAdmissionAuthority } from "./sync/authorityFingerprint"
-import { retainedAdmissionBase } from "./sync/workspaceAdmissionReuse"
 
 type Validated = { generation: string; basisHash: string; authority: string; descriptor: string }
 const validated = new Map<string, Validated>()
@@ -76,12 +76,30 @@ async function validateDeltaAdmission(doc: Automerge.Doc<WorkspaceDocumentV2>, t
   return frontier
 }
 
+/** Open the committed journal under the authority that originally admitted it. */
+export async function retainedWorkspaceDeltaBase(doc: Automerge.Doc<WorkspaceDocumentV2>, transaction: WorkspaceTransactionContext,
+  credentialFingerprint: string): Promise<(WorkspaceAdmissionBase & { credentialFingerprint: string }) | undefined> {
+  const saved = await transaction.readDeltaWorkspace()
+  if (!saved || !frontierMatchesDocument(saved.frontier, doc) ||
+      canonicalizeJson(saved.frontier) !== canonicalizeJson(transaction.capturedFrontier)) return
+  const { retainedAdmissionBase } = await import("./sync/workspaceAdmissionReuse")
+  const basis = await retainedAdmissionBase(saved.basis.heads, saved.basis.causalEvidence, credentialFingerprint)
+  if (!basis) return
+  const decisions = [...basis.decisions, ...saved.deltas.map(({ command }) => ({
+    hash: command.receipt.changeHash, status: { type: "admitted" as const, role: command.role },
+  }))]
+  const records = mergeAuthorizationRecords(basis.records, saved.deltas.flatMap(delta => delta.command.authorizations))
+  return { document: Automerge.save(doc), heads: saved.frontier.heads, decisions, records,
+    authorityIdentity: basis.authorityIdentity, credentialFingerprint }
+}
+
 /** The verified local chain may survive an authority rewrite that adds no policy evidence. */
 async function canRestoreDeltaAdmission(doc: Automerge.Doc<WorkspaceDocumentV2>, transaction: WorkspaceTransactionContext,
   saved: NonNullable<Awaited<ReturnType<WorkspaceTransactionContext["readDeltaWorkspace"]>>>,
   credentialFingerprint: string): Promise<boolean> {
   const { basis, deltas } = saved
   if (basis.receivedHistory) return false
+  const { retainedAdmissionBase } = await import("./sync/workspaceAdmissionReuse")
   const retained = await retainedAdmissionBase(basis.heads, basis.causalEvidence, credentialFingerprint)
   if (!retained) return false
 

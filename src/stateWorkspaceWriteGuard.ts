@@ -3,8 +3,19 @@ import { assertWorkspaceNotDeparting } from "./storageWorkspaceDeparture"
 import { workspaceWritesBlocked } from "./sync/changeAuthorization"
 import { peerStore } from "./sync/peerStore"
 
+export function assertWorkspaceAdmissionReady(workspaceId: string): void {
+  if (stateRuntime.workspaceAdmissionChecks.has(workspaceId)) {
+    throw new Error("Saved board is still being checked. Try again when checks finish.")
+  }
+}
+
 export async function assertWorkspaceWritesAllowed(workspaceId?: string): Promise<void> {
   if (!workspaceId) return
+  assertWorkspaceAdmissionReady(workspaceId)
+  await assertWorkspaceWriteAuthorityAvailable(workspaceId)
+}
+
+export async function assertWorkspaceWriteAuthorityAvailable(workspaceId: string): Promise<void> {
   await assertWorkspaceNotDeparting(workspaceId, stateRuntime.currentProfile?.identity.personId)
   if (typeof indexedDB !== "undefined" && await peerStore.getPendingOwnershipTransfer(workspaceId))
     throw new Error("Ownership transfer is awaiting confirmation. Reconnect and retry the same recipient.")

@@ -391,15 +391,18 @@ function authorizationBundle(raw: unknown): IncomingAuthorizationBundle {
   return bundle
 }
 
-export async function validateIncomingChanges(local: Automerge.Doc<WorkspaceDocumentV2> | undefined, remote: Automerge.Doc<WorkspaceDocumentV2>, raw: unknown): Promise<void> {
-  await validateIncomingChangeAuthorizations(local, remote, raw)
+export async function validateIncomingChanges(local: Automerge.Doc<WorkspaceDocumentV2> | undefined, remote: Automerge.Doc<WorkspaceDocumentV2>,
+  raw: unknown, evidence?: StoredCausalEvidence): Promise<void> {
+  await validateIncomingChangeAuthorizations(local, remote, raw, evidence)
 }
 
 /** Validation is deliberately side-effect free so callers can reject an entire
  * enrollment batch before a workspace, proof, or authority record is written. */
 export async function validateIncomingChangeAuthorizations(local: Automerge.Doc<WorkspaceDocumentV2> | undefined,
-  remote: Automerge.Doc<WorkspaceDocumentV2>, raw: unknown): Promise<Authorization[]> {
-  return (await evaluateIncomingWorkspaceAdmission(local, remote, raw)).verifiedAuthorizations
+  remote: Automerge.Doc<WorkspaceDocumentV2>, raw: unknown, evidence?: StoredCausalEvidence): Promise<Authorization[]> {
+  const result = local ? await evaluateIncomingWorkspaceAdmission(local, remote, raw, [], undefined, evidence)
+    : await importIncomingWorkspaceHistory(remote, raw)
+  return result.verifiedAuthorizations
 }
 
 /** Admit remote history using the exact locally verified base when available. */
@@ -412,11 +415,27 @@ export async function evaluateIncomingWorkspaceAdmission(local: Automerge.Doc<Wo
   return evaluateReceivedWorkspace(local, remote, context, () => incomingCredential(remote.id), receivedBasis, storedEvidence, localBase)
 }
 
+/** Admit a board that has no local history. Callers check absence within the storage transaction. */
+export async function importIncomingWorkspaceHistory(remote: Automerge.Doc<WorkspaceDocumentV2>, raw: unknown,
+  receivedBasis?: WasmVerifiedReceivedHistoryBaseline) {
+  const [{ importReceivedWorkspace }, context] = await Promise.all([import("./workspaceAdmissionReuse"),
+    workspaceAdmissionContext(remote, raw, [], false, undefined, receivedBasis)])
+  return importReceivedWorkspace(undefined, remote, context, () => incomingCredential(remote.id), receivedBasis)
+}
+
+/** Recover a saved projection after its own committed frontier could not be opened. */
+export async function recoverStoredWorkspaceAdmission(doc: Automerge.Doc<WorkspaceDocumentV2>, raw: unknown,
+  priorEvidenceRecords: Authorization[], receivedBasis?: WasmVerifiedReceivedHistoryBaseline) {
+  const [{ importReceivedWorkspace }, context] = await Promise.all([import("./workspaceAdmissionReuse"),
+    workspaceAdmissionContext(doc, raw, priorEvidenceRecords, true, undefined, receivedBasis)])
+  return importReceivedWorkspace(doc, doc, context, () => incomingCredential(doc.id), receivedBasis)
+}
+
 /**
  * The incoming document is the frontier already committed for this board.
  * Heads are read from the loaded documents. The checkpoint, not the packet,
  * supplies the admitted classification. A new proof, a different frontier,
- * or a stale checkpoint falls back to full raw admission.
+ * or a stale checkpoint requires tail admission or separate recovery.
  */
 export async function durableAdmittedFrontierCredential(local: Automerge.Doc<WorkspaceDocumentV2>,
   remote: Automerge.Doc<WorkspaceDocumentV2>, authorization: unknown, evidence: StoredCausalEvidence | null | undefined,
@@ -481,6 +500,7 @@ async function persistIncomingChangeAuthorizations(workspaceId: string, verified
 }
 
 /** @deprecated Use validateIncomingChangeAuthorizations then persistIncomingChangeAuthorizations. */
-export async function validateIncomingChangesWithProofStatus(local: Automerge.Doc<WorkspaceDocumentV2> | undefined, remote: Automerge.Doc<WorkspaceDocumentV2>, raw: unknown): Promise<boolean> {
-  return persistIncomingChangeAuthorizations(remote.id, await validateIncomingChangeAuthorizations(local, remote, raw))
+export async function validateIncomingChangesWithProofStatus(local: Automerge.Doc<WorkspaceDocumentV2> | undefined, remote: Automerge.Doc<WorkspaceDocumentV2>,
+  raw: unknown, evidence?: StoredCausalEvidence): Promise<boolean> {
+  return persistIncomingChangeAuthorizations(remote.id, await validateIncomingChangeAuthorizations(local, remote, raw, evidence))
 }

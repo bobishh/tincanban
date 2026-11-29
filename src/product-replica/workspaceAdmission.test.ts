@@ -29,21 +29,27 @@ test.each(["unchanged", "reordered certificates", "reordered certificates for on
     const plan = { verifiedAuthorizations: [currentProof, newProof], authorizedDocument: Automerge.save(document),
       decisions: [oldDecision, { ...oldDecision, hash: newHash! }] }
     const full = vi.fn(() => plan)
-    const extension = vi.fn(() => ({ plan, evaluatedChanges: 1, reusedChanges: 1 }))
+    const extension = vi.fn(() => ({
+      plan: { ...plan, decisions: [plan.decisions[1]!], verifiedAuthorizations: [newProof] },
+      evaluatedChanges: 1, reusedChanges: 1,
+    }))
+    const policy = { authorizationRecordPages: () => [[currentProof, newProof]], prepareWriteEvidence: () => currentAuthority,
+      evaluateCausalAdmission: full, evaluateCausalAdmissionFromFrontier: extension }
     try {
-      const result = computeWorkspaceDocumentAdmission({ workspaceId: "workspace", knownAuthority: authority,
+      const receive = () => computeWorkspaceDocumentAdmission({ workspaceId: "workspace", knownAuthority: authority,
         now: 0, authorization: { version: 1, authority: currentAuthority, records: [currentProof, newProof] },
-        admittedBase: { document: Automerge.save(original), decisions: [oldDecision], records: [prior],
-          authorityIdentity: admissionAuthorityIdentity(authority) } },
-      { authorizationRecordPages: () => [[currentProof, newProof]], prepareWriteEvidence: () => currentAuthority,
-        evaluateCausalAdmission: full, evaluateCausalAdmissionExtension: extension }, document)
-      expect(result.admittedHashes).toEqual([oldHash, newHash])
+        history: { kind: "admitted", base: { document: Automerge.save(original), heads: [oldHash!], decisions: [oldDecision], records: [prior],
+          authorityIdentity: admissionAuthorityIdentity(authority) } } },
+      policy, document)
       if (scenario === "unchanged" || scenario === "reordered certificates" || scenario === "owner proof metadata") {
+        const result = receive()
+        expect(result.admittedHashes).toEqual([oldHash!, newHash!].sort())
         expect(extension).toHaveBeenCalledOnce()
         expect(full).not.toHaveBeenCalled()
         expect(result.profile).toMatchObject({ evaluatedChanges: 1, reusedChanges: 1 })
       } else {
-        expect(full).toHaveBeenCalledOnce()
+        expect(receive).toThrow(/Workspace admission requires recovery/)
+        expect(full).not.toHaveBeenCalled()
         expect(extension).not.toHaveBeenCalled()
       }
     } finally { Automerge.free(original); Automerge.free(document) }

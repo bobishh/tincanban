@@ -39,6 +39,12 @@ import { renderMarkdown } from "../../../src/ui/markdown";
 import { runReplicaHostContractVectors, type ReplicaHostContractVector, type ReplicaHostPending,
   type ReplicaHostVectorObservation } from "../../../src/sync/replicaHostContractVectors.testSupport";
 
+async function recoverFixtureAdmission(state: { workspaceId: string; authority: { currentOwner: { personId: string } } },
+  profile: Awaited<ReturnType<typeof profileFromIdentitySeedForDevice>>, transport?: ReplicaTransport) {
+  return AutomationReplica.recoverAutomationAdmissionCheckpoint(JSON.stringify(state), profile, async () => {}, async () => {},
+    { workspaceId: state.workspaceId, personId: state.authority.currentOwner.personId }, transport);
+}
+
 /** Domain test seams use the local adapter; production requests execute in Reflux. */
 function executionFixture(instance: object): ExecutionCoordinator {
   const execution = Reflect.get(instance, "instance");
@@ -610,7 +616,8 @@ it("Given a current owner and retained mailbox events, When listing, Then return
     data.owner.identity.personId, data.owner.device.deviceId, Automerge.getHeads(document), [data.owner.certificate]);
   Automerge.free(document);
   serialized.authority.deviceRevocations.push({ record: revocation.record, signer: revocation.authority });
-  activeReplica = await AutomationReplica.restore(JSON.stringify(serialized), data.automation, async () => {});
+  const recovered = await recoverFixtureAdmission(serialized, data.automation);
+  activeReplica = await AutomationReplica.restore(recovered, data.automation, async () => {});
   expect((await postApplicationReview("list", requestProof, body, testEnv)).status).toBe(403);
 });
 
@@ -765,7 +772,7 @@ it("Given a historically valid owner binding, When its signing device is now rev
     data.owner.identity.personId, data.owner.device.deviceId, Automerge.getHeads(document), [data.owner.certificate]);
   Automerge.free(document);
   state.authority.deviceRevocations.push({ record: revocation.record, signer: revocation.authority });
-  const restored = await AutomationReplica.restore(JSON.stringify(state), data.automation, async () => {});
+  const restored = await AutomationReplica.restore(await recoverFixtureAdmission(state, data.automation), data.automation, async () => {});
   await expect(restored.verifyApplicationBindingForRuntime(proof, event)).rejects.toThrow(/owner|revoked|authority/i);
 });
 
@@ -914,7 +921,8 @@ it.each(["paused", "deleted"] as const)("Given a %s expired automation with a du
   stored.replication.generation = 7;
   stored.replication.uploadedRevision = "confirmed-content";
   stored.replication.contentIdentity = "workspace-content-identity";
-  const before = JSON.stringify(stored);
+  const before = await recoverFixtureAdmission(stored, data.automation);
+  Object.assign(stored, JSON.parse(before));
   const applied = structuredClone(stored.applied);
   const priorExpiry = data.packet.grant.payload.automation!.expiresAt;
   const saves: string[] = [];
@@ -1001,7 +1009,8 @@ it.each(["paused", "deleted"] as const)("Given an expired %s Worker, when the ow
   stored.replication.generation = 7
   stored.replication.uploadedRevision = "old-confirmed-content"
   stored.replication.contentIdentity = "workspace-content-identity"
-  const before = JSON.stringify(stored)
+  const before = await recoverFixtureAdmission(stored, data.automation);
+  Object.assign(stored, JSON.parse(before))
   const nextBlind = rotatedStorageCredentials(stored.blind)
   const saves: string[] = []
   const guard = vi.fn(async () => {})
@@ -1556,8 +1565,13 @@ it("Given an expired participant, when standing access replaces its contract, th
     });
     await expect(AutomationReplica.restore(stored, actor, async () => {})).rejects.toThrow(/expired/i);
     const transport = capturedRuntimeTransport();
+    const fullAdmission = vi.spyOn(WasmStateCore, "evaluateCausalAdmission");
     const upgraded = await AutomationReplica.renew(stored, { ...data.packet, blind, grant, definition, initial, transport }, actor,
-      "https://automation.example.test");
+      "https://automation.example.test").finally(() => {
+      const calls = fullAdmission.mock.calls.length;
+      fullAdmission.mockRestore();
+      expect(calls).toBe(0);
+    });
     const upgradedState = upgraded.serialize();
     expect(JSON.parse(upgradedState).grant.payload).toMatchObject({ personId: actor.identity.personId, grantId: grant.payload.grantId });
     expect(upgradedState).not.toContain("ac1.");
@@ -1645,7 +1659,7 @@ it("Given an expired but intact prior grant and a fresh owner renewal, When rene
     const firstSignatureChar = invalidPrior.grant.signature[0] === "X" ? "Y" : "X";
     invalidPrior.grant.signature = `${firstSignatureChar}${invalidPrior.grant.signature.slice(1)}`;
     await expect(AutomationReplica.renew(JSON.stringify(invalidPrior), packet, data.automation,
-      "https://automation.example.test")).rejects.toThrow(/signature/i);
+      "https://automation.example.test")).rejects.toThrow(/checkpoint requires recovery/i);
   } finally {
     if (currentDoc) Automerge.free(currentDoc);
     if (configuredDoc) Automerge.free(configuredDoc);
@@ -1740,6 +1754,34 @@ it("Given an executor profile whose device key does not match its certificate, W
   expect(data.persisted).toHaveLength(persistedCount);
 });
 
+it("Given an admission seal from an older deployment, when the owner explicitly recovers it, then later management reads do not replay", async () => {
+  const { packet, automation, owner } = await typedFixture();
+  const original = await AutomationReplica.activate(packet, automation);
+  const legacy = JSON.parse(original.serialize());
+  legacy.admissionCache = await signEnvelope(automation.privateKeys.devicePrivateKey, {
+    kind: "automation-admission-checkpoint", version: 1, inputHash: "A".repeat(43),
+    classification: { decisions: legacy.admissionCache.payload.classification.decisions },
+  }, automation.device.deviceId);
+  const persisted = vi.fn<(state: string) => Promise<void>>(async () => {});
+  const fullAdmission = vi.spyOn(WasmStateCore, "evaluateCausalAdmission");
+  try {
+    await expect(AutomationReplica.inspectForManagement(JSON.stringify(legacy), automation, persisted)).rejects.toThrow(/checkpoint requires recovery/);
+    expect(fullAdmission).not.toHaveBeenCalled();
+    const requester = { workspaceId: packet.workspaceId, personId: owner.identity.personId };
+    await AutomationReplica.recoverAutomationAdmissionCheckpoint(JSON.stringify(legacy), automation, persisted,
+      async inspector => inspector.assertOwner({ ...owner.identity, certificates: [owner.certificate] }, owner.device.deviceId), requester);
+    expect(fullAdmission).toHaveBeenCalledTimes(1);
+    expect(persisted).toHaveBeenCalledTimes(1);
+    const upgraded = persisted.mock.calls[0]![0];
+    expect(JSON.parse(upgraded).admissionCache.payload.version).toBe(2);
+    fullAdmission.mockClear();
+    persisted.mockClear();
+    await AutomationReplica.inspectForManagement(upgraded, automation, persisted);
+    expect(fullAdmission).not.toHaveBeenCalled();
+    expect(persisted).not.toHaveBeenCalled();
+  } finally { fullAdmission.mockRestore(); }
+});
+
 it("Given intact expired management history, When inspecting it, Then authorize the current owner and pull without publishing", async () => {
   const data = await typedFixture();
   const replica = await AutomationReplica.activate(data.packet, data.automation);
@@ -1760,7 +1802,14 @@ it("Given intact expired management history, When inspecting it, Then authorize 
   vi.setSystemTime(priorExpiry + 1);
   try {
     await expect(AutomationReplica.restore(serialized, data.automation, persist, transport)).rejects.toThrow(/expired/i);
-    const inspector = await AutomationReplica.inspectForManagement(serialized, data.automation, persist, transport);
+    expect(captured.admissionCache).toBeDefined();
+    const fullAdmission = vi.spyOn(WasmStateCore, "evaluateCausalAdmission");
+    const inspector = await AutomationReplica.inspectForManagement(serialized, data.automation, persist, transport)
+      .finally(() => {
+        const calls = fullAdmission.mock.calls.length;
+        fullAdmission.mockRestore();
+        expect(calls).toBe(0);
+      });
     inspector.assertOwner({ personId: data.owner.identity.personId, publicKey: data.owner.identity.publicKey,
       certificates: [data.owner.certificate] }, data.owner.device.deviceId);
     expect(inspector.describe("https://automation.example.test", data.packet.workspaceId, "typed-intake"))
@@ -1784,7 +1833,7 @@ it("Given intact expired management history, When inspecting it, Then authorize 
     const firstSignatureChar = invalid.grant.signature[0] === "X" ? "Y" : "X";
     invalid.grant.signature = `${firstSignatureChar}${invalid.grant.signature.slice(1)}`;
     await expect(AutomationReplica.inspectForManagement(JSON.stringify(invalid), data.automation, persist, transport))
-      .rejects.toThrow(/signature/i);
+      .rejects.toThrow(/checkpoint requires recovery/i);
   } finally { vi.useRealTimers(); }
 });
 
@@ -2045,7 +2094,7 @@ it("Given an admitted ownership transfer, When inspecting old automation history
   serialized.authority.currentOwner = { personId: successor.identity.personId, publicKey: successor.identity.publicKey,
     certificates: [successor.certificate] };
   serialized.authority.currentEpoch = 2;
-  const historical = JSON.stringify(serialized);
+  const historical = await recoverFixtureAdmission(serialized, data.automation);
   const inspector = await AutomationReplica.inspectForManagement(historical, data.automation, async () => {});
   expect(() => inspector.assertOwner({ personId: successor.identity.personId, publicKey: successor.identity.publicKey,
     certificates: [successor.certificate] }, successor.device.deviceId)).not.toThrow();
@@ -2060,7 +2109,8 @@ it("Given an admitted ownership transfer, When inspecting old automation history
   const firstSignatureChar = forged.authority.ownershipTransfers[0].signature[0] === "X" ? "Y" : "X";
   forged.authority.ownershipTransfers[0].signature = `${firstSignatureChar}${forged.authority.ownershipTransfers[0].signature.slice(1)}`;
   await expect(AutomationReplica.inspectForManagement(JSON.stringify(forged), data.automation, async () => {}))
-    .rejects.toThrow(/ownership|transfer|signature|authority/i);
+    .rejects.toThrow(/checkpoint requires recovery/i);
+  await expect(recoverFixtureAdmission(forged, data.automation)).rejects.toThrow(/ownership|transfer|signature|authority/i);
 });
 
 it("Given an explicitly signed Applied binding, when a new confirmed application is created, then it starts in Applied and duplicate delivery creates no second card", async () => {
@@ -2114,7 +2164,7 @@ it("Given durably admitted evidence, when a fresh request restores the same repl
   } finally { admission.mockRestore(); vi.useRealTimers(); }
 });
 
-it.each(["document", "authority", "proof", "classification", "device key", "policy", "malformed classification"])("Given a sealed admission, when its %s changes, then reject cache reuse and require full verification", async field => {
+it.each(["document", "authority", "proof", "classification", "device key", "policy", "malformed classification"])("Given a sealed admission, when its %s changes, then refuse runtime authority without replay", async field => {
   const data = await typedFixture();
   const replica = await AutomationReplica.activate(data.packet, data.automation);
   const state = JSON.parse(replica.serialize());
@@ -2133,8 +2183,8 @@ it.each(["document", "authority", "proof", "classification", "device key", "poli
     device: { ...data.automation.device, publicKey: "A".repeat(43) } } : data.automation;
   const admission = vi.spyOn(WasmStateCore, "evaluateCausalAdmission").mockImplementation(() => { throw new Error("Full verification required"); });
   try {
-    await expect(AutomationReplica.restore(JSON.stringify(state), profile, async () => {})).rejects.toThrow("Full verification required");
-    expect(admission).toHaveBeenCalledOnce();
+    await expect(AutomationReplica.restore(JSON.stringify(state), profile, async () => {})).rejects.toThrow(/checkpoint requires recovery/i);
+    expect(admission).not.toHaveBeenCalled();
   } finally { admission.mockRestore(); policy?.mockRestore(); }
 });
 
@@ -2152,12 +2202,11 @@ it("Given admitted automation history, when one local command creates and moves 
     expect(admission).not.toHaveBeenCalled();
     const restored = await AutomationReplica.restore(replica.serialize(), data.automation, async () => {});
     expect(restored.candidates().find(card => card.cardId === created.cardId)?.columnId).toBe(data.packet.bindings.columns.interview);
-    // Readers without the optional local cache must admit the same signed history.
-    admission.mockRestore();
     const uncached = JSON.parse(replica.serialize());
     delete uncached.admissionCache;
-    const replayed = await AutomationReplica.restore(JSON.stringify(uncached), data.automation, async () => {});
-    expect(replayed.candidates().find(card => card.cardId === created.cardId)?.columnId).toBe(data.packet.bindings.columns.interview);
+    await expect(AutomationReplica.restore(JSON.stringify(uncached), data.automation, async () => {}))
+      .rejects.toThrow(/checkpoint requires recovery/i);
+    expect(admission).not.toHaveBeenCalled();
   } finally { admission.mockRestore(); }
 });
 
@@ -2529,11 +2578,9 @@ it("Given a verified durable replica, when management advances a self-echo curso
       const currentProfile = await Reflect.apply(Reflect.get(execution, "getIdentityProfile"), execution,
         [id, identitySecret]) as Awaited<ReturnType<typeof profileFromIdentitySeedForDevice>>;
       const changedProfile = { ...currentProfile, certificate: { ...currentProfile.certificate, signature: "A".repeat(86) } };
-      const changedReplica = await Reflect.apply(Reflect.get(execution, "restoreReplica"), execution,
-        [serialized, changedProfile, storageSecret]) as AutomationReplica;
-      expect(changedReplica).not.toBe(firstLoaded?.replica);
+      await expect(Reflect.apply(Reflect.get(execution, "restoreReplica"), execution,
+        [serialized, changedProfile, storageSecret])).rejects.toThrow(/checkpoint requires recovery/i);
       expect(restore).toHaveBeenCalledTimes(2);
-      await expect(changedReplica.signObservationForRuntime(reviewOrigin, crypto.randomUUID())).rejects.toThrow();
       const state = JSON.parse((await instance.loadReplicaState(storageSecret))!);
       state.authorizations = [];
       await instance.saveReplicaState(storageSecret, JSON.stringify(state));
@@ -2599,7 +2646,11 @@ it("Given an existing paused or deleted instance, when old activation is replaye
       if (!changed.ok) throw new Error(changed.error.message);
       const snapshot = await ownerSnapshot(changed.value.newDoc, data.owner, data.packet);
       state.rawDocument = snapshot.document; state.authorizations = snapshot.authorization.records;
-      await stub.saveReplicaState(storageSecret, JSON.stringify(state));
+      const executor = await runInDurableObject(stub, (instance) => {
+        const execution = executionFixture(instance);
+        return Reflect.apply(Reflect.get(execution, "getIdentityProfile"), execution, [id, identitySecret]);
+      }) as Awaited<ReturnType<typeof profileFromIdentitySeedForDevice>>;
+      await stub.saveReplicaState(storageSecret, await recoverFixtureAdmission(state, executor));
       const replay = await stub.activateReplica(id, identitySecret, storageSecret, data.packet);
       expect(replay).toMatchObject(desired === "paused" ? { ok: true, status: "paused" } : { ok: false, status: 422 });
       Automerge.free(document); Automerge.free(changed.value.newDoc);
@@ -2672,7 +2723,7 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
         await receiver.sync();
         expect(receiver.candidates()).toContainEqual(expect.objectContaining({ company: "Delta owner", role: "Engineer" }));
         expect(JSON.parse(saved.at(-1)!).blind.cursor).toBe(1);
-        expect(admit).toHaveBeenCalledTimes(1);
+        expect(admit).not.toHaveBeenCalled();
       } finally { admit.mockRestore(); }
     } finally { Automerge.free(added.value.newDoc); }
   });
@@ -2771,13 +2822,12 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
   it("Given the Worker history limit is reached, when another event is processed, then preserve document and retry state", async () => {
     const { automation, packet } = await fixture();
     const replica = await AutomationReplica.activate(packet, automation);
-    const saturated = JSON.parse(replica.serialize());
-    saturated.historyUsage = { baselineId: null, admittedChanges: 512, encodedBytes: 0 };
+    const saturated = { baselineId: null, admittedChanges: 512, encodedBytes: 0 };
     const writes: string[] = [];
-    const capped = await AutomationReplica.restore(JSON.stringify(saturated), automation,
+    const capped = await AutomationReplica.restore(replica.serialize(), automation,
       async value => { writes.push(value); }, packet.transport);
     // Exercise the authoring guard at its in-memory threshold independently of cold-state recounting.
-    Reflect.set(capped, "historyUsage", saturated.historyUsage);
+    Reflect.set(capped, "historyUsage", saturated);
     const before = capped.serialize();
     const candidatesBefore = capped.candidates();
     const inspector = capped.managementInspector();
@@ -2792,7 +2842,7 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
     expect(capped.candidates()).toEqual(candidatesBefore);
   });
 
-  it.each(["legacy fallback", "saturated saved counters"])("Given %s but a small fully admitted document, when cold state is opened, then derive real usage and permit the next scoped command", async scenario => {
+  it.each(["legacy fallback", "saturated saved counters"])("Given %s but a small fully admitted document, when checkpoint recovery is requested, then derive real usage before the next scoped command", async scenario => {
     const data = await fixture();
     const replica = await AutomationReplica.activate(data.packet, data.automation);
     const saved = JSON.parse(replica.serialize());
@@ -2800,10 +2850,11 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
     if (scenario === "legacy fallback") { saved.version = 1; delete saved.historyUsage; }
     else saved.historyUsage = { baselineId: null, admittedChanges: 512, encodedBytes: 4 * 1024 * 1024 };
     const writes: string[] = [];
-    const restored = await AutomationReplica.restore(JSON.stringify(saved), data.automation,
+    const recovered = await recoverFixtureAdmission(saved, data.automation, data.packet.transport);
+    const restored = await AutomationReplica.restore(recovered, data.automation,
       async value => { writes.push(value); }, data.packet.transport);
     expect(JSON.parse(restored.serialize()).historyUsage).toEqual(expected);
-    const inspector = await AutomationReplica.inspectForManagement(JSON.stringify(saved), data.automation, async () => {});
+    const inspector = await AutomationReplica.inspectForManagement(recovered, data.automation, async () => {});
     expect(inspector.describe(reviewOrigin, data.packet.workspaceId, "typed-intake").historyUsage)
       .toEqual({ ...expected, archiveRequired: false });
     await restored.createLead("counter-repair", { company: "Counter repair", role: "Engineer" }, {});
@@ -2836,7 +2887,7 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
       download: async () => remote, upload: signedReceipt,
     };
     const writes: string[] = [];
-    const capped = await AutomationReplica.restore(JSON.stringify(saturated), data.automation,
+    const capped = await AutomationReplica.restore(replica.serialize(), data.automation,
       async value => { writes.push(value); }, transport);
     Reflect.set(capped, "historyUsage", saturated.historyUsage);
     await capped.sync();
@@ -2975,12 +3026,11 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
   it("Given an active history budget at its limit, when a new Worker change arrives, then preserve document and event state", async () => {
     const { automation, packet } = await fixture();
     const replica = await AutomationReplica.activate(packet, automation);
-    const saturated = JSON.parse(replica.serialize());
-    saturated.historyUsage = { baselineId: null, admittedChanges: 512, encodedBytes: 0 };
+    const saturated = { baselineId: null, admittedChanges: 512, encodedBytes: 0 };
     const writes: string[] = [];
-    const capped = await AutomationReplica.restore(JSON.stringify(saturated), automation,
+    const capped = await AutomationReplica.restore(replica.serialize(), automation,
       async value => { writes.push(value); }, packet.transport);
-    Reflect.set(capped, "historyUsage", saturated.historyUsage);
+    Reflect.set(capped, "historyUsage", saturated);
     const before = capped.serialize();
     const candidatesBefore = capped.candidates();
 

@@ -11,7 +11,9 @@ class FakeWorker {
   onmessageerror?: () => void
   terminate = vi.fn()
   constructor() { workers.push(this) }
-  postMessage(request: WorkspaceAdmissionRequest) { this.requests.push(request) }
+  postMessage(request: WorkspaceAdmissionRequest, transfer: Transferable[] = []) {
+    this.requests.push(structuredClone(request, { transfer }))
+  }
   ready() { this.onmessage?.({ data: { type: "ready" } } as MessageEvent<WorkspaceAdmissionResponse>) }
   reply(response: WorkspaceAdmissionResponse) { this.onmessage?.({ data: response } as MessageEvent<WorkspaceAdmissionResponse>) }
 }
@@ -19,7 +21,8 @@ const result: WorkspaceAdmissionResult = { neededHashes: [], admittedHashes: [],
   authorizationEvidence: [], quarantinedHashes: [], pendingHashes: [], decisions: [], authorizedDocument: new Uint8Array(), authorizedHeads: [] }
 function input(): WorkspaceAdmissionInput {
   return { workspaceId: "test", remote: new Uint8Array([1]), knownAuthority: null,
-    authorization: {} as WorkspaceAdmissionInput["authorization"], now: Date.now() }
+    authorization: {} as WorkspaceAdmissionInput["authorization"], history: { kind: "admitted",
+      base: { document: new Uint8Array(), heads: [], decisions: [], records: [], authorityIdentity: "" } }, now: Date.now() }
 }
 
 beforeEach(() => {
@@ -34,6 +37,20 @@ beforeEach(() => {
   vi.stubGlobal("Worker", FakeWorker)
 })
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
+
+it.each(["import", "append"] as const)("Given a board for %s, when sending it to the worker, then keep the caller's evidence bytes attached", async mode => {
+  const client = await import("./workspaceAdmissionClient")
+  const source = { ...input(), local: Uint8Array.of(2) }
+  const checking = mode === "import" ? client.runWorkspaceInitialImport(source) : client.runWorkspaceAdmission(source)
+  const worker = workers[0]!
+  worker.ready()
+  await vi.waitFor(() => expect(worker.requests).toHaveLength(1))
+  expect(worker.requests[0]).toMatchObject({ input: { remote: Uint8Array.of(1), local: Uint8Array.of(2) } })
+  expect(source.remote).toEqual(Uint8Array.of(1))
+  expect(source.local).toEqual(Uint8Array.of(2))
+  worker.reply({ id: worker.requests[0]!.id, result })
+  await expect(checking).resolves.toEqual(result)
+})
 
 it("Given verified history in a warm worker, When checking access, Then the same worker validates rights without another WASM instance", async () => {
   const client = await import("./workspaceAdmissionClient")

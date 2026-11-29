@@ -1,11 +1,13 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createRequire } from "node:module"
 import { test } from "node:test"
+import ts from "typescript"
+import { parse as parseVue } from "vue/compiler-sfc"
 
 const root = fileURLToPath(new URL("../", import.meta.url))
 const require = createRequire(import.meta.url)
@@ -66,5 +68,117 @@ test("Given real imports, when checking architecture, then reject forbidden edge
     assert.equal(summary.violations.some(row => row.rule.name === "no-unresolvable"), false, result.stdout)
   } finally {
     await rm(directory, { recursive: true, force: true })
+  }
+})
+
+const fullAdmissionEntrances = {
+  evaluateCausalAdmissionFromFrontier: {
+    "src/product-replica/workspaceAdmission.ts": ["extendAdmission"],
+  },
+  evaluateCausalAdmission: {
+    "src/product-replica/workspaceHistoryImport.ts": ["importWorkspaceHistory"],
+    "vendor/meta-mesh/packages/mesh-workspace/src/ownerReconnect.ts": ["admitOwnerRecoverySnapshot"],
+  },
+  importWorkspaceHistory: {
+    "src/product-replica/historicalAutomationAuthority.ts": ["admitHistoricalAutomationAuthority"],
+    "src/sync/workspaceAdmissionWorker.ts": ["handleHistoryImport"],
+    "src/sync/workspaceAdmissionClient.ts": ["runWorkspaceInitialImport"],
+    "src/sync/workspaceHistoryRecoveryAdmission.ts": ["computeRecoveryAdmission"],
+    "workers/automation/src/replica.ts": ["activate"],
+  },
+  handleHistoryImport: {
+    "src/sync/workspaceAdmissionWorker.ts": ["handleAdmission"],
+  },
+  runWorkspaceInitialImport: {
+    "src/sync/workspaceAdmissionReuse.ts": ["admitImportedWorkspace"],
+  },
+  importReceivedWorkspace: {
+    "src/sync/changeAuthorization.ts": ["importIncomingWorkspaceHistory", "recoverStoredWorkspaceAdmission"],
+  },
+  importIncomingWorkspaceHistory: {
+    "src/stateCausalAdmission.ts": ["initialWorkspaceAdmission"],
+    "src/stateIncomingWorkspace.ts": ["admitRemoteEvidence"],
+    "src/sync/changeAuthorization.ts": ["validateIncomingChangeAuthorizations"],
+  },
+  validateIncomingChangeAuthorizations: {
+    "src/sync/changeAuthorization.ts": ["validateIncomingChanges", "validateIncomingChangesWithProofStatus"],
+  },
+  validateIncomingChanges: {},
+  validateIncomingChangesWithProofStatus: {},
+  recoverStoredWorkspaceAdmission: {
+    "src/stateCausalAdmission.ts": ["admitStoredWorkspaceHistory"],
+  },
+  admitHistoricalAutomationAuthority: {
+    "workers/automation/src/replica.ts": ["recoverAutomationAdmissionCheckpoint"],
+  },
+  recoverAutomationAdmissionCheckpoint: {
+    "workers/automation/src/executionCoordinator.ts": ["managementInspectorNow"],
+  },
+}
+
+function assertFullAdmissionEntrances(path, source) {
+  function visit(node, enclosing) {
+    if (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) enclosing = node.name?.getText(source)
+    const name = ts.isPropertyAccessExpression(node) ? node.name
+      : ts.isElementAccessExpression(node) ? node.argumentExpression
+      : ts.isBindingElement(node) || ts.isImportSpecifier(node) || ts.isExportSpecifier(node) ? node.propertyName ?? node.name
+      : ts.isIdentifier(node) ? node : undefined
+    if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier) &&
+        /(?:workspaceHistoryImport|workspaceAdmissionClient|workspaceAdmissionReuse|changeAuthorization|historicalAutomationAuthority|mesh-transport\/wasm)(?:\.\w+)?$/.test(node.moduleSpecifier.text)) {
+      assert.ok(node.exportClause && ts.isNamedExports(node.exportClause), `${path} re-exports a full admission module`)
+    }
+    if (name && (ts.isIdentifier(name) || ts.isStringLiteral(name)) && Object.hasOwn(fullAdmissionEntrances, name.text)) {
+      const allowed = fullAdmissionEntrances[name.text][path] ?? []
+      const parent = node.parent
+      const declaration = ts.isIdentifier(node) && parent && (ts.isFunctionDeclaration(parent) || ts.isMethodDeclaration(parent) ||
+        ts.isMethodSignature(parent)) && parent.name === node
+      const nameOfProperty = ts.isIdentifier(node) && parent &&
+        (ts.isPropertyAccessExpression(parent) && parent.name === node ||
+         (ts.isBindingElement(parent) || ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent)) &&
+         (parent.name === node || parent.propertyName === node))
+      const directCall = parent && ts.isCallExpression(parent) && parent.expression === node && allowed.includes(enclosing)
+      const checksAvailability = parent && ts.isPrefixUnaryExpression(parent) && parent.operator === ts.SyntaxKind.ExclamationToken &&
+        name.text === "evaluateCausalAdmissionFromFrontier" && allowed.includes(enclosing)
+      const importReference = ts.isImportSpecifier(node) && !node.propertyName && allowed.length > 0
+      const importBinding = ts.isBindingElement(node) && !node.propertyName && allowed.includes(enclosing) &&
+        (path === "src/sync/workspaceAdmissionClient.ts" && name.text === "importWorkspaceHistory" ||
+         path === "src/sync/changeAuthorization.ts" && name.text === "importReceivedWorkspace")
+      assert.ok(declaration || nameOfProperty || directCall || checksAvailability || importReference || importBinding,
+        `${path}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1} can access full admission through ${name.text}`)
+    }
+    ts.forEachChild(node, child => visit(child, enclosing))
+  }
+  visit(source)
+}
+
+test("Full causal admission stays inside the import boundary", async () => {
+  for (const directory of ["src", "workers/automation/src", "vendor/meta-mesh/packages/mesh-workspace/src"]) {
+    for (const name of await readdir(join(root, directory), { recursive: true })) {
+      if (!/\.(ts|vue)$/.test(name) || name.endsWith(".test.ts") || name.endsWith(".d.ts") || name.includes("node_modules/")) continue
+      const file = join(root, directory, name)
+      const code = await readFile(file, "utf8")
+      const { script, scriptSetup } = name.endsWith(".vue") ? parseVue(code).descriptor : {}
+      const sources = name.endsWith(".vue") ? [script?.content, scriptSetup?.content].filter(Boolean) : [code]
+      for (const source of sources) {
+        assertFullAdmissionEntrances(relative(root, file), ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS))
+      }
+    }
+  }
+})
+
+test("Full causal admission rejects aliases, re-exports and wrappers outside its import boundary", () => {
+  for (const code of [
+    'const replay = native.evaluateCausalAdmission',
+    'const { evaluateCausalAdmission: replay } = native',
+    'export { importWorkspaceHistory as sync } from "./workspaceHistoryImport"',
+    'export * from "./workspaceHistoryImport"',
+    'function sync(input) { return importWorkspaceHistory(input, policy) }',
+    'function sync(input) { return client.runWorkspaceInitialImport(input) }',
+    'function sync(input) { return importIncomingWorkspaceHistory(input) }',
+    'const replay = recoverStoredWorkspaceAdmission',
+    'export * from "@meta-uber/mesh-transport/wasm"',
+  ]) {
+    const path = "src/sync/ordinaryWorkspaceSync.ts"
+    assert.throws(() => assertFullAdmissionEntrances(path, ts.createSourceFile(path, code, ts.ScriptTarget.Latest, true)))
   }
 })

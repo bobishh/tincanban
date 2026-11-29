@@ -13,7 +13,7 @@ import { certHashDefault, createDelegatedCertificate, createWorkspaceGrant, crea
 import { publicKeyId, toBase64Url } from "../domain/identity"
 import { createWorkspaceOwnershipTransfer, createWorkspaceDeparture, createWorkspaceDeviceRevocation, createWorkspaceRevocation } from "./meshRecords"
 import { executeCommand, type Command } from "../domain/commands"
-import { authorityValidationFingerprint, localWorkspaceAdmissionAuthority, exportAuthorizations, exportAuthorizationBundle, exportDocumentAuthorizationBundle, evaluateIncomingWorkspaceAdmission, validateIncomingChanges, validateIncomingChangesWithProofStatus, validateIncomingChangeAuthorizations, workspaceRole, workspaceWritesBlocked } from "./changeAuthorization"
+import { authorityValidationFingerprint, localWorkspaceAdmissionAuthority, exportAuthorizations, exportAuthorizationBundle, exportDocumentAuthorizationBundle, evaluateIncomingWorkspaceAdmission as admitTail, importIncomingWorkspaceHistory, validateIncomingChanges as validateChanges, validateIncomingChangesWithProofStatus as persistValidatedChanges, validateIncomingChangeAuthorizations as validateChangeAuthorizations, workspaceRole, workspaceWritesBlocked } from "./changeAuthorization"
 import { reconcileOwnerRevocationBoundaries } from "./ownerRevocationBoundaryRepair"
 import { recordHistoricalGenesis as recordGenesisAuthority, prepareHistoricalAuthorizations as prepareLocalChangeAuthorizations } from "./workspaceSigning.testSupport"
 import { assertWorkspaceTransition } from "../domain/permissions"
@@ -103,6 +103,43 @@ function authorizationBundle(doc: Automerge.Doc<WorkspaceDocumentV2>, records: u
     ? authority : { personId: current.identity.personId, publicKey: current.identity.publicKey, certificates: [current.certificate] },
   currentEpoch: 1,
   ownershipTransfers: [] as WorkspaceOwnershipTransfer[], successionClaims: [], revocations: [], deviceRevocations: [], departures: [] } }
+}
+
+const checkpoints = new WeakMap<Automerge.Doc<WorkspaceDocumentV2>, ReturnType<typeof createCheckpoint>>()
+
+async function createCheckpoint(local: Automerge.Doc<WorkspaceDocumentV2>, raw?: unknown) {
+  const bundle = raw as { records?: Array<{ signed: { payload: { hashes: string[] } } }> } | undefined
+  const records = (bundle?.records ?? []).filter(record => record.signed.payload.hashes.some(hash => Automerge.hasHeads(local, [hash])))
+  const admitted = await importIncomingWorkspaceHistory(local, authorizationBundle(local, records))
+  return { bytes: admitted.rawBytes, decisions: admitted.decisions, authorizationEvidence: admitted.authorizationEvidence,
+    admissionCheckpoint: admitted.admissionCheckpoint }
+}
+
+function fixtureCheckpoint(local: Automerge.Doc<WorkspaceDocumentV2> | undefined, raw: unknown) {
+  if (!local || !raw || Array.isArray(raw)) return
+  let saved = checkpoints.get(local)
+  if (!saved) {
+    saved = createCheckpoint(local, raw)
+    checkpoints.set(local, saved)
+  }
+  return saved
+}
+
+async function evaluateIncomingWorkspaceAdmission(...args: Parameters<typeof admitTail>) {
+  const [local, remote, raw, records, basis] = args
+  return basis ? admitTail(...args) : admitTail(local, remote, raw, records, undefined, await fixtureCheckpoint(local, raw))
+}
+
+async function validateIncomingChanges(...[local, remote, raw]: Parameters<typeof validateChanges>) {
+  return validateChanges(local, remote, raw, await fixtureCheckpoint(local, raw))
+}
+
+async function validateIncomingChangeAuthorizations(...[local, remote, raw]: Parameters<typeof validateChangeAuthorizations>) {
+  return validateChangeAuthorizations(local, remote, raw, await fixtureCheckpoint(local, raw))
+}
+
+async function validateIncomingChangesWithProofStatus(...[local, remote, raw]: Parameters<typeof persistValidatedChanges>) {
+  return persistValidatedChanges(local, remote, raw, await fixtureCheckpoint(local, raw))
 }
 
 it("exports the same fresh authorization evidence from a hydrated document without consuming it", async () => {
@@ -268,6 +305,7 @@ it("Given one raw document used as local and remote, When reclassifying it, Then
   const doc = Automerge.from(createWorkspaceDoc(crypto.randomUUID(), "Self admission", owner.identity.personId, "blank"))
   await recordGenesisAuthority(doc, owner)
   const bundle = await exportDocumentAuthorizationBundle(doc, owner)
+  await fixtureCheckpoint(doc, bundle)
   vi.mocked(Automerge.clone).mockClear()
   try {
     const result = await evaluateIncomingWorkspaceAdmission(doc, doc, bundle)
@@ -385,7 +423,7 @@ it("admits a signed owner bootstrap with long text without expanding it into tex
   const diff = vi.mocked(Automerge.diffPath)
   diff.mockClear()
   try {
-    const result = await evaluateIncomingWorkspaceAdmission(undefined, doc, await exportDocumentAuthorizationBundle(doc, owner))
+    const result = await importIncomingWorkspaceHistory(doc, await exportDocumentAuthorizationBundle(doc, owner))
     expect(result.admittedHashes).toHaveLength(1)
     expect(result.quarantinedHashes).toEqual([])
     expect(Automerge.load<WorkspaceDocumentV2>(result.authorizedDocument).title).toBe(doc.title)
@@ -396,11 +434,12 @@ it("admits a signed owner bootstrap with long text without expanding it into tex
 it("checks a signed item edit without materializing unrelated whole-document historical views", async () => {
   const { local, remote, record } = await fixture((_, parentId) => ({ kind: "createItem", parentId, title: "Measured edit" }), "editor", "Unrelated text ".repeat(5000))
   const views = vi.mocked(Automerge.view)
+  const bundle = authorizationBundle(local, [record])
+  await fixtureCheckpoint(local, bundle)
   views.mockClear()
-  const result = await evaluateIncomingWorkspaceAdmission(local, remote, authorizationBundle(local, [record]))
+  const result = await evaluateIncomingWorkspaceAdmission(local, remote, bundle)
   expect(result.admittedHashes).toContain(record.signed.payload.hashes[0])
-  // Only the ambiguous initial root-map creation needs full historical views.
-  expect(views.mock.calls.length).toBe(2)
+  expect(views).not.toHaveBeenCalled()
 })
 
 it("rejects visitor writes even with a valid device signature and owner-issued visitor grant", async () => {

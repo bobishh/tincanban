@@ -22,8 +22,8 @@ import { stateRuntime } from "./stateContext";
 import { readLocal, writeLocal } from "./localDb";
 import { loadReviewAction, refreshCausalReview } from "./stateCausalReviewLoader";
 import type { CausalReviewCallbacks } from "./stateCausalReviewLoader";
-import { reclassifyStoredWorkspace } from "./stateCausalAdmission";
-import { assertWorkspaceWritesAllowed } from "./stateWorkspaceWriteGuard";
+import { initialWorkspaceAdmission, reclassifyStoredWorkspace } from "./stateCausalAdmission";
+import { assertWorkspaceAdmissionReady, assertWorkspaceWritesAllowed } from "./stateWorkspaceWriteGuard";
 import { applyInjectedFixture } from "./stateInjectedFixture";
 import { clearPendingItemMoves } from "./pendingItemMoves";
 import { startPendingWrite } from "./statePendingWrites";
@@ -43,6 +43,7 @@ const readinessWaiters = new Set<ReadinessWaiter>();
 export function resetStateForTest(): void {
   stateRuntime.workspaceSelectionVersion++;
   stateRuntime.workspaceSelectionPending = null;
+  stateRuntime.workspaceAdmissionChecks.clear();
   clearPendingItemMoves();
   stateRuntime.activeDoc = null;
   stateRuntime.currentProfile = null;
@@ -177,6 +178,7 @@ export async function commitAndPersist(
   const workspaceId = targetWorkspaceId ?? stateRuntime.activeDoc?.id;
   const profile = stateRuntime.currentProfile;
   if (!workspaceId || !profile) throw new Error("Workspace not hydrated");
+  assertWorkspaceAdmissionReady(workspaceId)
   const finishWrite = startPendingWrite(stateRuntime.activeDoc?.id === workspaceId ? stateRuntime.activeDoc : null, command);
   try {
     await persistCommand(workspaceId, command, profile, storage);
@@ -194,6 +196,7 @@ export async function persistAuthorizedCommand(
   profile: LocalProfile,
   storage: WorkspaceStorage,
 ): Promise<Automerge.Doc<WorkspaceDocumentV2>> {
+  assertWorkspaceAdmissionReady(doc.id)
   await prepareLocalDeltaAdmission(doc.id, storage, profile)
   return storage.withWorkspaceTransaction(doc.id, async transaction => {
     const stored = (await transaction.loadWorkspaceDoc())?.doc;
@@ -375,7 +378,8 @@ async function initializeFirstWorkspace(
       committed = await storage.withWorkspaceTransaction(workspaceId, async transaction => {
         const existing = await transaction.loadWorkspaceDoc()
         if (existing) return existing.doc
-        await transaction.commitWorkspace(doc, Automerge.save(doc), authorizations)
+        await transaction.commitWorkspace(doc, Automerge.save(doc), authorizations, undefined,
+          await initialWorkspaceAdmission(doc, profile, authorizations))
         return doc
       })
       if (committed !== doc) {
