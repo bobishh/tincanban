@@ -1,6 +1,7 @@
 import policyInit, { WasmStateCore } from "@meta-uber/mesh-transport/wasm"
 import { initializeAutomerge } from "../crdt"
 import { computeWorkspaceAdmission } from "../product-replica"
+import { importWorkspaceHistory } from "../product-replica/workspaceHistoryImport"
 import type { WorkspaceAdmissionRequest, WorkspaceAdmissionResponse } from "./workspaceAdmissionWorkerContract"
 import { decideWorkspaceAccessInWorker } from "./workspaceAccessWorker"
 
@@ -31,9 +32,16 @@ async function handleAdmission(request: WorkspaceAdmissionRequest) {
   }
   let response: WorkspaceAdmissionResponse
   try {
-    response = { id, result: computeWorkspaceAdmission({ ...request.input, now: Date.now() }, WasmStateCore) }
+    const result = request.kind === "import"
+      ? handleHistoryImport(request)
+      : computeWorkspaceAdmission({ ...request.input, now: Date.now() }, WasmStateCore)
+    response = { id, result }
   } catch (error) {
     response = { id, error: error instanceof Error ? error.message : String(error) }
   }
   scope.postMessage(response)
+}
+
+function handleHistoryImport(request: Extract<WorkspaceAdmissionRequest, { kind: "import" }>) {
+  return importWorkspaceHistory({ ...request.input, now: Date.now() }, WasmStateCore)
 }

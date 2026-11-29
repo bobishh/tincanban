@@ -1,7 +1,9 @@
 import { canonicalizeJson, sha256Base64Url } from "../domain/identity"
+import { workspaceAdmissionPolicy } from "../product-replica/admissionPolicy"
 
-// Bump when workspace admission rules or the persisted checkpoint interpretation change.
-const WORKSPACE_ADMISSION_POLICY = "workspace-admission-v1"
+export class WorkspaceAdmissionFrontierUnavailable extends Error {
+  constructor() { super("The workspace needs its saved admission checkpoint recovered") }
+}
 
 /** Local commit metadata. Never accept this marker from a peer or import. */
 export type WorkspaceAdmissionCheckpoint = {
@@ -16,7 +18,7 @@ export type WorkspaceAdmissionCheckpoint = {
 }
 
 export function admissionPolicy() {
-  return WORKSPACE_ADMISSION_POLICY
+  return workspaceAdmissionPolicy
 }
 
 async function jsonHash(value: unknown) {

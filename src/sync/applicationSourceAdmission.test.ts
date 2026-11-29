@@ -5,7 +5,7 @@ import { initializeAutomerge } from "../crdt"
 import { bootstrapIdentity, resetIdentityStorageForTest, sha256Base64Url } from "../domain/identity"
 import { createWorkspaceDoc } from "../test/boardFixture"
 import { executeCommand } from "../domain/commands"
-import { authorizeLocalChanges, evaluateIncomingWorkspaceAdmission, exportDocumentAuthorizationBundle, recordGenesisAuthority } from "./changeAuthorization"
+import { authorizeLocalChanges, evaluateIncomingWorkspaceAdmission, importIncomingWorkspaceHistory, exportDocumentAuthorizationBundle, recordGenesisAuthority } from "./changeAuthorization"
 import type { WorkspaceDocumentV2 } from "../domain/model"
 
 vi.mock("./peerStore", () => ({ peerStore: {
@@ -39,12 +39,15 @@ async function fixture() {
   if (!captured.ok) throw new Error(captured.error.message)
   document = captured.value.newDoc
   await authorizeLocalChanges(document, profile, [captured.value.receipt.changeHash])
-  return { document, profile, sourceHash: captured.value.receipt.changeHash }
+  const accepted = await importIncomingWorkspaceHistory(document, await exportDocumentAuthorizationBundle(document, profile))
+  const evidence = { bytes: accepted.rawBytes, decisions: accepted.decisions, authorizationEvidence: accepted.authorizationEvidence,
+    admissionCheckpoint: accepted.admissionCheckpoint }
+  return { document, profile, sourceHash: captured.value.receipt.changeHash, evidence }
 }
 
 it("Given a real signed source command, When browser policy admits its packet, Then the original independent record remains available", async () => {
   const f = await fixture(), bundle = await exportDocumentAuthorizationBundle(f.document, f.profile)
-  const admission = await evaluateIncomingWorkspaceAdmission(undefined, f.document, bundle)
+  const admission = await importIncomingWorkspaceHistory(f.document, bundle)
   expect(admission.quarantinedHashes).toEqual([])
   expect(admission.admittedHashes).toContain(f.sourceHash)
   const projected = Automerge.load<WorkspaceDocumentV2>(admission.authorizedDocument)
@@ -63,7 +66,7 @@ it("Given a source kind encoded as browser text, When an owner signs a disguised
   const hash = Automerge.getChangesMetaSince(invalid, Automerge.getHeads(f.document))[0]!.hash
   await authorizeLocalChanges(invalid, f.profile, [hash])
   const bundle = await exportDocumentAuthorizationBundle(invalid, f.profile)
-  const admission = await evaluateIncomingWorkspaceAdmission(f.document, invalid, bundle)
+  const admission = await evaluateIncomingWorkspaceAdmission(f.document, invalid, bundle, [], undefined, f.evidence)
   expect(admission.quarantinedHashes).toContain(hash)
   const projected = Automerge.load<WorkspaceDocumentV2>(admission.authorizedDocument)
   try {
@@ -88,7 +91,7 @@ it.each(["edit", "delete"] as const)("Given an admitted source, When an owner si
   await authorizeLocalChanges(valid.value.newDoc, f.profile, [valid.value.receipt.changeHash])
   const rawUnion = Automerge.merge(invalid, valid.value.newDoc)
   const bundle = await exportDocumentAuthorizationBundle(rawUnion, f.profile)
-  const admission = await evaluateIncomingWorkspaceAdmission(f.document, rawUnion, bundle)
+  const admission = await evaluateIncomingWorkspaceAdmission(f.document, rawUnion, bundle, [], undefined, f.evidence)
   expect(admission.quarantinedHashes).toContain(invalidHash)
   expect(admission.admittedHashes).toContain(valid.value.receipt.changeHash)
   const projected = Automerge.load<WorkspaceDocumentV2>(admission.authorizedDocument)

@@ -1,8 +1,8 @@
 export { computeWorkspaceAdmission, computeWorkspaceDocumentAdmission,
   type IncomingAuthorizationBundle, type WorkspaceAdmissionBase, type WorkspaceAdmissionInput,
-  type WorkspaceAdmissionResult, type WorkspaceWriteAuthorityEvidence } from "./workspaceAdmission"
+  type WorkspaceAdmissionSource, type WorkspaceAdmissionResult, type WorkspaceWriteAuthorityEvidence } from "./workspaceAdmission"
 export type { WorkspaceChangeAuthorization } from "./workspaceAuthorizationRecords"
-export { admitHistoricalAutomationAuthority } from "./historicalAutomationAuthority"
+export { verifyAutomationApprovalIssuer } from "./historicalAutomationAuthority"
 export { parseRustyScopePolicyReceipt, verifyRustyWriterPolicyReceipt, type RustyScopePolicyReceipt } from "./rustyScopePolicy"
 export { parseAttachmentLocators, mergeAttachmentLocators } from "./attachmentIndex"
 export type { AttachmentLocator } from "./attachmentLocator"

@@ -23,10 +23,14 @@ export async function loadWorkspaceAccess(tincanban: ReturnType<typeof useTincan
     try {
       let role: WorkspaceRole
       if (item.id === doc.id) {
-        role = await withWorkspaceAuthorityRaceRetry(() => workspaceRole(doc, profile), ensureCurrent).catch(async cause => {
+        const { waitForWorkspaceAdmission } = await import("../stateCausalAdmission")
+        await waitForWorkspaceAdmission(item.id)
+        ensureCurrent()
+        const admitted = tincanban.getActiveDoc() ?? doc
+        role = await withWorkspaceAuthorityRaceRetry(() => workspaceRole(admitted, profile), ensureCurrent).catch(async cause => {
           const { repairOwnerRevocationBoundary } = await import("../sync/ownerRevocationBoundaryRepair")
-          await repairOwnerRevocationBoundary(cause, doc, profile, personId => sync.revokePeer(personId))
-          return withWorkspaceAuthorityRaceRetry(() => workspaceRole(doc, profile), ensureCurrent)
+          await repairOwnerRevocationBoundary(cause, admitted, profile, personId => sync.revokePeer(personId))
+          return withWorkspaceAuthorityRaceRetry(() => workspaceRole(admitted, profile), ensureCurrent)
         })
       } else role = await withWorkspaceAuthorityRaceRetry(() => tincanban.getWorkspaceRole(item.id), ensureCurrent)
       if (sync.isWorkspaceAccessRevoked(item.id)) role = "visitor"

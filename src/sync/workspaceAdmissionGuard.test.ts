@@ -16,13 +16,19 @@ import { initializeAutomerge } from "../crdt"
 import { bootstrapIdentity, resetIdentityStorageForTest } from "../domain/identity"
 import { createWorkspaceDoc } from "../test/boardFixture"
 import { validateIncomingChangeAuthorizations } from "./changeAuthorization"
-import type { WorkspaceAdmissionResult } from "../product-replica/workspaceAdmission"
+import type { WorkspaceAdmissionResult, WorkspaceWriteAuthorityEvidence } from "../product-replica/workspaceAdmission"
 import { clearMeshTrace, meshTraceSnapshot } from "./meshTrace"
-import { evaluateIncomingWorkspaceAdmission } from "./changeAuthorization"
+import { authorityValidationFingerprint, evaluateIncomingWorkspaceAdmission as admitTail } from "./changeAuthorization"
+import type { WorkspaceAuthorityRecord } from "./peerStore"
+import { admissionAuthorityIdentity } from "../product-replica/workspaceAdmission"
+import type { WorkspaceDocumentV2 } from "../domain/model"
 import { rememberWorkspaceAdmission, reusedWorkspaceAdmission } from "./workspaceAdmissionReuse"
 
 const state = vi.hoisted(() => ({ authority: null as unknown, admit: vi.fn() }))
-vi.mock("./workspaceAdmissionClient", () => ({ runWorkspaceAdmission: (...args: unknown[]) => state.admit(...args) }))
+vi.mock("./workspaceAdmissionClient", () => ({
+  runWorkspaceAdmission: (...args: unknown[]) => state.admit(...args),
+  runWorkspaceInitialImport: (...args: unknown[]) => state.admit(...args),
+}))
 vi.mock("./peerStore", () => ({ peerStore: {
   getWorkspaceAuthority: async () => state.authority,
   getWorkspaceCredential: async () => null,
@@ -35,6 +41,15 @@ beforeAll(async () => {
 })
 
 beforeEach(() => { state.admit.mockReset(); clearMeshTrace() })
+
+function evaluateIncomingWorkspaceAdmission(local: Automerge.Doc<WorkspaceDocumentV2>,
+  remote: Automerge.Doc<WorkspaceDocumentV2>, bundle: { version: number; records: unknown[]; authority: WorkspaceWriteAuthorityEvidence }) {
+  const credentialFingerprint = authorityValidationFingerprint(state.authority as WorkspaceAuthorityRecord | null)
+  return admitTail(local, remote, bundle, [], undefined, undefined, {
+    document: Automerge.save(local), heads: Automerge.getHeads(local), decisions: [], records: [],
+    authorityIdentity: admissionAuthorityIdentity(bundle.authority), credentialFingerprint,
+  })
+}
 
 it("Given a large admitted history, when exact-input reuse would retain more than the cache budget, then keep neither document in memory", () => {
   const id = crypto.randomUUID()
@@ -76,7 +91,7 @@ it("Given identical raw history and rights, When repeated packets arrive, Then a
   Automerge.free(doc)
 })
 
-it("Given the same local base and remote history, when admission runs again, then the raw union is not repeated and a changed base is checked again", async () => {
+it("Given the same local base and remote history, when admission runs again, then a descending snapshot needs no union and new heads are checked", async () => {
   resetIdentityStorageForTest()
   const profile = await bootstrapIdentity("Owner")
   const local = Automerge.from(createWorkspaceDoc(crypto.randomUUID(), "Union once", profile.identity.personId, "blank"))
@@ -92,7 +107,7 @@ it("Given the same local base and remote history, when admission runs again, the
   automergeSpy.merges = 0
   try {
     await evaluateIncomingWorkspaceAdmission(local, remote, bundle)
-    expect(automergeSpy.merges).toBe(1)
+    expect(automergeSpy.merges).toBe(0)
     expect(state.admit).toHaveBeenCalledOnce()
     automergeSpy.merges = 0
     await evaluateIncomingWorkspaceAdmission(local, remote, bundle)
@@ -101,7 +116,7 @@ it("Given the same local base and remote history, when admission runs again, the
     const later = Automerge.change(Automerge.clone(remote), draft => { draft.title = "Later remote edit" })
     try {
       await evaluateIncomingWorkspaceAdmission(local, later, bundle)
-      expect(automergeSpy.merges).toBe(1)
+      expect(automergeSpy.merges).toBe(0)
       expect(state.admit).toHaveBeenCalledTimes(2)
     } finally { Automerge.free(later) }
   } finally { Automerge.free(local); Automerge.free(remote) }
@@ -124,7 +139,7 @@ it("Given unchanged workspace rights, When a timestamp refresh overlaps admissio
       quarantinedHashes: [], pendingHashes: [], decisions: [], authorizedDocument: Automerge.save(doc),
       authorizedHeads: Automerge.getHeads(doc) } satisfies WorkspaceAdmissionResult
   })
-  await expect(validateIncomingChangeAuthorizations(doc, doc, { version: 1, records: [], authority })).resolves.toEqual([])
+  await expect(evaluateIncomingWorkspaceAdmission(doc, doc, { version: 1, records: [], authority })).resolves.toMatchObject({ verifiedAuthorizations: [] })
   expect(meshTraceSnapshot().some(event => event.event === "workspace.admission.authority-refreshed")).toBe(true)
   Automerge.free(doc)
 })

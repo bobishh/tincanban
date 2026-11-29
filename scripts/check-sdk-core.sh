@@ -33,9 +33,11 @@ generate_graph() {
   python3 "$sdk/formal/export_graph.py" "$work/$model.dot" "$work/$model.json"
 }
 
+generate_graph "$root/verification/tla" AdmissionFrontier
 generate_graph "$root/verification/tla" OpenWorkspaceAccess
 CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$sdk/target"} \
 TINCANBAN_TLC_OPEN_ACCESS_GRAPH="$work/OpenWorkspaceAccess.json" \
+TINCANBAN_TLC_ADMISSION_FRONTIER_GRAPH="$work/AdmissionFrontier.json" \
   cargo test --locked --release --manifest-path "$root/Cargo.toml" \
     -p tincanban-authority --test open_workspace_access -- --ignored --nocapture
 
@@ -45,6 +47,7 @@ done
 
 # These tests require fresh model graphs. --include-ignored also runs the large
 # signed-history regression; an ordinary library run alone is incomplete.
+MESH_TLC_ADMISSION_FRONTIER_GRAPH="$work/AdmissionFrontier.json" \
 MESH_TLC_SESSION_IMPLEMENTATION_GRAPH="$work/SessionImplementationStates.json" \
 MESH_TLC_DELIVERY_IMPLEMENTATION_GRAPH="$work/DeliveryImplementationStates.json" \
   cargo test --locked --release --manifest-path "$sdk/Cargo.toml" -p meta-mesh-core --lib -- --include-ignored --nocapture

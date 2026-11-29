@@ -8,7 +8,8 @@ import { validateWorkspaceAuthority, validateWorkspaceCredential, type Workspace
 import type { HistoryRecoveryRecord } from "./historyRecoveryArchive"
 import type { WorkspaceRecoveryJournal } from "./workspaceHistoryRecoveryDecode"
 import { restoreWorkspaceRecoveryOriginals } from "./workspaceHistoryRecoveryOriginals"
-import { computeWorkspaceAdmission, type IncomingAuthorizationBundle, type WorkspaceAdmissionResult,
+import { importWorkspaceHistory } from "../product-replica/workspaceHistoryImport"
+import { type IncomingAuthorizationBundle, type WorkspaceAdmissionResult,
   type WorkspaceWriteAuthorityEvidence } from "../product-replica"
 import { parseWireHistoryBaseline, verifyReceivedWireHistoryBaseline } from "../product-replica"
 import { reverifyStoredPeerHistoryBaseline, type StoredPeerHistoryProofs } from "./peerHistoryBaselineReceiver"
@@ -318,7 +319,7 @@ async function computeRecoveryAdmission(input: WorkspaceHistoryRecoveryAdmission
     remoteOwnerPersonId: document.ownerPersonId }) as WorkspaceWriteAuthorityEvidence
   if (known && (authority.currentEpoch < known.currentEpoch || authority.genesisOwner.personId !== known.genesisOwner.personId ||
     authority.genesisOwner.publicKey !== known.genesisOwner.publicKey)) throw new Error("Recovery cannot replace current workspace authority with earlier control")
-  const admission = computeWorkspaceAdmission({ workspaceId: input.workspaceId, remote: raw,
+  const admission = importWorkspaceHistory({ workspaceId: input.workspaceId, remote: raw,
     authorization: { ...authorization, authority }, knownAuthority: known, receivedBasis: basis, now: Date.now() }, WasmStateCore as never)
   input.ensureCurrent()
   return { authority, admission }

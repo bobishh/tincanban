@@ -1,3 +1,4 @@
+import { initialWorkspaceAdmission, reclassifyStoredWorkspace, sameWorkspaceHeads, trackWorkspaceAdmission, waitForWorkspaceAdmission } from "./stateCausalAdmission"
 import type { Preset } from "./domain/seeds"
 import * as Automerge from "@automerge/automerge/slim";
 import type { WorkspaceRole } from "./domain/permissions";
@@ -64,7 +65,8 @@ async function createWorkspaceAsync(
           Automerge.free(existing.doc)
           throw new Error("Workspace already exists")
         }
-        await transaction.commitWorkspace(doc, Automerge.save(doc), authorizations);
+        await transaction.commitWorkspace(doc, Automerge.save(doc), authorizations, undefined,
+          await initialWorkspaceAdmission(doc, profile, authorizations));
       });
       await addWorkspaceToPersonalRoot(id, "genesis", storage);
       await activateSelectedWorkspace(doc, selectionVersion)
@@ -99,7 +101,8 @@ async function importWorkspaceAsNew(
           Automerge.free(existing.doc)
           throw new Error("Workspace already exists")
         }
-        await transaction.commitWorkspace(doc, Automerge.save(doc), authorizations);
+        await transaction.commitWorkspace(doc, Automerge.save(doc), authorizations, undefined,
+          await initialWorkspaceAdmission(doc, profile, authorizations));
       });
       await addWorkspaceToPersonalRoot(doc.id, "genesis", storage);
       await activateSelectedWorkspace(doc, selectionVersion)
@@ -122,7 +125,22 @@ export async function switchWorkspace(
     let transferred = false
     try {
       if (doc.archivedAt) return;
-      transferred = await activateSelectedWorkspace(doc, selectionVersion)
+      let begin!: () => void
+      const previewReady = new Promise<void>(resolve => { begin = resolve })
+      const checking = previewReady.then(async () => {
+        const checked = await reclassifyStoredWorkspace(workspaceId, storage)
+        if (!checked.doc) throw new Error("Saved workspace is unavailable")
+        if (selectionVersion === stateRuntime.workspaceSelectionVersion && !sameWorkspaceHeads(doc, checked.doc)) {
+          updateReactiveState(checked.doc)
+        } else {
+          Automerge.free(checked.doc)
+        }
+      })
+      void trackWorkspaceAdmission(workspaceId, checking)
+      try {
+        transferred = await activateSelectedWorkspace(doc, selectionVersion)
+      } finally { begin() }
+      await checking
     } finally { if (!transferred) Automerge.free(doc) }
   })
 }
@@ -154,6 +172,7 @@ async function getWorkspaceRole(
   storage = defaultStorage,
 ): Promise<WorkspaceRole> {
   const profile = await requireProfile();
+  await waitForWorkspaceAdmission(workspaceId)
   const active = stateRuntime.activeDoc?.id === workspaceId ? stateRuntime.activeDoc : null
   const loaded = active ? null : await storage.loadWorkspaceDoc(workspaceId)
   const doc = active ?? loaded?.doc;

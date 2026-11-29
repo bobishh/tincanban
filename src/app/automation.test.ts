@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import * as Automerge from "@automerge/automerge/slim"
+import { WasmStateCore } from "@meta-uber/mesh-transport/wasm"
+import { signEnvelope } from "../domain/identityCrypto"
+import { readFile } from "node:fs/promises"
 import { bootstrapIdentity, canonicalizeJson, resetIdentityStorageForTest, verifyEnvelope } from "../domain/identity"
 import { createDelegatedCertificate, certHashDefault } from "../domain/proofs"
 import { profileFromIdentitySeedForDevice, identitySeedFromPrivateKey } from "@meta-uber/mesh-identity"
@@ -140,7 +144,24 @@ it("Given an expired paused approval, when owner explicitly renews, then keep ty
 
   vi.setSystemTime(new Date(initialExpiry + 1))
   const serviceIssuerKeyId = "A".repeat(43)
-  const standing = await prepareAutomationActivation({ ...input, serviceIssuerKeyId })
+  await Automerge.initializeWasm(await readFile("node_modules/@automerge/automerge/dist/automerge.wasm"))
+  const saved = Automerge.from(doc)
+  const authority = { ...owner.identity, certificates: [owner.certificate] }
+  const signed = await signEnvelope(owner.privateKeys.devicePrivateKey, {
+    kind: "workspace-changes", version: 1, workspaceId: doc.id, hashes: Automerge.getHeads(saved),
+    personId: owner.identity.personId, deviceId: owner.device.deviceId,
+  }, owner.device.deviceId)
+  const fullAdmission = vi.spyOn(WasmStateCore, "evaluateCausalAdmission")
+  const standing = await prepareAutomationActivation({ ...input, bytes: Automerge.save(saved), serviceIssuerKeyId,
+    authorization: { version: 1, records: [{ signed, publicKey: owner.identity.publicKey, certificates: [owner.certificate],
+      ownerPublicKey: owner.identity.publicKey, ownerCertificates: [owner.certificate] }],
+    authority: { genesisOwner: authority, genesisEpoch: 1, currentOwner: authority, currentEpoch: 1,
+      ownershipTransfers: [], successionClaims: [], revocations: [], deviceRevocations: [], departures: [] } } }).finally(() => {
+    const calls = fullAdmission.mock.calls.length
+    fullAdmission.mockRestore()
+    Automerge.free(saved)
+    expect(calls).toBe(0)
+  })
   const { expiresAt, ...scope } = initial.grant.payload.automation!
   expect(expiresAt).toBeGreaterThan(0)
   expect(standing.grant.payload.automation).toEqual({ ...scope,

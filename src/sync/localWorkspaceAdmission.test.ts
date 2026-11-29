@@ -5,7 +5,7 @@ import { initializeAutomerge } from "../crdt"
 import { bootstrapIdentity } from "../domain/identity"
 import { createWorkspaceDoc } from "../test/boardFixture"
 import { executeCommand } from "../domain/commands"
-import { evaluateIncomingWorkspaceAdmission, exportDocumentAuthorizationBundle,
+import { importIncomingWorkspaceHistory, exportDocumentAuthorizationBundle,
   prepareLocalChangeAuthorizations, recordGenesisAuthority } from "./changeAuthorization"
 import { persistDeltaCommand, reusableDeltaAdmission } from "../stateDeltaAdmission"
 import { WorkspaceStorage } from "../storage"
@@ -34,7 +34,7 @@ async function fixture() {
   const base = Automerge.from(createWorkspaceDoc(crypto.randomUUID(), "Board", profile.identity.personId, "blank"))
   await recordGenesisAuthority(base, profile)
   const bundle = await exportDocumentAuthorizationBundle(base, profile)
-  const admitted = await evaluateIncomingWorkspaceAdmission(base, base, bundle)
+  const admitted = await importIncomingWorkspaceHistory(base, bundle)
   const evidence = { bytes: admitted.rawBytes, decisions: admitted.decisions,
     authorizationEvidence: admitted.authorizationEvidence, admissionCheckpoint: admitted.admissionCheckpoint }
   const storage = new WorkspaceStorage()

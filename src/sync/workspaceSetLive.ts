@@ -258,7 +258,6 @@ type LiveAdmission = { phase: "committed" | "merge" } | { phase: "recover"; caus
 
 export async function persistBackgroundScopeDocument(context: AutomergeScopeContext, candidate: Uint8Array, proof: unknown): Promise<void> {
   const { workspaceId, remoteDeviceId, store, peerHistoryGuard } = context
-  await validateBackgroundScopeDocument(workspaceId, candidate)
   try {
     const admitted = await admitLiveScopeDocument(context, candidate, proof)
     if (admitted.phase === "recover") await recoverSignedCompactHistory(context, candidate, proof, admitted.cause)
@@ -272,11 +271,12 @@ export async function persistBackgroundScopeDocument(context: AutomergeScopeCont
 
 async function admitLiveScopeDocument(context: AutomergeScopeContext, candidate: Uint8Array, proof: unknown): Promise<LiveAdmission> {
   const { workspaceId, store, peerHistoryGuard } = context
-  if (store.commitReceivedWorkspace && store.validate && store.receiveHistoryBaseline && store.activateHistoryBaseline) {
+  if (store.commitReceivedWorkspace) {
     await peerHistoryGuard()
     const committed = await store.commitReceivedWorkspace(workspaceId, candidate, proof, undefined, peerHistoryGuard)
     return committed.phase === "unadmitted" ? { phase: "recover", cause: committed.cause } : { phase: "committed" }
   }
+  await validateBackgroundScopeDocument(workspaceId, candidate)
   if (store.validate && store.receiveHistoryBaseline && store.activateHistoryBaseline) {
     try { await store.validate(workspaceId, candidate, proof) }
     catch (cause) { return { phase: "recover", cause } }

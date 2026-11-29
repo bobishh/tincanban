@@ -1,3 +1,5 @@
+import type { WorkspaceAuthority } from "@meta-uber/mesh-workspace"
+import type { WasmIdentityCrypto } from "@meta-uber/mesh-transport/wasm"
 import { canonicalizeJson, type SignedEnvelope } from "../domain/identityCrypto"
 import type { DeviceCertificate, WorkspaceGrant } from "../domain/model"
 import type { StandingAutomationWorkspaceGrant } from "@meta-uber/mesh-workspace"
@@ -59,4 +61,71 @@ export function mergeAuthorizationRecords(existing: WorkspaceChangeAuthorization
   return [...result.values()].sort((left, right) => left.signed.signature.localeCompare(right.signed.signature) ||
     canonicalizeJson(left.grant ?? null).localeCompare(canonicalizeJson(right.grant ?? null)) ||
     canonicalizeJson(left.automationOperation ?? null).localeCompare(canonicalizeJson(right.automationOperation ?? null)))
+}
+
+/** Different devices can reorder. The verifier selects the first certificate per device. */
+export function orderedDeviceCertificates(certificates: DeviceCertificate[]) {
+  return (certificates ?? []).slice().sort((left, right) => left.payload.deviceId.localeCompare(right.payload.deviceId))
+}
+
+/** Adding a device preserves old proof chains. Replacing any existing device evidence does not. */
+export function retainsOwnerProofCertificates(previous: WorkspaceAuthority, next: WorkspaceAuthority,
+  verifyCertificateChain: typeof WasmIdentityCrypto.verifyDeviceCertificateChain) {
+  if (previous.personId !== next.personId || previous.publicKey !== next.publicKey) return false
+  const before = orderedDeviceCertificates(previous.certificates)
+  const after = orderedDeviceCertificates(next.certificates)
+  const previousDevices = new Set(before.map(certificate => certificate.payload.deviceId))
+  const retained = after.filter(certificate => previousDevices.has(certificate.payload.deviceId))
+  if (canonicalizeJson(before) !== canonicalizeJson(retained)) return false
+  const identity = { personId: next.personId, publicKey: next.publicKey, displayName: "" }
+  try {
+    for (const certificate of after) {
+      const deviceId = certificate.payload.deviceId
+      if (!previousDevices.has(deviceId))
+        verifyCertificateChain(identity, deviceId,
+          [certificate, ...after.filter(other => other !== certificate)])
+    }
+    return true
+  } catch { return false }
+}
+
+function proofCredentials({ publicKey, certificates, grant, automationOperation }: WorkspaceChangeAuthorization) {
+  return { publicKey, certificates: orderedDeviceCertificates(certificates), grant: grant ?? null,
+    automationOperation: automationOperation ?? null }
+}
+
+export function admissionProofIdentity(record: WorkspaceChangeAuthorization) {
+  return canonicalizeJson({ signed: record.signed, ...proofCredentials(record) })
+}
+
+export function authorityCertificateEvidence(records: unknown[], admittedOwners: WorkspaceAuthority[]) {
+  const issuers = new Map<string, { ownerPublicKey: string; ownerCertificates: WorkspaceChangeAuthorization["ownerCertificates"] }>()
+  // Older snapshots can omit a certificate that the verified frontier already carried.
+  for (const owner of admittedOwners) {
+    const evidence = { ownerPublicKey: owner.publicKey, ownerCertificates: owner.certificates }
+    issuers.set(canonicalizeJson(evidence), evidence)
+  }
+  for (const item of records as WorkspaceChangeAuthorization[]) {
+    if (!item.ownerPublicKey || !item.ownerCertificates?.length || item.ownerCertificates.length > 32) continue
+    const owner = { ownerPublicKey: item.ownerPublicKey, ownerCertificates: item.ownerCertificates }
+    issuers.set(canonicalizeJson(owner), owner)
+  }
+  return [...issuers.values()]
+}
+
+export function restoreVerifiedWireRecords(verifiedInputs: WorkspaceChangeAuthorization[], verifiedRecords: WorkspaceChangeAuthorization[]) {
+  const originals = new Map<string, WorkspaceChangeAuthorization>()
+  const verifiedProofKey = (record: WorkspaceChangeAuthorization) => canonicalizeJson({
+    signed: record.signed, ...proofCredentials(record), certificates: record.certificates,
+  })
+  for (const record of verifiedInputs) {
+    const key = verifiedProofKey(record)
+    if (!originals.has(key)) originals.set(key, record)
+  }
+  return verifiedRecords.map(verified => {
+    const original = originals.get(verifiedProofKey(verified))
+    // Keep the exact verified wire record, including its owner-chain metadata
+    // and the omission of optional fields. Rust emits explicit nulls for them.
+    return original ?? verified
+  })
 }

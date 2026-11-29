@@ -256,10 +256,9 @@ export class WorkspaceStorage extends StorageTransactionAccess {
     causalEvidence: StoredCausalEvidence | undefined, onPhase: ((phase: string) => void) | undefined,
     expectedBasis: WorkspaceRevisionBasis, ensureContextCurrent: () => void,
   ) {
-    await this.assertWorkspaceBasisCurrent(workspaceId, expectedBasis)
     if (doc.id !== workspaceId) throw new Error("Workspace commit ID mismatch")
     onPhase?.("snapshot-read")
-    const committed = await readWorkspaceSnapshot(workspaceId)
+    const committed = await this.readWorkspaceCommitBasis(workspaceId, expectedBasis)
     this.assertWorkspaceTransition(committed, doc)
     const snapshot = this.createCommitSnapshot(workspaceId, doc, bytes, causalEvidence, committed)
     const { activeTailChanges, activeTailBytes } = activeHistoryDifference(committed ?? null, doc, snapshot.heads)
@@ -292,7 +291,7 @@ export class WorkspaceStorage extends StorageTransactionAccess {
     }
   }
 
-  private async assertWorkspaceBasisCurrent(workspaceId: string, expected: WorkspaceRevisionBasis): Promise<void> {
+  private async readWorkspaceCommitBasis(workspaceId: string, expected: WorkspaceRevisionBasis): Promise<StoredWorkspaceSnapshot | undefined> {
     const [revision, frontier, snapshot] = await Promise.all([
       this.readWorkspaceRevision(workspaceId), this.readDeltaFrontier(workspaceId), readWorkspaceSnapshot(workspaceId),
     ])
@@ -300,6 +299,7 @@ export class WorkspaceStorage extends StorageTransactionAccess {
       canonicalizeJson(frontier ?? null) !== canonicalizeJson(expected.frontier) ||
       (snapshot?.receivedHistory?.baselineId ?? null) !== expected.baselineId
     if (changed) throw new WorkspaceRevisionConflict()
+    return snapshot
   }
 
   private assertWorkspaceTransition(previous: StoredWorkspaceSnapshot | undefined, doc: Automerge.Doc<WorkspaceDocumentV2>): void {

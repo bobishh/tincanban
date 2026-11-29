@@ -1,9 +1,12 @@
 import * as Automerge from "@automerge/automerge/slim"
 import { WasmStateCore, type WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
 import type { WorkspaceDocumentV2 } from "../domain/model"
-import { computeWorkspaceDocumentAdmission, type IncomingAuthorizationBundle, type WorkspaceWriteAuthorityEvidence } from "./workspaceAdmission"
+import { importWorkspaceHistory } from "./workspaceHistoryImport"
+import type { IncomingAuthorizationBundle, WorkspaceWriteAuthorityEvidence } from "./workspaceAdmission"
 
-/** Historical issuer evidence never substitutes for a currently authorized owner or a live execution grant. */
+/** Rebuild signed ownership evidence for the headless replica's explicit recovery.
+ * @public Used by the automation Worker package.
+ */
 export function admitHistoricalAutomationAuthority(input: {
   workspaceId: string; epoch: number; bytes: Uint8Array; authorization: unknown; receivedBasis?: WasmVerifiedReceivedHistoryBaseline
 }) {
@@ -18,24 +21,50 @@ export function admitHistoricalAutomationAuthority(input: {
       authority.currentOwner.publicKey !== bundle.authority.currentOwner.publicKey) {
       throw new Error("Automation ownership history does not match its current owner")
     }
-    const admission = computeWorkspaceDocumentAdmission({ workspaceId: captured.workspaceId,
-      authorization: { ...bundle, authority }, receivedBasis: captured.receivedBasis, knownAuthority: null, now: Date.now() }, WasmStateCore as never, document)
+    const admission = importWorkspaceHistory({ workspaceId: captured.workspaceId, remote: captured.bytes,
+      authorization: { ...bundle, authority }, receivedBasis: captured.receivedBasis, knownAuthority: null, now: Date.now() }, WasmStateCore as never)
     if (admission.pendingHashes.length || admission.quarantinedHashes.length || admission.admittedHashes.length !== admission.neededHashes.length) {
       throw new Error("Automation approval history is not fully authorized")
     }
-    const issuer = issuerAtEpoch(authority, captured.epoch)
-    return { issuer, authority, admission,
-      requireCurrentOwner(identity: WorkspaceWriteAuthorityEvidence["currentOwner"], deviceId: string) {
-        const role: unknown = WasmStateCore.decideWorkspaceAccess({ snapshot: {
-          workspaceId: captured.workspaceId, genesisOwner: authority.genesisOwner, genesisEpoch: authority.genesisEpoch,
-          expectedCurrentOwner: authority.currentOwner, document: Array.from(captured.bytes),
-          ownershipTransfers: authority.ownershipTransfers, successionClaims: authority.successionClaims,
-          revocations: authority.revocations, deviceRevocations: authority.deviceRevocations, departures: authority.departures,
-        }, identity: structuredClone(identity), deviceId, departures: authority.departures, legacyAuthorityEvidence: [] }, Date.now())
-        if (role !== "owner") throw new Error("Only a currently authorized owner device can renew automation approval")
-      },
-    }
+    const issuer = issuerAtAdmittedEpoch(authority, captured.epoch)
+    return { issuer, authority, admission }
   } finally { Automerge.free(document) }
+}
+
+/** Verify the owner control chain without rechecking the workspace change journal. */
+export function verifyAutomationApprovalIssuer(input: {
+  workspaceId: string; epoch: number; bytes: Uint8Array; authorization: unknown;
+  identity: WorkspaceWriteAuthorityEvidence["currentOwner"]; deviceId: string
+}) {
+  const bundle = historicalBundle(input.authorization)
+  const { authority } = bundle
+  const identity = { ...input.identity, certificates: [...input.identity.certificates, ...authority.currentOwner.certificates] }
+  const snapshot = { workspaceId: input.workspaceId, genesisOwner: authority.genesisOwner, genesisEpoch: authority.genesisEpoch,
+    expectedCurrentOwner: authority.currentOwner, document: Array.from(input.bytes),
+    ownershipTransfers: authority.ownershipTransfers, successionClaims: authority.successionClaims,
+    revocations: authority.revocations, deviceRevocations: authority.deviceRevocations, departures: authority.departures }
+  const now = Date.now()
+  const role: unknown = WasmStateCore.decideWorkspaceAccess({ snapshot, identity, deviceId: input.deviceId,
+    departures: authority.departures, legacyAuthorityEvidence: [] }, now)
+  if (role !== "owner") throw new Error("Only a currently authorized owner device can renew automation approval")
+  if (input.epoch !== authority.currentEpoch) {
+    const transfer = [...authority.ownershipTransfers, ...authority.successionClaims]
+      .find(record => record.payload.epoch === authority.currentEpoch)
+    if (!transfer) throw new Error("The current owner transfer frontier is missing")
+    const document = Automerge.load<WorkspaceDocumentV2>(input.bytes)
+    try {
+      const hashes = Automerge.getChangesMetaSince(document, transfer.payload.workspaceHeads).map(change => change.hash)
+      const tail = new Set(hashes)
+      const records = (bundle.version === 1 ? bundle.records : bundle.pages.flat()) as Array<{
+        signed: { payload: { hashes: string[] } }
+      }>
+      const evidence = records.filter(record => record.signed.payload.hashes.some(hash => tail.has(hash)))
+      WasmStateCore.requireChangeAuthorizationCoverage(hashes, evidence)
+      const admitted = WasmStateCore.admitWorkspaceChangeAuthorizations(evidence, snapshot, hashes, now) as Array<{ hash: string }>
+      if (new Set(admitted.map(change => change.hash)).size !== tail.size) throw new Error("The owner transfer tail is not authorized")
+    } finally { Automerge.free(document) }
+  }
+  return issuerAtAdmittedEpoch(authority, input.epoch)
 }
 
 function historicalBundle(value: unknown): IncomingAuthorizationBundle {
@@ -51,8 +80,10 @@ function historicalBundle(value: unknown): IncomingAuthorizationBundle {
   return bundle
 }
 
-/** Select only after native admission validates every ownership boundary and signature. */
-function issuerAtEpoch(authority: WorkspaceWriteAuthorityEvidence, epoch: number) {
+/** Select only after native admission validates every ownership boundary and signature.
+ * @public The headless replica opens the authority from its signed checkpoint.
+ */
+export function issuerAtAdmittedEpoch(authority: WorkspaceWriteAuthorityEvidence, epoch: number) {
   if (!Number.isSafeInteger(epoch) || epoch < authority.genesisEpoch || epoch > authority.currentEpoch) {
     throw new Error("Automation grant epoch is outside admitted ownership history")
   }

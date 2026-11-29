@@ -16,6 +16,7 @@ import type { WorkspaceDocumentV2 } from "../domain/model"
 import { clearMeshTrace, meshTraceSnapshot } from "./meshTrace"
 import { recentIncomingPackets } from "../stateIncomingPacketCache"
 import * as admissionClient from "./workspaceAdmissionClient"
+import * as scopeClient from "./meshScopeClient"
 
 vi.mock("@automerge/automerge/slim", async () => {
   const actual = await vi.importActual<typeof Automerge>("@automerge/automerge/slim")
@@ -87,7 +88,7 @@ describe("durable admitted frontier", () => {
     } finally { setStorageFailureHookForTest(false) }
   })
 
-  it("Given the admitted frontier, when authority in the repeated packet changes, then the raw history is checked again", async () => {
+  it("Given the admitted frontier, when a repeated packet claims a new authority epoch, then require recovery without replay", async () => {
     const admitted = await admitCurrentBoard()
     const changed = structuredClone(admitted.authorization)
     changed.authority = { ...changed.authority, currentEpoch: changed.authority.currentEpoch + 1 }
@@ -95,10 +96,11 @@ describe("durable admitted frontier", () => {
     clearMeshTrace()
     const evaluate = vi.spyOn(admissionClient, "runWorkspaceAdmission")
     try {
-      await admitted.app.mergeAuthorizedWorkspace(admitted.id, admitted.bytes.slice(), changed).catch(() => undefined)
-      expect(evaluate).toHaveBeenCalled()
+      await expect(admitted.app.mergeAuthorizedWorkspace(admitted.id, admitted.bytes.slice(), changed))
+        .rejects.toThrow(/recovery.*authority/i)
+      expect(evaluate).toHaveBeenCalledWith(expect.objectContaining({ history: expect.objectContaining({ kind: "admitted" }) }))
       expect(meshTraceSnapshot().some(event => event.event === "workspace.admission.frontier-reused")).toBe(false)
-      expect(meshTraceSnapshot().some(event => event.event === "workspace.admission.profile" && event.reusedChanges === 0)).toBe(true)
+      expect(meshTraceSnapshot().some(event => event.event === "workspace.admission.profile")).toBe(false)
     } finally { evaluate.mockRestore() }
   })
 
@@ -216,6 +218,7 @@ describe("durable admitted frontier", () => {
     const store = appLiveStore(admitted.app)
     const readBaseline = vi.fn()
     const transactions = vi.spyOn(defaultStorage, "withWorkspaceTransaction")
+    const verifyScopeDocument = vi.spyOn(scopeClient, "validateBackgroundScopeDocument")
     transactions.mockClear()
     vi.mocked(Automerge.merge).mockClear()
     try {
@@ -223,6 +226,7 @@ describe("durable admitted frontier", () => {
       expect(store.validate).not.toHaveBeenCalled()
       expect(store.merge).not.toHaveBeenCalled()
       expect(transactions).toHaveBeenCalledTimes(1)
+      expect(verifyScopeDocument).not.toHaveBeenCalled()
       expect(readBaseline).not.toHaveBeenCalled()
       expect(vi.mocked(Automerge.merge)).not.toHaveBeenCalled()
       expect(await readWorkspaceBasisSnapshot(admitted.id)).toEqual(saved)
@@ -235,7 +239,27 @@ describe("durable admitted frontier", () => {
       expect(readBaseline).not.toHaveBeenCalled()
       expect(store.receiveHistoryBaseline).not.toHaveBeenCalled()
       expect(await readWorkspaceBasisSnapshot(admitted.id)).toEqual(saved)
-    } finally { setStorageFailureHookForTest(false); transactions.mockRestore() }
+    } finally {
+      setStorageFailureHookForTest(false)
+      transactions.mockRestore()
+      verifyScopeDocument.mockRestore()
+    }
+  })
+
+  it("Given live bytes are invalid or belong to another board, when the app store receives them, then reject before requesting history", async () => {
+    const admitted = await admitCurrentBoard()
+    const saved = await readWorkspaceBasisSnapshot(admitted.id)
+    const store = appLiveStore(admitted.app)
+    const readBaseline = vi.fn()
+    const context = liveContext(admitted.id, store, { readBaseline })
+    const other = Automerge.from({ id: "unrelated-workspace" })
+    try {
+      for (const bytes of [new Uint8Array([1, 2, 3]), Automerge.save(other)]) {
+        await expect(persistBackgroundScopeDocument(context, bytes, admitted.authorization)).rejects.toThrow()
+      }
+      expect(readBaseline).not.toHaveBeenCalled()
+      expect(await readWorkspaceBasisSnapshot(admitted.id)).toEqual(saved)
+    } finally { Automerge.free(other) }
   })
 
   it("Given admission rejects the live packet, when the peer has no archived baseline, then the app store still asks for signed compact history and does not write", async () => {

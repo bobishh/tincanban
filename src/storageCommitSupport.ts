@@ -38,13 +38,13 @@ export type WorkspaceRevisionBasis = {
   baselineId: string | null
 }
 
-export function activeHistoryDifference(previous: Pick<StoredWorkspaceSnapshot, "heads" | "bytes"> | null, doc: Automerge.Doc<WorkspaceDocumentV2>, heads: string[]) {
+export function activeHistoryDifference(previous: Pick<StoredWorkspaceSnapshot, "heads"> | null,
+  doc: Automerge.Doc<WorkspaceDocumentV2>, heads: string[]) {
   if (!previous || previous.heads.join() === heads.join()) return { activeTailChanges: 0, activeTailBytes: 0 }
-  const priorDocument = Automerge.load<WorkspaceDocumentV2>(previous.bytes)
-  try {
-    const changes = Automerge.getChanges(priorDocument, doc)
-    return { activeTailChanges: changes.length, activeTailBytes: changes.reduce((total, change) => total + change.byteLength, 0) }
-  } finally { Automerge.free(priorDocument) }
+  // The saved heads already describe the previous projection. Loading that
+  // snapshot only to ask for its heads would decode the entire history again.
+  const changes = Automerge.getChangesSince(doc, previous.heads)
+  return { activeTailChanges: changes.length, activeTailBytes: changes.reduce((total, change) => total + change.byteLength, 0) }
 }
 
 function appendLocalWorkspaceCommand(journal: ReturnType<typeof readLocalJournal>, workspaceId: string,

@@ -3,7 +3,8 @@ import { readFile } from "node:fs/promises"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import { createWorkspaceDoc } from "../test/boardFixture"
 import type { WorkspaceDocumentV2 } from "../domain/model"
-import { computeWorkspaceAdmission, computeWorkspaceDocumentAdmission, indexOperationParents, touchedPathsForChange, indexAdmissionOperations } from "../product-replica/workspaceAdmission"
+import { indexOperationParents, touchedPathsForChange, indexAdmissionOperations } from "../product-replica/workspaceAdmission"
+import { importWorkspaceHistory } from "../product-replica/workspaceHistoryImport"
 import { explainWorkspaceBoundaryFailure } from "../product-replica/workspaceBoundaryDiagnostic"
 import type { WorkspaceWriteAuthorityEvidence } from "../product-replica/workspaceAdmission"
 
@@ -115,10 +116,10 @@ it("Given large authorized text history, When expanded operations exceed availab
   })
   try {
     const input = { workspaceId: doc.id, remote: bytes, authorization: { version: 1 as const, records: [], authority }, knownAuthority: null, now: 1 }
-    const admitted = computeWorkspaceDocumentAdmission(input, policy as never, doc)
+    const admitted = importWorkspaceHistory(input, policy as never)
     expect(admitted.authorizedHeads).toEqual(Automerge.getHeads(doc))
     expect(admitted.admittedHashes).toHaveLength(changes.length)
     visitorRename = true
-    expect(() => computeWorkspaceAdmission(input, policy as never)).toThrow(/Only owners and editors can rename/)
+    expect(() => importWorkspaceHistory(input, policy as never)).toThrow(/Only owners and editors can rename/)
   } finally { decode.mockRestore(); Automerge.free(doc) }
 })

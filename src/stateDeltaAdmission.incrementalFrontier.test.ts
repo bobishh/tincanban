@@ -6,7 +6,7 @@ import { bootstrapIdentity } from "./domain/identity"
 import { createWorkspaceDoc } from "./test/boardFixture"
 import { executeCommand } from "./domain/commands"
 import * as authorityFingerprint from "./sync/authorityFingerprint"
-import { durableAdmittedFrontierCredential, evaluateIncomingWorkspaceAdmission, exportDocumentAuthorizationBundle,
+import { durableAdmittedFrontierCredential, importIncomingWorkspaceHistory, exportDocumentAuthorizationBundle,
   localWorkspaceAdmissionAuthority, prepareLocalChangeAuthorizations, recordGenesisAuthority,
 } from "./sync/changeAuthorization"
 import { reusableDeltaAdmission } from "./stateDeltaAdmission"
@@ -127,7 +127,7 @@ async function admittedDelta() {
   const base = Automerge.from(createWorkspaceDoc(crypto.randomUUID(), "Board", profile.identity.personId, "blank"))
   await recordGenesisAuthority(base, profile)
   const bundle = await exportDocumentAuthorizationBundle(base, profile)
-  const admitted = await evaluateIncomingWorkspaceAdmission(base, base, bundle)
+  const admitted = await importIncomingWorkspaceHistory(base, bundle)
   const evidence = { bytes: admitted.rawBytes, decisions: admitted.decisions,
     authorizationEvidence: admitted.authorizationEvidence, admissionCheckpoint: admitted.admissionCheckpoint }
   const storage = new WorkspaceStorage()

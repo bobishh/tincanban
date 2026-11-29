@@ -8,19 +8,21 @@ import type { WorkspaceAdmissionBase, WorkspaceChangeAuthorization, WorkspaceWri
 import { admissionAuthorityIdentity } from "./product-replica/workspaceAdmission"
 import { receivedHistoryBasisIdentity } from "./product-replica/receivedHistoryBasisIdentity"
 import { stateRuntime } from "./stateContext"
+import { hasUnresolvedCausalChanges } from "./stateCausalReviewMetadata"
 import { sameWorkspaceHeads } from "./stateCausalAdmission"
-import { reusableDeltaAdmission } from "./stateDeltaAdmission"
+import { retainedWorkspaceDeltaBase, reusableDeltaAdmission } from "./stateDeltaAdmission"
 import type { IncomingPacket } from "./stateIncomingPacketCache"
 import { fullyVerifiedIncomingInput, type VerifiedIncomingAdmission } from "./stateIncomingReuseEquality"
 import { publishCommittedWorkspace, refreshAvailableWorkspaces, refreshCausalReview } from "./statePersistence"
 import { addWorkspaceToPersonalRoot, requireProfile, switchWorkspace } from "./stateWorkspaceActions"
 import { defaultStorage, type WorkspaceStorage, type WorkspaceTransactionContext } from "./storage"
 import type { StoredCausalEvidence } from "./storageJournal"
-import { durableAdmittedFrontierCredential, evaluateIncomingWorkspaceAdmission, exportAuthorizationBundle, localWorkspaceAdmissionAuthority, workspaceRole } from "./sync/changeAuthorization"
+import { durableAdmittedFrontierCredential, evaluateIncomingWorkspaceAdmission, importIncomingWorkspaceHistory, exportAuthorizationBundle, localWorkspaceAdmissionAuthority, workspaceRole } from "./sync/changeAuthorization"
 import { meshTrace } from "./sync/meshTrace"
 import type { ReceivedWorkspaceCommit } from "./sync/workspaceSet"
 import { matchesWorkspaceAdmissionAuthority, packetMatchingVerifiedAuthority } from "./sync/authorityFingerprint"
 import { hasOnlyStoredAdmissionProofs } from "./sync/workspaceAdmissionCheckpoint"
+import { incomingWorkspaceChangeHashes } from "./sync/workspaceAdmissionReuse"
 import type { WorkspaceDeltaFrontier } from "./workspaceDeltaJournal"
 
 export async function mergeAuthorizedWorkspace(
@@ -56,6 +58,7 @@ async function commitCapturedWorkspace(
   transaction: WorkspaceTransactionContext,
   ensureCurrent?: () => Promise<void>,
 ): Promise<ReceivedWorkspaceCommit> {
+  const started = performance.now()
   const incoming = await loadIncomingReuse()
   const profile = stateRuntime.currentProfile ?? undefined
   const prepared = await prepareCapturedWorkspace(id, bytes, authorization, storage, receivedBasis, transaction, incoming, profile)
@@ -63,7 +66,10 @@ async function commitCapturedWorkspace(
     if (prepared.phase === "committed") await ensureCurrent?.()
     return prepared
   }
+  const beforePersist = performance.now()
   await persistPreparedWorkspace(id, prepared.packet, prepared.workspace, storage, transaction, profile, incoming.rememberIncomingPacket, ensureCurrent)
+  meshTrace("workspace.sync.profile", { workspaceId: id,
+    prepareMs: Math.round(beforePersist - started), persistMs: Math.round(performance.now() - beforePersist) })
   return { phase: "committed" }
 }
 
@@ -92,6 +98,7 @@ async function prepareCapturedWorkspace(
     return { phase: "prepared", packet, workspace: await prepareAuthorizedWorkspace(
       id, packet.bytes, packet.authorization, storage, receivedBasis, transaction) }
   } catch (cause) {
+    if (cause instanceof Error && cause.name === "WorkspaceDocumentRejected") throw cause
     return { phase: "unadmitted", cause }
   }
 }
@@ -123,7 +130,7 @@ async function persistPreparedWorkspace(
   let merged: Automerge.Doc<WorkspaceDocumentV2> | undefined
   let transferred = false
   try {
-    merged = Automerge.load<WorkspaceDocumentV2>(admission.authorizedDocument)
+    merged = authorizedProjection(remote, admission)
     const mergedValidation = validateWorkspaceDoc(merged)
     if (!mergedValidation.ok) throw invalidWorkspaceReceived(mergedValidation.error)
     if (local && remote.ownerPersonId !== local.ownerPersonId)
@@ -132,7 +139,7 @@ async function persistPreparedWorkspace(
     const documentChanged = !local || !sameWorkspaceHeads(merged, local)
     await ensureCurrent?.()
     const { proofChanged, causalChanged } = await transaction.commitWorkspace(
-      merged, Automerge.save(merged), admission.verifiedAuthorizations as WorkspaceChangeAuthorization[], undefined,
+      merged, admission.authorizedDocument, admission.verifiedAuthorizations, undefined,
       { bytes: admission.rawBytes, decisions: admission.decisions, authorizationEvidence: admission.authorizationEvidence,
         admissionCheckpoint: admission.admissionCheckpoint },
     )
@@ -147,6 +154,12 @@ async function persistPreparedWorkspace(
   } finally {
     releaseReceivedDocuments(remote, local, merged, transferred)
   }
+}
+
+function authorizedProjection(remote: Automerge.Doc<WorkspaceDocumentV2>, admission: WorkspaceAdmission) {
+  // Admission heads identify the precise authorized projection.
+  return [...admission.authorizedHeads].sort().join() === documentHeads(remote)
+    ? remote : Automerge.load<WorkspaceDocumentV2>(admission.authorizedDocument)
 }
 
 type AdmittedIncrementalFrontier = {
@@ -230,9 +243,9 @@ function storedFrontierProof(evidence: StoredCausalEvidence): VerifiedIncomingAd
 
 function releaseReceivedDocuments(remote: Automerge.Doc<WorkspaceDocumentV2>, local: Automerge.Doc<WorkspaceDocumentV2> | undefined,
   merged: Automerge.Doc<WorkspaceDocumentV2> | undefined, transferred: boolean) {
-  Automerge.free(remote)
+  if (remote !== merged || !transferred) Automerge.free(remote)
   if (local) Automerge.free(local)
-  if (merged && !transferred) Automerge.free(merged)
+  if (merged && merged !== remote && !transferred) Automerge.free(merged)
 }
 
 async function assertReceivedBasisCurrent(storage: WorkspaceStorage, id: string, admitted?: WasmVerifiedReceivedHistoryBaseline,
@@ -244,10 +257,12 @@ async function assertReceivedBasisCurrent(storage: WorkspaceStorage, id: string,
 }
 
 function traceNewRemoteChanges(id: string, merged: Automerge.Doc<WorkspaceDocumentV2>, local?: Automerge.Doc<WorkspaceDocumentV2>) {
-  const known = new Set(local ? Automerge.getChangesMetaSince(local, []).map(change => change.hash) : [])
-  for (const change of Automerge.getChangesMetaSince(merged, []).filter(change => !known.has(change.hash))) {
-    meshTrace("document.persisted", { workspaceId: id, recordId: change.hash, changeId: change.hash,
-      phase: "remote", component: "automerge", heads: Automerge.getHeads(merged) });
+  const heads = Automerge.getHeads(merged)
+  // First import has no local frontier. Keep one record per imported head.
+  const hashes = local ? incomingWorkspaceChangeHashes(local, merged) : heads
+  for (const hash of hashes) {
+    meshTrace("document.persisted", { workspaceId: id, recordId: hash, changeId: hash,
+      phase: "remote", component: "automerge", heads });
   }
 }
 
@@ -288,11 +303,17 @@ async function prepareAuthorizedWorkspace(
   receivedBasis?: WasmVerifiedReceivedHistoryBaseline,
   transaction?: WorkspaceTransactionContext,
 ): Promise<PreparedWorkspace> {
-  const remote = Automerge.load<WorkspaceDocumentV2>(bytes)
+  let remote: Automerge.Doc<WorkspaceDocumentV2>
+  try { remote = Automerge.load<WorkspaceDocumentV2>(bytes) }
+  catch {
+    throw invalidWorkspaceReceived({ code: "invalid_workspace_bytes", message: "The document could not be decoded." })
+  }
   let local: Automerge.Doc<WorkspaceDocumentV2> | undefined
   try {
+    const currentFormat = validateRemoteWorkspace(remote, id)
     local = await mergeAuthorizationBase(id, remote, storage, transaction)
-    assertShareableWorkspace(remote, id, local)
+    if (!currentFormat && (!local || local.formatVersion !== 3))
+      throw invalidWorkspaceReceived({ code: "unsupported_format", message: "Workspace owner must reopen this board in updated tincanban before sharing it." })
     const opened = await openAdmissionInputs(id, remote, authorization, local, storage, receivedBasis, transaction)
     if (opened.reused && local) return { phase: "unchanged", remote, local, ...opened.reused, receivedBasis: opened.basis }
     return { phase: "ready", remote, local, receivedBasis: opened.basis,
@@ -301,12 +322,6 @@ async function prepareAuthorizedWorkspace(
     releaseAdmissionDocuments(remote, local)
     throw error
   }
-}
-
-function assertShareableWorkspace(remote: Automerge.Doc<WorkspaceDocumentV2>, id: string, local?: Automerge.Doc<WorkspaceDocumentV2>) {
-  const valid = validateRemoteWorkspace(remote, id)
-  if (!valid && (!local || local.formatVersion !== 3))
-    throw invalidWorkspaceReceived({ code: "unsupported_format", message: "Workspace owner must reopen this board in updated tincanban before sharing it." })
 }
 
 async function openAdmissionInputs(
@@ -357,22 +372,31 @@ async function admitRemoteEvidence(
   basis?: WasmVerifiedReceivedHistoryBaseline,
   transaction?: WorkspaceTransactionContext,
 ) {
-  const rawLocal = evidence ? Automerge.load<WorkspaceDocumentV2>(evidence.bytes) : local
+  if (!local && !evidence) return importIncomingWorkspaceHistory(remote, authorization, basis)
+  const unresolved = evidence && hasUnresolvedCausalChanges(evidence)
+  const rawLocal = unresolved || !local && evidence ? Automerge.load<WorkspaceDocumentV2>(evidence!.bytes) : local
   try {
-    const incremental = local && transaction && !basis && evidence?.admissionCheckpoint?.incremental
-      ? await admittedLocalIncrementalFrontier(local, evidence, transaction, stateRuntime.currentProfile ?? undefined)
-      : undefined
-    const base = incremental && localAdmissionBase(incremental)
+    const base = await incomingLocalAdmissionBase(local, evidence, transaction, basis)
     return await evaluateIncomingWorkspaceAdmission(rawLocal, remote, authorization,
       (evidence?.authorizationEvidence ?? []) as WorkspaceChangeAuthorization[], basis, evidence ?? undefined, base)
   } finally {
-    if (evidence) Automerge.free(rawLocal!)
+    if (rawLocal && rawLocal !== local) Automerge.free(rawLocal)
   }
+}
+
+async function incomingLocalAdmissionBase(local: Automerge.Doc<WorkspaceDocumentV2> | undefined,
+  evidence: StoredCausalEvidence | null, transaction?: WorkspaceTransactionContext, basis?: WasmVerifiedReceivedHistoryBaseline) {
+  if (!local || !transaction || !evidence?.admissionCheckpoint?.incremental) return
+  const profile = stateRuntime.currentProfile ?? undefined
+  const incremental = basis ? undefined : await admittedLocalIncrementalFrontier(local, evidence, transaction, profile)
+  if (incremental) return localAdmissionBase(incremental)
+  const { credentialFingerprint } = await localWorkspaceAdmissionAuthority(local, profile)
+  return retainedWorkspaceDeltaBase(local, transaction, credentialFingerprint)
 }
 
 function localAdmissionBase({ evidence, authority, credentialFingerprint }: AdmittedIncrementalFrontier):
   WorkspaceAdmissionBase & { credentialFingerprint: string } {
-  return { document: evidence.bytes, decisions: evidence.decisions, credentialFingerprint,
+  return { document: evidence.bytes, heads: evidence.admissionCheckpoint!.projectionHeads, decisions: evidence.decisions, credentialFingerprint,
     records: evidence.authorizationEvidence as WorkspaceChangeAuthorization[], authorityIdentity: admissionAuthorityIdentity(authority) }
 }
 

@@ -1,12 +1,13 @@
 import * as Automerge from "@automerge/automerge/slim"
 import { canonicalizeJson } from "../domain/identityCrypto"
 import { receivedHistoryBasisIdentity } from "./receivedHistoryBasisIdentity"
-import { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import { WasmIdentityCrypto, WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
 import type { RustStateCore } from "@meta-uber/mesh-replication/runtime"
 import type { WorkspaceDocumentV2 } from "../domain/model"
 import { assertWorkspaceEntityTransitions, assertWorkspaceRootTransition, assertWorkspaceTransition } from "../domain/permissions"
 import type { WorkspaceAuthority, WorkspaceOwnershipTransfer, WorkspaceSuccessionClaim } from "@meta-uber/mesh-workspace"
-import type { WorkspaceChangeAuthorization } from "./workspaceAuthorizationRecords"
+import { admissionProofIdentity, authorityCertificateEvidence, orderedDeviceCertificates, restoreVerifiedWireRecords, retainsOwnerProofCertificates,
+  type WorkspaceChangeAuthorization } from "./workspaceAuthorizationRecords"
 import { workspaceEntitiesAtHeads } from "../crdtHistory"
 import { explainWorkspaceBoundaryFailure } from "./workspaceBoundaryDiagnostic"
 
@@ -26,19 +27,23 @@ export type IncomingAuthorizationBundle =
   | { version: 1; records: unknown[]; authority: WorkspaceWriteAuthorityEvidence }
   | { version: 2; pages: unknown[][]; authority: WorkspaceWriteAuthorityEvidence }
 
-export type WorkspaceAdmissionInput = {
+export type WorkspaceAdmissionSource = {
   workspaceId: string
   receivedBasis?: WasmVerifiedReceivedHistoryBaseline
   local?: Uint8Array
   remote: Uint8Array
   authorization: IncomingAuthorizationBundle
   knownAuthority: WorkspaceWriteAuthorityEvidence | null
-  admittedBase?: WorkspaceAdmissionBase
   now: number
+}
+
+export type WorkspaceAdmissionInput = WorkspaceAdmissionSource & {
+  history: { kind: "admitted"; base: WorkspaceAdmissionBase } | { kind: "basis"; basis: WasmVerifiedReceivedHistoryBaseline }
 }
 
 export type WorkspaceAdmissionBase = {
   document: Uint8Array
+  heads: string[]
   decisions: WorkspaceAdmissionResult["decisions"]
   records: WorkspaceChangeAuthorization[]
   authorityIdentity: string
@@ -62,42 +67,63 @@ type WorkspaceAdmissionProfile = {
   loadMs: number; prepareMs: number; policyMs: number; indexMs: number; transitionsMs: number; resultMs: number
   changeCount: number; proofCount: number; snapshotBytes: number; operationCount: number
   reusedChanges: number; evaluatedChanges: number
-  extensionFallback?: "authority" | "proof" | "history"
 }
 
 type CausalAdmissionStatus =
   | { type: "admitted"; role: "owner" | "editor" | "visitor" | "automation" }
   | { type: "quarantined" | "pending"; reason: string }
 
-type AdmissionPolicy = Pick<RustStateCore, "authorizationRecordPages" | "prepareWriteEvidence" | "evaluateCausalAdmission"> &
-  Partial<Pick<RustStateCore, "evaluateCausalAdmissionExtension">>
-type AdmissionPlan = {
+type AdmissionPolicy = Pick<RustStateCore, "authorizationRecordPages" | "prepareWriteEvidence"> &
+  Partial<Pick<RustStateCore, "evaluateCausalAdmissionFromFrontier" | "admitWorkspaceChangeAuthorizations">>
+export type AdmissionPlan = {
   decisions: Array<{ hash: string; status: CausalAdmissionStatus }>
   verifiedAuthorizations: WorkspaceChangeAuthorization[]
   authorizedDocument: number[] | Uint8Array
 }
 
-/** Pure admission. No storage, notifications, transport acknowledgement or profile access. */
+type CheckedTail = { baseHeads: string[]; evaluatedChanges: number; reusedChanges: number }
+type AdmissionEvaluator = (authority: WorkspaceWriteAuthorityEvidence, input: Parameters<typeof extendAdmission>[2],
+  document: Automerge.Doc<WorkspaceDocumentV2>) =>
+  { plan: AdmissionPlan; extension?: CheckedTail }
+
+/** The ordinary entry point accepts an already verified history frontier. */
 export function computeWorkspaceAdmission(input: WorkspaceAdmissionInput, policy: AdmissionPolicy): WorkspaceAdmissionResult {
+  const source = sourceAtFrontier(input)
+  return runWorkspaceAdmissionPolicy(source, policy,
+    (authority, raw, document) => evaluateTail(input.history, policy, authority, raw, document), input.history.kind === "admitted" ? input.history.base : undefined)
+}
+
+export function computeWorkspaceDocumentAdmission(input: Omit<WorkspaceAdmissionInput, "local" | "remote">,
+  policy: AdmissionPolicy, document: Automerge.Doc<WorkspaceDocumentV2>): WorkspaceAdmissionResult {
+  const source = sourceAtFrontier(input)
+  return admitWorkspaceDocument(source, policy, document,
+    (authority, raw, document) => evaluateTail(input.history, policy, authority, raw, document), input.history.kind === "admitted" ? input.history.base : undefined)
+}
+
+function sourceAtFrontier<T extends { history: WorkspaceAdmissionInput["history"]; receivedBasis?: WasmVerifiedReceivedHistoryBaseline }>(input: T) {
+  return input.history.kind === "basis" ? { ...input, receivedBasis: input.history.basis } : input
+}
+
+/** Shared loading and application-transition checks used by the two policy entry points. */
+export function runWorkspaceAdmissionPolicy(input: WorkspaceAdmissionSource, policy: AdmissionPolicy,
+  evaluate: AdmissionEvaluator, retained?: WorkspaceAdmissionBase): WorkspaceAdmissionResult {
   const started = performance.now()
   const remote = Automerge.load<WorkspaceDocumentV2>(input.remote)
   let local: Automerge.Doc<WorkspaceDocumentV2> | undefined
   try {
     local = input.local ? Automerge.load<WorkspaceDocumentV2>(input.local) : undefined
     if (remote.id !== input.workspaceId || (local && local.id !== input.workspaceId)) throw new Error("Admission workspace mismatch")
-    if (!local) return computeWorkspaceDocumentAdmission(input, policy, remote, performance.now() - started)
-    return admitDocuments(input, policy, local, remote, performance.now() - started)
+    return admitDocuments(input, policy, local, remote, evaluate, performance.now() - started, retained)
   } finally {
     if (local) Automerge.free(local)
     Automerge.free(remote)
   }
 }
 
-/** Check a caller-owned private document without allocating another history. */
-export function computeWorkspaceDocumentAdmission(input: Omit<WorkspaceAdmissionInput, "local" | "remote">,
-  policy: AdmissionPolicy, document: Automerge.Doc<WorkspaceDocumentV2>, loadMs = 0): WorkspaceAdmissionResult {
+function admitWorkspaceDocument(input: Omit<WorkspaceAdmissionSource, "local" | "remote">,
+  policy: AdmissionPolicy, document: Automerge.Doc<WorkspaceDocumentV2>, evaluate: AdmissionEvaluator, retained?: WorkspaceAdmissionBase): WorkspaceAdmissionResult {
   if (document.id !== input.workspaceId) throw new Error("Admission workspace mismatch")
-  return admitDocuments(input, policy, undefined, document, loadMs)
+  return admitDocuments(input, policy, undefined, document, evaluate, 0, retained)
 }
 
 /** Only a private local command may extend this already fully admitted base. */
@@ -116,7 +142,7 @@ export function extendAutomationAdmission(input: {
   const admitted = policy.validateAuthoredAutomationChange(previous.authorizedDocument, { records: [authorization],
     snapshot: admissionSnapshot(document.id, authority, bytes), nowMs: Date.now() })
   const decisions = [...previous.decisions, { hash: admitted.hash, status: { type: "admitted" as const, role: admitted.role } }]
-  return { neededHashes: [...previous.neededHashes, admitted.hash], admittedHashes: [...previous.admittedHashes, admitted.hash],
+  return { authorityIdentity: previous.authorityIdentity, neededHashes: [...previous.neededHashes, admitted.hash], admittedHashes: [...previous.admittedHashes, admitted.hash],
     decisions, verifiedAuthorizations: [...previous.verifiedAuthorizations, authorization],
     authorizationEvidence: [...previous.authorizationEvidence, authorization], quarantinedHashes: [], pendingHashes: [],
     authorizedDocument: bytes, authorizedHeads: Automerge.getHeads(document) }
@@ -124,14 +150,9 @@ export function extendAutomationAdmission(input: {
 
 function admissionSnapshot(workspaceId: string, authority: WorkspaceWriteAuthorityEvidence, bytes: Uint8Array) {
   return { workspaceId, genesisOwner: authority.genesisOwner, genesisEpoch: authority.genesisEpoch,
-    expectedCurrentOwner: authority.currentOwner, document: Array.from(bytes), ownershipTransfers: authority.ownershipTransfers,
+    expectedCurrentOwner: authority.currentOwner, document: bytes, ownershipTransfers: authority.ownershipTransfers,
     successionClaims: authority.successionClaims, revocations: authority.revocations, deviceRevocations: authority.deviceRevocations,
     departures: authority.departures }
-}
-
-/** Different devices can reorder. The verifier selects the first certificate per device. */
-function orderedDeviceCertificates(certificates: WorkspaceWriteAuthorityEvidence["currentOwner"]["certificates"]) {
-  return certificates?.slice().sort((left, right) => left.payload.deviceId.localeCompare(right.payload.deviceId))
 }
 
 export function admissionAuthorityIdentity(authority: WorkspaceWriteAuthorityEvidence): string {
@@ -142,53 +163,174 @@ export function admissionAuthorityIdentity(authority: WorkspaceWriteAuthorityEvi
     genesisOwner: withSortedCertificates(authority.genesisOwner) })
 }
 
-function admissionProofIdentity({ signed, publicKey, certificates, grant }: WorkspaceChangeAuthorization) {
-  // Owner certificates have already been applied to the effective authority.
-  return canonicalizeJson({ signed, publicKey, certificates: orderedDeviceCertificates(certificates), grant: grant ?? null })
+type ControlBoundary = { payload?: { workspaceHeads?: string[]; epoch?: number } }
+
+function addedControls<T>(previous: T[], current: T[]): T[] | undefined {
+  const before = new Set(previous.map(canonicalizeJson))
+  const after = new Set(current.map(canonicalizeJson))
+  if ([...before].some(control => !after.has(control))) return
+  return current.filter(control => !before.has(canonicalizeJson(control)))
 }
 
-function extendAdmission(base: WorkspaceAdmissionBase | undefined, authority: WorkspaceWriteAuthorityEvidence,
-  input: { records: unknown[]; snapshot: ReturnType<typeof admissionSnapshot>; nowMs: number }, policy: AdmissionPolicy) {
-  if (!base || !policy.evaluateCausalAdmissionExtension) return
-  if (admissionAuthorityIdentity(authority) !== base.authorityIdentity) {
-    return { fallback: "authority" as const }
-  }
-  const previousHashes = new Set(base.decisions.map(decision => decision.hash))
-  const previousProofs = new Set(base.records.map(admissionProofIdentity))
+/** Keep the prefix before every newly learned signed authority boundary. */
+function frontierForAuthority(base: WorkspaceAdmissionBase, authority: WorkspaceWriteAuthorityEvidence,
+  raw: Automerge.Doc<WorkspaceDocumentV2>): WorkspaceAdmissionBase | undefined {
+  const identity = admissionAuthorityIdentity(authority)
+  if (identity === base.authorityIdentity) return base
+  const previous = JSON.parse(base.authorityIdentity) as WorkspaceWriteAuthorityEvidence
+  const { genesisOwner, revocations, deviceRevocations, departures, ownershipTransfers, successionClaims, currentOwner, currentEpoch } = previous
+  if (!retainsOwnerProofCertificates(genesisOwner, authority.genesisOwner, WasmIdentityCrypto.verifyDeviceCertificateChain) ||
+    admissionAuthorityIdentity({ ...authority, genesisOwner, revocations, deviceRevocations, departures,
+      ownershipTransfers, successionClaims, currentOwner, currentEpoch }) !== base.authorityIdentity) return
+  const transfers = addedControls(ownershipTransfers, authority.ownershipTransfers)
+  const successions = addedControls(successionClaims, authority.successionClaims)
+  const revoked = addedControls(revocations, authority.revocations)
+  const revokedDevices = addedControls(deviceRevocations, authority.deviceRevocations)
+  const departed = addedControls(departures, authority.departures)
+  if (!transfers || !successions || !revoked || !revokedDevices || !departed) return
+  const handovers = [...transfers, ...successions]
+  if (authority.currentEpoch !== currentEpoch || authority.currentOwner.personId !== currentOwner.personId) {
+    if (!handovers.some(record => record.payload.epoch === authority.currentEpoch &&
+      record.payload.toOwnerPersonId === authority.currentOwner.personId)) return
+  } else if (!retainsOwnerProofCertificates(currentOwner, authority.currentOwner, WasmIdentityCrypto.verifyDeviceCertificateChain)) return
+  const boundaries = [...handovers, ...revoked, ...revokedDevices.map(row => row.record), ...departed.map(row => row.record)]
+    .map(record => (record as ControlBoundary | null)?.payload?.workspaceHeads)
+  if (!boundaries.length) return { ...base, authorityIdentity: identity }
+  if (!boundaries.every((heads): heads is string[] =>
+    Array.isArray(heads) && heads.length > 0 && heads.every(hash => typeof hash === "string"))) return
+  return rewindFrontier(base, boundaries, identity, raw)
+}
+
+function rewindFrontier(base: WorkspaceAdmissionBase, boundaries: string[][], authorityIdentity: string,
+  raw: Automerge.Doc<WorkspaceDocumentV2>): WorkspaceAdmissionBase | undefined {
+  const headIdentity = canonicalizeJson([...base.heads].sort())
+  if (boundaries.every(heads => canonicalizeJson([...heads].sort()) === headIdentity)) return { ...base, authorityIdentity }
+  const document = Automerge.load<WorkspaceDocumentV2>(base.document)
+  try {
+    const earlier: string[][] = []
+    for (const boundary of boundaries) {
+      if (Automerge.hasHeads(document, boundary)) {
+        earlier.push(boundary)
+      } else if (!containsAdmittedFrontier(raw, boundary, base.heads)) {
+        return
+      }
+    }
+    if (!earlier.length) return { ...base, authorityIdentity }
+    const cuts = earlier.map(heads => ({
+      heads, later: new Set(Automerge.getChangesMetaSince(document, heads).map(change => change.hash)),
+    }))
+    const cut = cuts.find(candidate => cuts.every(other => candidate.heads.every(hash => !other.later.has(hash))))
+    if (!cut) return
+    const before = Automerge.clone(Automerge.view(document, cut.heads))
+    try {
+      const decisions = base.decisions.filter(decision => !cut.later.has(decision.hash))
+      const trusted = new Set(decisions.map(decision => decision.hash))
+      return { document: Automerge.save(before), heads: cut.heads, authorityIdentity, decisions,
+        records: base.records.filter(record => record.signed.payload.hashes.some(hash => trusted.has(hash))) }
+    } finally { Automerge.free(before) }
+  } finally { Automerge.free(document) }
+}
+
+function containsAdmittedFrontier(raw: Automerge.Doc<WorkspaceDocumentV2>, boundary: string[], retainedHeads: string[]) {
+  if (!Automerge.hasHeads(raw, boundary) || !Automerge.hasHeads(raw, retainedHeads)) return false
+  const outside = new Set(Automerge.getChangesMetaSince(raw, boundary).map(change => change.hash))
+  return retainedHeads.every(hash => !outside.has(hash))
+}
+
+function extendAdmission(base: WorkspaceAdmissionBase, authority: WorkspaceWriteAuthorityEvidence,
+  input: { records: unknown[]; snapshot: ReturnType<typeof admissionSnapshot>; nowMs: number }, policy: AdmissionPolicy,
+  document: Automerge.Doc<WorkspaceDocumentV2>) {
+  if (!policy.evaluateCausalAdmissionFromFrontier) throw new Error("Workspace tail admission is unavailable")
+  const retained = frontierForAuthority(base, authority, document)
+  if (!retained) return { fallback: "authority" as const }
+  const previousHashes = new Set(retained.decisions.map(decision => decision.hash))
+  const previousProofs = new Set(retained.records.map(admissionProofIdentity))
+  const carriedProofs = new Map<string, WorkspaceChangeAuthorization>()
   const retainedProofs = new Set<string>()
+  const redundantProofs: WorkspaceChangeAuthorization[] = []
+  const redundantHashes = new Set<string>()
+  const records: WorkspaceChangeAuthorization[] = []
   for (const record of input.records as WorkspaceChangeAuthorization[]) {
-    if (!record.signed.payload.hashes.some(hash => previousHashes.has(hash))) continue
-    const proof = admissionProofIdentity(record)
-    if (!previousProofs.has(proof)) return { fallback: "proof" as const }
-    retainedProofs.add(proof)
+    const hashes = record.signed.payload.hashes
+    const overlap = hashes.filter(hash => previousHashes.has(hash))
+    if (overlap.length) {
+      const proof = admissionProofIdentity(record)
+      if (previousProofs.has(proof)) {
+        retainedProofs.add(proof)
+        if (overlap.length === hashes.length) {
+          carriedProofs.set(proof, record)
+          continue
+        }
+      } else if (overlap.length === hashes.length) {
+        // The exact retained proofs own the prefix. Native verifies any new
+        // envelope against its tail. Check new historical proofs once but keep
+        // the original proof journal and classifications for the prefix.
+        redundantProofs.push(record)
+        for (const hash of overlap) redundantHashes.add(hash)
+        continue
+      }
+    }
+    records.push(record)
   }
   if (previousProofs.size !== retainedProofs.size) return { fallback: "proof" as const }
+  if (redundantProofs.length) {
+    if (!policy.admitWorkspaceChangeAuthorizations) throw new Error("Workspace proof admission is unavailable")
+    policy.admitWorkspaceChangeAuthorizations(redundantProofs, input.snapshot, [...redundantHashes], input.nowMs)
+  }
   try {
-    const result = policy.evaluateCausalAdmissionExtension(base.document, base.decisions, input)
-    return { ...result, plan: result.plan as AdmissionPlan, previousHashes }
+    const frontier = { heads: retained.heads, changeCount: retained.decisions.length,
+      containsAutomation: retained.decisions.some(decision => decision.status.type === "admitted" && decision.status.role === "automation") }
+    const result = policy.evaluateCausalAdmissionFromFrontier(frontier, { ...input, records })
+    const tail = result.plan as AdmissionPlan
+    const accepted = new Map(tail.verifiedAuthorizations.map(record => [admissionProofIdentity(record), record]))
+    const verifiedAuthorizations = (input.records as WorkspaceChangeAuthorization[]).flatMap(record => {
+      const key = admissionProofIdentity(record)
+      const verified = carriedProofs.get(key) ?? accepted.get(key)
+      if (!verified) return []
+      carriedProofs.delete(key)
+      accepted.delete(key)
+      return [record]
+    })
+    const plan = { ...tail, verifiedAuthorizations, decisions: [...retained.decisions, ...tail.decisions]
+      .sort((left, right) => left.hash.localeCompare(right.hash)) }
+    return { ...result, plan, baseHeads: retained.heads }
   } catch (error) {
     if (!String(error).includes("Causal admission extension is not applicable:")) throw error
-    return { fallback: "history" as const }
+    return { fallback: "history" as const, detail: error instanceof Error ? error.message : String(error) }
   }
 }
 
-function evaluatePlan(input: Omit<WorkspaceAdmissionInput, "local" | "remote">, policy: AdmissionPolicy,
-  authority: WorkspaceWriteAuthorityEvidence, rawAdmission: Parameters<typeof extendAdmission>[2]) {
-  if (input.receivedBasis) return { plan: input.receivedBasis.admitTail(rawAdmission) as AdmissionPlan }
-  const extension = extendAdmission(input.admittedBase, authority, rawAdmission, policy)
-  if (extension && "plan" in extension) return { plan: extension.plan, extension }
-  return { plan: policy.evaluateCausalAdmission(rawAdmission) as AdmissionPlan, fallback: extension?.fallback }
+function evaluateTail(history: WorkspaceAdmissionInput["history"], policy: AdmissionPolicy,
+  authority: WorkspaceWriteAuthorityEvidence, rawAdmission: Parameters<typeof extendAdmission>[2], document: Automerge.Doc<WorkspaceDocumentV2>) {
+  if (history.kind === "basis") return { plan: history.basis.admitTail(rawAdmission) as AdmissionPlan }
+  const extension = extendAdmission(history.base, authority, rawAdmission, policy, document)
+  if ("fallback" in extension) {
+    const detail = "detail" in extension ? `: ${extension.detail}` : ""
+    throw new Error(`Workspace admission requires recovery (${extension.fallback === "proof" ? "authorization proofs" : extension.fallback})${detail}`)
+  }
+  return { plan: extension.plan, extension }
 }
 
-function admitDocuments(input: Omit<WorkspaceAdmissionInput, "local" | "remote">, policy: AdmissionPolicy,
-  local: Automerge.Doc<WorkspaceDocumentV2> | undefined, remote: Automerge.Doc<WorkspaceDocumentV2>, loadMs: number): WorkspaceAdmissionResult {
+function admissionRecords(bundle: IncomingAuthorizationBundle, policy: AdmissionPolicy, retained: boolean) {
+  if (!retained) return policy.authorizationRecordPages(bundle).flat()
+  return bundle.version === 1 ? bundle.records : bundle.pages.flat()
+}
+
+function admitDocuments(input: Omit<WorkspaceAdmissionSource, "local" | "remote">, policy: AdmissionPolicy,
+  local: Automerge.Doc<WorkspaceDocumentV2> | undefined, remote: Automerge.Doc<WorkspaceDocumentV2>,
+  evaluate: AdmissionEvaluator, loadMs: number, retained?: WorkspaceAdmissionBase): WorkspaceAdmissionResult {
   let phaseStarted = performance.now()
   const bundle = input.authorization
   if (input.receivedBasis && !(input.receivedBasis instanceof WasmVerifiedReceivedHistoryBaseline)) throw new Error("Workspace basis must be Native-verified")
-  const recordPages = policy.authorizationRecordPages(bundle)
-  const incomingRecords = recordPages.flat()
+  // This port already has an authenticated local proof journal. Native parses
+  // the new or affected records in evaluateTail, after removing retained proofs.
+  const incomingRecords = admissionRecords(bundle, policy, Boolean(retained))
+  const previousAuthority = retained ? JSON.parse(retained.authorityIdentity) as WorkspaceWriteAuthorityEvidence : undefined
+  const authorityRecords = previousAuthority
+    ? authorityCertificateEvidence(incomingRecords, [previousAuthority.genesisOwner, previousAuthority.currentOwner])
+    : incomingRecords
   const authority = policy.prepareWriteEvidence({ incoming: bundle.authority, known: input.knownAuthority,
-    records: incomingRecords, genesisPersonId: input.receivedBasis ? bundle.authority.genesisOwner.personId : local?.ownerPersonId ?? remote.ownerPersonId,
+    records: authorityRecords, genesisPersonId: input.receivedBasis ? bundle.authority.genesisOwner.personId : local?.ownerPersonId ?? remote.ownerPersonId,
     remoteOwnerPersonId: remote.ownerPersonId }) as WorkspaceWriteAuthorityEvidence
   // The full raw union is the evaluator's evidence source. It includes hashes
   // already known locally so late authority evidence can reclassify them.
@@ -201,54 +343,55 @@ function admitDocuments(input: Omit<WorkspaceAdmissionInput, "local" | "remote">
     snapshot: admissionSnapshot(remote.id, authority, rawBytes),
     nowMs: input.now,
   }
-  let evaluation: ReturnType<typeof evaluatePlan>
+  let evaluation: ReturnType<AdmissionEvaluator>
   try {
-    evaluation = evaluatePlan(input, policy, authority, rawAdmission)
+    evaluation = evaluate(authority, rawAdmission, merged)
   }
   catch (error) { throw explainWorkspaceBoundaryFailure(error, merged, authority) }
-  const { plan, extension, fallback } = evaluation
+  const { plan, extension } = evaluation
   const policyMs = performance.now() - phaseStarted
   phaseStarted = performance.now()
-  const changesByHash = new Map(Automerge.getChangesMetaSince(merged, []).map(change => [change.hash, change]))
+  const { changesToCheck, actorByHash, operations } = indexTransitions(merged, plan, extension)
   const operationCount = Automerge.stats(merged).numOps
-  const changesToCheck = extension
-    ? new Map([...changesByHash].filter(([hash]) => !extension.previousHashes.has(hash))) : changesByHash
-  const { targetsByHash, objectParents } = indexDocumentOperations(merged, changesToCheck)
-  const actorByHash = new Map<string, string>()
-  for (const authorization of plan.verifiedAuthorizations) {
-    for (const hash of authorization.signed.payload.hashes) actorByHash.set(hash, authorization.signed.payload.personId)
-  }
   const indexMs = performance.now() - phaseStarted
   phaseStarted = performance.now()
-  assertPlanTransitions(input.receivedBasis, plan, merged, changesToCheck, actorByHash, { targetsByHash, objectParents })
+  assertPlanTransitions(input.receivedBasis, plan, merged, changesToCheck, actorByHash, operations)
   const transitionsMs = performance.now() - phaseStarted
-  const profile = { loadMs, prepareMs, policyMs, indexMs, transitionsMs, changeCount: changesByHash.size,
+  const profile = { loadMs, prepareMs, policyMs, indexMs, transitionsMs, changeCount: changesToCheck.size + (extension?.reusedChanges ?? 0),
     proofCount: incomingRecords.length, snapshotBytes: rawBytes.byteLength, operationCount,
-    reusedChanges: extension?.reusedChanges ?? 0, evaluatedChanges: changesToCheck.size, extensionFallback: fallback }
-  return admissionResult(plan, incomingRecords as WorkspaceChangeAuthorization[], merged, changesByHash, profile,
-    admissionAuthorityIdentity(authority))
+    reusedChanges: extension?.reusedChanges ?? 0, evaluatedChanges: changesToCheck.size }
+  return admissionResult(plan, incomingRecords as WorkspaceChangeAuthorization[], merged, extension ? plan.decisions.map(decision => decision.hash) : [...changesToCheck.keys()], profile,
+    admissionAuthorityIdentity(authority), Boolean(extension))
+}
+
+function indexTransitions(merged: Automerge.Doc<WorkspaceDocumentV2>, plan: AdmissionPlan,
+  extension?: { baseHeads: string[]; evaluatedChanges: number }) {
+  const changesToCheck = new Map(Automerge.getChangesMetaSince(merged, extension?.baseHeads ?? [])
+    .map(change => [change.hash, change]))
+  if (extension && changesToCheck.size !== extension.evaluatedChanges) {
+    throw new Error("Workspace frontier differs from Native tail")
+  }
+  const operations = indexDocumentOperations(merged, changesToCheck)
+  const actorByHash = new Map<string, string>()
+  for (const authorization of plan.verifiedAuthorizations) {
+    for (const hash of authorization.signed.payload.hashes) {
+      if (changesToCheck.has(hash)) actorByHash.set(hash, authorization.signed.payload.personId)
+    }
+  }
+  return { changesToCheck, actorByHash, operations }
 }
 
 function admissionResult(plan: AdmissionPlan, verifiedInputs: WorkspaceChangeAuthorization[],
-  merged: Automerge.Doc<WorkspaceDocumentV2>, changesByHash: ChangeIndex, profile: Omit<WorkspaceAdmissionProfile, "resultMs">,
-  authorityIdentity: string): WorkspaceAdmissionResult {
+  merged: Automerge.Doc<WorkspaceDocumentV2>, neededHashes: string[], profile: Omit<WorkspaceAdmissionProfile, "resultMs">,
+  authorityIdentity: string, retainedWireRecords: boolean): WorkspaceAdmissionResult {
   const phaseStarted = performance.now()
   const quarantinedHashes = plan.decisions.filter(decision => decision.status.type === "quarantined").map(decision => decision.hash)
   const pendingHashes = plan.decisions.filter(decision => decision.status.type === "pending").map(decision => decision.hash)
-  const verifiedAuthorizations = plan.verifiedAuthorizations.map(verified => {
-    const original = verifiedInputs.find(record => record.signed.signature === verified.signed.signature &&
-      canonicalizeJson(record.signed) === canonicalizeJson(verified.signed) && record.publicKey === verified.publicKey &&
-      canonicalizeJson(record.certificates) === canonicalizeJson(verified.certificates) &&
-      canonicalizeJson(record.grant ?? null) === canonicalizeJson(verified.grant ?? null) &&
-      canonicalizeJson(record.automationOperation ?? null) === canonicalizeJson(verified.automationOperation ?? null))
-    // Rust returns verified proof fields but omits Match's owner-chain metadata.
-    // Restore only metadata attached to the exact verified input record.
-    return original ? { ...verified, ownerPublicKey: original.ownerPublicKey,
-      ownerCertificates: original.ownerCertificates } : verified
-  })
+  const verifiedAuthorizations = retainedWireRecords ? plan.verifiedAuthorizations
+    : restoreVerifiedWireRecords(verifiedInputs, plan.verifiedAuthorizations)
   const authorizedDocument = new Uint8Array(plan.authorizedDocument)
   let authorizedHeads: string[]
-  if (!quarantinedHashes.length && !pendingHashes.length && plan.decisions.length === changesByHash.size) {
+  if (!quarantinedHashes.length && !pendingHashes.length && plan.decisions.length === neededHashes.length) {
     authorizedHeads = Automerge.getHeads(merged)
   } else {
     const authorized = Automerge.load<WorkspaceDocumentV2>(authorizedDocument)
@@ -256,7 +399,7 @@ function admissionResult(plan: AdmissionPlan, verifiedInputs: WorkspaceChangeAut
     finally { Automerge.free(authorized) }
   }
   return { profile: { ...profile, resultMs: performance.now() - phaseStarted }, authorityIdentity,
-    neededHashes: [...changesByHash.keys()],
+    neededHashes,
     admittedHashes: plan.decisions.filter(decision => decision.status.type === "admitted").map(decision => decision.hash),
     // Only proofs the Rust verifier matched to a real raw change may enter the
     // durable evidence journal. An unmatched hash is untrusted input, not a

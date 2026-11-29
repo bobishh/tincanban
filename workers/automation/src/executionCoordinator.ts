@@ -5,7 +5,7 @@ import { privateEmailRoutes } from "./emailRoutes";
 import { correlateApplication, emailApplicationIdentity, emailNoteText, gmailForwardingConfirmationUrl } from "./email";
 import { automationTelemetry, configureAutomationTelemetry, flushAutomationTelemetryAfter, recordAutomationException, withAutomationSpan } from "./telemetry";
 import type { JobPageFetcher } from "./extraction";
-import { AutomationReplica, AutomationControlError, automationGrantExpiry, type AutomationActivationPacket, type AutomationCandidate,
+import { AutomationReplica, AutomationAdmissionCheckpointUnavailable, AutomationControlError, automationGrantExpiry, type AutomationActivationPacket, type AutomationCandidate,
   type AutomationManagementInspector, type ReplicaTransport } from "./replica";
 import { runRegisteredAutomation } from "./handlers";
 import { canonicalizeJson, sha256Base64Url } from "../../../src/domain/identityCrypto";
@@ -648,7 +648,13 @@ export class ExecutionCoordinator {
         bodyHash: await automationBodyHash(rawBody) };
       const payload = await verifyAutomationInstanceRequest(proof, expected);
       if (action !== "discover" && expected.integrationId !== this.ctx.id.name) throw new Error("Instance request targets another integration");
-      const existing = await this.managementInspectorNow();
+      const owner = { personId: payload.personId, publicKey: proof.publicKey, certificates: proof.certificates };
+      const existing = await this.managementInspectorNow({ workspaceId: body.workspaceId, personId: owner.personId,
+        guard: async candidate => {
+          await verifyAutomationInstanceRequest(proof, expected);
+          candidate.assertOwner(owner, payload.deviceId);
+          candidate.describe(origin, body.workspaceId, body.definitionId);
+        } });
       if (!existing) return null;
       const { profile } = existing;
       let inspector = existing.inspector;
@@ -656,7 +662,6 @@ export class ExecutionCoordinator {
         if (action === "discover") return null;
         throw new Error("Existing executor identity does not match the requested instance");
       }
-      const owner = { personId: payload.personId, publicKey: proof.publicKey, certificates: proof.certificates };
       const guard = async () => {
         await verifyAutomationInstanceRequest(proof, expected);
         inspector.assertOwner(owner, payload.deviceId);
@@ -945,11 +950,13 @@ export class ExecutionCoordinator {
     return AutomationReplica.refreshStoragePolicy(serialized, profile, receipt.payload.revision, persist, guard);
   }
 
-  private async managementInspectorNow(): Promise<{ profile: Awaited<ReturnType<typeof profileFromIdentitySeedForDevice>>; inspector: AutomationManagementInspector } | null> {
+  private async managementInspectorNow(recovery?: { workspaceId: string; personId: string;
+    guard: (inspector: AutomationManagementInspector) => Promise<void> }):
+    Promise<{ profile: Awaited<ReturnType<typeof profileFromIdentitySeedForDevice>>; inspector: AutomationManagementInspector } | null> {
     if (!this.ctx.storage.sql.exec("SELECT singleton FROM automation_replica WHERE singleton = 1").toArray().length) return null;
     if (!this.env.EVENT_STORAGE_SECRET || !this.env.IDENTITY_STORAGE_SECRET) throw new Error("Automation storage is not configured");
     const storageSecret = this.env.EVENT_STORAGE_SECRET;
-    const serialized = await this.loadReplicaState(storageSecret);
+    let serialized = await this.loadReplicaState(storageSecret);
     if (!serialized) return null;
     const profile = await this.existingIdentityProfile(this.ctx.id.name!, this.env.IDENTITY_STORAGE_SECRET);
     if (!profile) throw new Error("Stored replica has no existing executor identity");
@@ -962,9 +969,17 @@ export class ExecutionCoordinator {
       cached.profileFingerprint === profileFingerprint) return { profile, inspector: cached.inspector };
     this.loadedInspector = undefined;
     let owned: CachedInspector | undefined;
-    const inspector = await AutomationReplica.inspectForManagement(serialized, profile,
-      value => this.persistReplicaState(storageSecret, value, undefined, undefined, undefined, owned),
-      this.replicaTransport());
+    const persist = (value: string) => this.persistReplicaState(storageSecret, value, undefined, undefined, undefined, owned);
+    const transport = this.replicaTransport();
+    let inspector: AutomationManagementInspector;
+    try {
+      inspector = await AutomationReplica.inspectForManagement(serialized, profile, persist, transport);
+    } catch (error) {
+      if (!(error instanceof AutomationAdmissionCheckpointUnavailable) || !recovery) throw error;
+      serialized = await AutomationReplica.recoverAutomationAdmissionCheckpoint(serialized, profile, persist,
+        recovery.guard, recovery, transport);
+      inspector = await AutomationReplica.inspectForManagement(serialized, profile, persist, transport);
+    }
     owned = { serialized, storageSecret, profileFingerprint, inspector };
     this.loadedInspector = owned;
     return { profile, inspector };

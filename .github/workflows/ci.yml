@@ -44,8 +44,11 @@ jobs:
       - name: Verify independent replica import boundaries
         if: ${{ !cancelled() }}
         run: npm run quality:replica
-      - run: npm run test:coverage
+      - run: npm run test:coverage -- --exclude src/sync/workspaceAdmissionScale.test.ts
         if: ${{ !cancelled() }}
+      - name: Verify admission from 200,000 saved revisions
+        if: ${{ !cancelled() }}
+        run: npm test -- src/sync/workspaceAdmissionScale.test.ts --maxWorkers=1
       - name: Verify frontend deployment adapter
         run: node --test workers/frontend/*.test.mjs
       - name: Install pinned frontend Wrangler for package regression

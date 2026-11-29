@@ -26,7 +26,7 @@ function validHistoryProgress(value: StoredHistoryProgress | undefined, workspac
 async function localHistoryProgress(workspaceId: string): Promise<StoredHistoryProgress> {
   const journal = readLocalJournalReference(workspaceId)
   if (validHistoryProgress(journal.historyProgress, workspaceId)) return structuredClone(journal.historyProgress)
-  const snapshot = await readWorkspaceSnapshot(workspaceId)
+  const snapshot = await readWorkspaceBasisSnapshot(workspaceId)
   const baselineId = snapshot?.receivedHistory?.baselineId ?? null
   const admittedChanges = baselineId ? HISTORY_ACTIVE_CHANGE_LIMIT : Math.min(HISTORY_ACTIVE_CHANGE_LIMIT, journal.changes.length)
   const encodedBytes = baselineId ? HISTORY_ACTIVE_BYTE_LIMIT : Math.min(HISTORY_ACTIVE_BYTE_LIMIT,
@@ -122,7 +122,7 @@ export abstract class StorageDeltaAccess {
 
   private async deriveHistoryProgress(workspaceId: string): Promise<StoredHistoryProgress> {
     const journal = typeof indexedDB === "undefined" ? readLocalJournalReference(workspaceId) : undefined
-    const snapshot = await readWorkspaceSnapshot(workspaceId)
+    const snapshot = await readWorkspaceBasisSnapshot(workspaceId)
     const baselineId = snapshot?.receivedHistory?.baselineId ?? null
     const changes = journal?.changes ?? await this.listChanges(workspaceId)
     const admittedChanges = baselineId ? HISTORY_ACTIVE_CHANGE_LIMIT : Math.min(HISTORY_ACTIVE_CHANGE_LIMIT, changes.length)
