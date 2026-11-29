@@ -64,7 +64,7 @@ describe("Transaction wrapper, commands, and publication queue (Requirement 1.6)
     const previous = queue.getDocument().entities[entityId] as Item
     const field = `field:${company.id}`
     const group = { id: "group:intake" as const, title: "Email intake", blocks: [field, "files"] }
-    const layout = { positions: [{ id: "description", x: 70, y: 90 }], collapsed: [group.id], groups: [group], preview: [field] }
+    const layout = { positions: [{ id: "description", x: 70, y: 90 }], groups: [group], preview: [field] }
     const command = { kind: "setCardLayout" as const, entityId, expected: null, value: layout }
     expect((await queue.transact(command)).ok).toBe(true)
     const saved = queue.getDocument().entities[entityId] as Item

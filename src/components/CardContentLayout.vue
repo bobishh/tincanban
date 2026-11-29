@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, shallowRef, useTemplateRef, watch } from "vue"
-import { paperFolds, type CardCanvas as Layout, type CanvasPosition } from "../domain/cardCanvas"
+import { canvasFigures, paperFolds, type CardCanvas as Layout, type CanvasPosition } from "../domain/cardCanvas"
 import { groupCardBlocks, type CardContentBlock } from "../ui/cardCanvasBlocks"
 import CardCanvas from "./CardCanvas.vue"
 
@@ -9,6 +9,7 @@ const props = defineProps<{
   layout?: Layout
   focusNotes?: boolean
   defaultPreview: string[]
+  previewFields: Array<{ id: string; title: string }>
   save?: (value: Layout, expected: Layout | null) => Promise<void>
   canDiscuss?: boolean
 }>()
@@ -27,25 +28,19 @@ const groupName = ref("")
 const saving = ref(false)
 const error = ref("")
 const layout = computed(() => draft.value ?? props.layout)
-const defaultGroups = computed(() => {
-  const fields = props.blocks.filter(block => block.kind === "field").map(block => block.id)
-  return fields.length > 1 ? [{ id: "group:details", title: "Details", blocks: fields }] : []
-})
-const groups = computed(() => layout.value?.groups ?? defaultGroups.value)
-const nodes = computed(() => groupCardBlocks(props.blocks, groups.value))
+const canvasBlocks = computed(() => props.blocks.filter(block => block.kind !== "fields" || block.count))
+const nodes = computed(() => groupCardBlocks(canvasBlocks.value, layout.value?.groups ?? []))
 const listNodes = computed(() => {
-  const visible = props.blocks.filter(block => block.kind !== "file")
-  if (props.layout?.groups.length) return groupCardBlocks(props.blocks, props.layout.groups).filter(node => node.kind !== "file")
-  const fields = visible.filter(block => block.kind === "field")
-  const firstField = visible.findIndex(block => block.kind === "field")
-  const list = visible.filter(block => block.kind !== "field")
-  if (fields.length) list.splice(firstField, 0, { id: "fields", title: "Fields", kind: "fields" })
-  return list
+  const arranged = groupCardBlocks(props.blocks, props.layout?.groups ?? [])
+  return arranged.filter(node => node.kind !== "file" && node.kind !== "field")
 })
 const ungrouped = computed(() => nodes.value.filter(node => node.kind !== "group"))
 const preview = computed(() => layout.value?.preview ?? props.defaultPreview)
-const previewOptions = computed(() => props.blocks.filter(block => ["description", "field", "files", "subitems"].includes(block.kind)))
-const foldable = computed(() => props.blocks.filter(block => block.kind === "sticky" || block.kind === "sheet"))
+const previewOptions = computed(() => [
+  ...props.blocks.filter(block => ["description", "files", "subitems"].includes(block.kind)),
+  ...props.previewFields,
+])
+const appearanceOptions = computed(() => nodes.value.flatMap(node => node.kind === "group" ? [node, ...node.blocks] : [node]))
 
 async function revealNotes() {
   view.value = "list"
@@ -63,7 +58,7 @@ function begin() {
   const saved = props.layout
   const positions = new Map(saved?.positions.map(position => [position.id, position]))
   for (const position of canvas.value.positions()) positions.set(position.id, position)
-  draft.value = { ...saved, positions: [...positions.values()], collapsed: saved?.collapsed ?? props.blocks.filter(block => block.kind === "correspondence").map(block => block.id), groups: groups.value, preview: saved?.preview ?? null }
+  draft.value = { ...saved, positions: [...positions.values()], groups: saved?.groups ?? [], preview: saved?.preview ?? null }
 }
 
 function cancel() {
@@ -89,12 +84,6 @@ function move(position: CanvasPosition) {
   draft.value = { ...draft.value, positions: [...draft.value.positions.filter(entry => entry.id !== position.id), position] }
 }
 
-function collapse(id: string, collapsed: boolean) {
-  if (!draft.value) return
-  const ids = draft.value.collapsed.filter(entry => entry !== id)
-  draft.value = { ...draft.value, collapsed: collapsed ? [...ids, id] : ids }
-}
-
 function group() {
   if (!draft.value) return
   const blocks = ungrouped.value.filter(node => selected.value.includes(node.id)).map(node => node.id)
@@ -110,11 +99,13 @@ function group() {
 
 function ungroup(id: string) {
   if (!draft.value) return
+  const folds = { ...draft.value.folds }
+  delete folds[id]
   draft.value = {
     ...draft.value,
     positions: draft.value.positions.filter(position => position.id !== id),
-    collapsed: draft.value.collapsed.filter(entry => entry !== id),
     groups: draft.value.groups.filter(entry => entry.id !== id),
+    folds,
   }
 }
 
@@ -126,13 +117,14 @@ function setPreview(id: string, event: Event) {
   draft.value = { ...draft.value, preview: [...choices] }
 }
 
-function fold(id: string, event: Event) {
+function setFigure(id: string, event: Event) {
   if (!draft.value) return
   const value = (event.target as HTMLSelectElement).value
-  const shape = paperFolds.find(candidate => candidate === value)
-  if (!shape) return
-  draft.value = { ...draft.value, folds: { ...draft.value.folds, [id]: shape } }
-  collapse(id, true)
+  const shape = canvasFigures.find(candidate => candidate === value)
+  const folds = { ...draft.value.folds }
+  if (shape) folds[id] = shape
+  else delete folds[id]
+  draft.value = { ...draft.value, folds }
 }
 
 function toggleNoteColors(event: Event) {
@@ -173,7 +165,7 @@ function useBoardDefaults() {
     </div>
 
     <CardCanvas v-else ref="canvas" :nodes="nodes" :layout="layout" :editing="Boolean(draft)" :busy="saving" :can-discuss="canDiscuss"
-      @move="move" @collapse="collapse" @ungroup="ungroup" @discuss="emit('discuss', $event)">
+      @move="move" @ungroup="ungroup" @discuss="emit('discuss', $event)">
       <template #default="{ block }"><slot :block="block" :compact="true" /></template>
     </CardCanvas>
 
@@ -190,13 +182,16 @@ function useBoardDefaults() {
         </label>
         <button class="button button-small button-quiet" type="button" :disabled="draft.preview === null" @click="useBoardDefaults">Use board defaults</button>
       </fieldset>
-      <fieldset v-if="foldable.length" :disabled="saving">
-        <legend>Paper folds</legend>
-        <label v-for="block in foldable" :key="block.id" class="card-layout-choice">
+      <fieldset v-if="appearanceOptions.length" :disabled="saving">
+        <legend>Canvas appearance</legend>
+        <label v-for="block in appearanceOptions" :key="block.id" class="card-layout-choice">
           {{ block.title }}
-          <select :aria-label="`Fold ${block.title} as`" :value="draft.folds?.[block.id] ?? ''" @change="fold(block.id, $event)">
-            <option value="" disabled>Choose a shape</option>
-            <option v-for="shape in paperFolds" :key="shape" :value="shape">{{ shape }}</option>
+          <select :aria-label="`Show ${block.title} as`" :value="draft.folds?.[block.id] ?? ''" @change="setFigure(block.id, $event)">
+            <option value="">Default</option>
+            <option value="dot">Dot</option>
+            <template v-if="block.kind === 'sticky' || block.kind === 'sheet'">
+              <option v-for="shape in paperFolds" :key="shape" :value="shape">{{ shape }}</option>
+            </template>
           </select>
         </label>
       </fieldset>

@@ -2,7 +2,7 @@
 import type { FieldDefinition, Item } from "../domain/entitySchemas"
 import { displayFieldValue } from "../domain/cardPresentation"
 import { MarkdownContent } from "../ui/markdownContent"
-const props = defineProps<{ fields: FieldDefinition[]; item: Item; compact?: boolean; discuss?: (fieldId: string) => void }>()
+const props = defineProps<{ fields: FieldDefinition[]; item: Item; compact?: boolean; passport?: boolean; discuss?: (fieldId: string) => void }>()
 
 function isWideField(field: FieldDefinition) {
   const value = displayFieldValue(field, props.item.values[field.id])
@@ -13,10 +13,10 @@ function isWideField(field: FieldDefinition) {
 </script>
 
 <template>
-  <dl class="configured-card-fields" data-discussion-text data-discussion-field="fields">
+  <dl class="configured-card-fields" :class="{ 'passport-fields': passport }" data-discussion-text data-discussion-field="fields">
     <template v-for="field in fields" :key="field.id">
       <div v-if="displayFieldValue(field, item.values[field.id])" class="configured-card-field" :class="{ 'configured-card-field-wide': isWideField(field) }" :data-field-id="field.id">
-        <dt class="detail-label" :class="{ 'canvas-field-label': compact }">
+        <dt class="detail-label" :class="{ 'canvas-field-label': compact && !passport }">
           {{ field.title }}<button v-if="discuss" class="button button-small button-quiet field-discussion" type="button"
             :aria-label="`Discuss ${field.title}`" @click="discuss(field.id)"></button>
         </dt>
@@ -32,6 +32,11 @@ function isWideField(field: FieldDefinition) {
 </template>
 
 <style scoped>
+.passport-fields { display: block; }
+.passport-fields .configured-card-field { display: grid; grid-template-columns: minmax(5.25em, 35%) minmax(0, 1fr); align-items: baseline; gap: var(--space-2); padding-block: var(--space-1); }
+.passport-fields dt { color: var(--muted); font: 550 .67rem/1.35 system-ui, sans-serif; letter-spacing: normal; text-transform: none; overflow-wrap: anywhere; }
+.passport-fields dd { font: 500 .75rem/1.4 system-ui, sans-serif; }
+.passport-fields dd > a { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .canvas-field-label { display: none; }
 .field-discussion { margin-inline-start: var(--space-1); }
 .field-discussion::before { content: "﹒﹒﹒"; }

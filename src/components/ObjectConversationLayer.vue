@@ -17,7 +17,7 @@ const entities = computed(() => Object.values(props.document?.entities ?? {}))
 const documents = computed(() => entities.value.flatMap(entity => entity.kind === "document" && !entity.archivedAt ? [entity] : []))
 const fieldTitles = computed(() => Object.fromEntries<string>([
   ["title", "Title"], ["narrative", "Description"], ["overview", "Overview"],
-  ["files", "Files"], ["subitems", "Subitems"], ["correspondence", "Correspondence"],
+  ["fields", "Details"], ["files", "Files"], ["subitems", "Subitems"], ["correspondence", "Correspondence"],
   ...documents.value.map(document => [`document:${document.id}`, document.title] as const),
   ...props.fields.map(field => [field.id, field.title] as const),
 ]))

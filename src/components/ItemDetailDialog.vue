@@ -103,20 +103,30 @@ const ungroupedFiles = computed(() => {
   return files.value.filter(document => !grouped.has(`document:${document.id}`))
 })
 
+const configuredFields = computed(() => props.fields.filter(field =>
+  field.id !== props.narrativeFieldId && !field.archivedAt && displayFieldValue(field, presentedItem.value.values[field.id])))
+const sheetFields = computed(() => configuredFields.value.filter(field => {
+  if (field.valueType !== "text") return false
+  const value = displayFieldValue(field, presentedItem.value.values[field.id])
+  return value.length >= 160 || value.includes("\n") || Boolean(field.format && field.format !== "plain")
+}))
+const passportFields = computed(() => configuredFields.value.filter(field => !sheetFields.value.includes(field)))
+const groupedFields = computed(() => new Set(canvasLayout.value?.groups.flatMap(group => group.blocks)))
+const listFields = computed(() => props.fields.filter(field => !groupedFields.value.has(cardFieldBlockId(field.id))))
+const previewFields = computed(() => configuredFields.value.map(field => ({ id: cardFieldBlockId(field.id), title: field.title })))
+
 const blocks = computed<CardContentBlock[]>(() => {
   const content: CardContentBlock[] = []
   if (visibleNarrative.value) content.push({ id: "description", title: "Description", kind: "description" })
-  for (const field of props.fields) {
-    if (field.id !== props.narrativeFieldId && !field.archivedAt && displayFieldValue(field, presentedItem.value.values[field.id]))
-      content.push({ id: cardFieldBlockId(field.id), title: field.title, kind: "field", field })
-  }
+  if (configuredFields.value.length) content.push({ id: "fields", title: "Details", kind: "fields", count: passportFields.value.length })
+  for (const field of sheetFields.value) content.push({ id: cardFieldBlockId(field.id), title: field.title, kind: "field", field })
   for (const document of documents.value) {
     const color = stickyColor(document.kind)
     content.push({ id: `document:${document.id}`, title: document.title,
       kind: color ? "sticky" : document.kind === sheetKind ? "sheet" : "file", document, color })
   }
   if (correspondence.value.messages.length || correspondence.value.deliveries || intakeSources.value.length)
-    content.push({ id: "correspondence", title: "Correspondence", kind: "correspondence" })
+    content.push({ id: "correspondence", title: "Correspondence", kind: "correspondence", count: correspondence.value.messages.length })
   content.push({ id: "files", title: "Files", kind: "files" }, { id: "subitems", title: "Subitems", kind: "subitems" })
   return content
 })
@@ -180,7 +190,7 @@ function discuss(block: CardContentBlock) { props.discussBlock?.(props.item.id, 
       </div>
       <div class="detail-layout" data-detail-layout>
         <div class="detail-primary" data-detail-primary role="region" aria-label="Item content">
-          <CardContentLayout :key="item.id" :blocks="blocks" :layout="canvasLayout" :focus-notes="focusNotes" :default-preview="defaultPreview ?? []"
+          <CardContentLayout :key="item.id" :blocks="blocks" :layout="canvasLayout" :focus-notes="focusNotes" :preview-fields="previewFields" :default-preview="defaultPreview ?? []"
             :save="!readOnly && execute ? saveContentLayout : undefined"
             :can-discuss="Boolean(discussBlock)" @discuss="discuss">
             <template v-if="!readOnly && execute" #actions>
@@ -200,8 +210,8 @@ function discuss(block: CardContentBlock) { props.discussBlock?.(props.item.id, 
               </div>
               <section v-else-if="block.kind === 'fields' || block.kind === 'field'" class="detail-section detail-configured-fields"
                 :class="{ 'canvas-detail-section': compact }" aria-label="Configured fields">
-                <span v-if="block.kind === 'fields'" class="detail-label">Details</span>
-                <CardFields :fields="block.kind === 'field' ? [block.field] : fields" :item="presentedItem" :compact="compact"
+                <span v-if="block.kind === 'fields' && !compact" class="detail-label">Details</span>
+                <CardFields :fields="block.kind === 'field' ? [block.field] : compact ? passportFields : listFields" :item="presentedItem" :compact="compact" :passport="compact && block.kind === 'fields'"
                   :discuss="!compact && discussBlock ? fieldId => discussBlock?.(item.id, fieldId) : undefined" />
               </section>
               <CardPaperBlock v-else-if="block.kind === 'sticky' || block.kind === 'sheet'" :document="block.document" :anchor="block.id"

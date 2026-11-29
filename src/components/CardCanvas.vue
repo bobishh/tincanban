@@ -1,31 +1,31 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from "vue"
-import type { CardCanvas, CanvasPosition } from "../domain/cardCanvas"
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef } from "vue"
+import type { CardCanvas, CanvasPosition, PaperFigure } from "../domain/cardCanvas"
 import type { CardCanvasNode, CardContentBlock } from "../ui/cardCanvasBlocks"
+import CanvasPaperBody from "./CanvasPaperBody.vue"
+import CanvasPaperFigure from "./CanvasPaperFigure.vue"
 import CanvasPaperHeading from "./CanvasPaperHeading.vue"
 import { useCardCanvasCamera } from "../ui/useCardCanvasCamera"
 
 const props = defineProps<{ nodes: CardCanvasNode[]; layout?: CardCanvas; editing: boolean; busy?: boolean; canDiscuss?: boolean }>()
 const emit = defineEmits<{
   move: [position: CanvasPosition]
-  collapse: [id: string, collapsed: boolean]
   ungroup: [id: string]
   discuss: [block: CardContentBlock]
 }>()
 defineSlots<{ default(props: { block: CardContentBlock }): unknown }>()
 
 const viewport = useTemplateRef("viewport")
-const reading = useTemplateRef("reading")
+const readingClose = useTemplateRef<HTMLButtonElement>("readingClose")
 const peek = ref("")
-const peekNode = computed(() => props.nodes.find(node => node.id === peek.value))
+const peekNode = computed(() => props.nodes.flatMap(node => node.kind === "group" ? [node, ...node.blocks] : [node]).find(node => node.id === peek.value))
+const canvasBlocks = computed(() => props.nodes.map(node => ({ node, figure: figureFor(node) })))
+let opener: HTMLElement | null = null
 const navigation = useCardCanvasCamera()
 const heights = ref<Record<string, number>>({})
-const temporary = shallowRef(new Map<string, boolean>())
 const frontBlock = ref("")
 const draftPosition = shallowRef<CanvasPosition>()
 let drag: { pointerId: number; x: number; y: number; position: CanvasPosition } | undefined
-
-watch(() => props.editing, () => { temporary.value = new Map(); peek.value = "" })
 
 const positions = computed(() => {
   const saved = new Map(props.layout?.positions.map(position => [position.id, position]))
@@ -50,22 +50,23 @@ function nodeStyle(id: string) {
   return { left: `${x}px`, top: `${y}px`, zIndex: frontBlock.value === id ? 1 : undefined }
 }
 
-function collapsed(id: string) {
-  return temporary.value.get(id) ?? (props.layout ? props.layout.collapsed.includes(id) : id === "correspondence")
+async function openPaper(id: string) {
+  if (!peek.value) opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  peek.value = id
+  await nextTick()
+  readingClose.value?.focus({ preventScroll: true })
 }
 
-function toggle(id: string, member = false) {
-  if (props.busy) return
-  const value = !collapsed(id)
-  if (props.editing) emit("collapse", id, value)
-  else if (!value && !member) peek.value = peek.value === id ? "" : id
-  else temporary.value = new Map(temporary.value).set(id, value)
+function closePaper() {
+  peek.value = ""
+  opener?.focus({ preventScroll: true })
 }
 
-function foldFor(node: CardCanvasNode) {
+function figureFor(node: CardCanvasNode): PaperFigure | undefined {
+  const figure = props.layout?.folds?.[node.id]
+  if (figure === "dot" || node.kind === "sticky" || node.kind === "sheet") return figure
   if (node.kind === "correspondence") return "envelope"
-  if (node.kind === "files" || node.kind === "group" && node.blocks.every(block => block.kind === "file" || block.kind === "sheet")) return "folder"
-  return props.layout?.folds?.[node.id] ?? "dot"
+  if (node.kind === "group" && node.blocks.every(block => block.kind === "file" || block.kind === "sheet")) return "folder"
 }
 
 function paperColor(node: CardCanvasNode) { return node.kind === "sticky" ? node.color : undefined }
@@ -81,11 +82,11 @@ function observe(id: string, element: unknown) {
     for (const entry of entries) {
       const block = entry.target as HTMLElement
       const blockId = block.dataset.canvasBlock!
-      if (!collapsed(blockId) && heights.value[blockId] !== block.offsetHeight) heights.value[blockId] = block.offsetHeight
+      if (heights.value[blockId] !== block.offsetHeight) heights.value[blockId] = block.offsetHeight
     }
   })
   observed.set(id, element)
-  if (!collapsed(id)) heights.value[id] = element.offsetHeight
+  heights.value[id] = element.offsetHeight
   observer.observe(element)
 }
 onBeforeUnmount(() => observer?.disconnect())
@@ -150,44 +151,36 @@ defineExpose({ positions: () => [...positions.value.values()] })
       @pointerdown="navigation.start" @pointermove="navigation.move" @pointerup="navigation.end"
       @pointercancel="navigation.end" @lostpointercapture="navigation.end" @click.capture="navigation.click" @wheel="navigation.wheel">
       <div class="canvas-world" :style="{ transform: navigation.transform.value }">
-        <article v-for="node in nodes" :key="node.id" :ref="element => observe(node.id, element)"
-          class="canvas-node" :class="{ 'canvas-node-collapsed': collapsed(node.id) }" :style="nodeStyle(node.id)"
+        <article v-for="{ node, figure } in canvasBlocks" :key="node.id" :ref="element => observe(node.id, element)"
+          class="canvas-node" :class="{ 'canvas-node-figure': figure }" :style="nodeStyle(node.id)"
           :data-paper-kind="node.kind" :data-paper-color="paperColor(node)" :data-canvas-block="node.id"
           @pointerdown="frontBlock = node.id" @focusin="frontBlock = node.id">
-          <CanvasPaperHeading :title="node.title" :collapsed="collapsed(node.id)" :fold="foldFor(node)" :busy="busy" :reading="peek === node.id"
-            :count="node.kind === 'group' ? node.blocks.length : undefined" :can-discuss="canDiscuss && node.kind !== 'group'"
-            @toggle="toggle(node.id)" @discuss="node.kind !== 'group' && emit('discuss', node)">
-            <template v-if="editing" #prefix>
-              <button class="paper-text-button canvas-move" type="button" data-canvas-move :aria-label="`Move ${node.title}`"
-                :disabled="busy" @pointerdown="frontBlock = node.id; moveStart($event, node.id)" @pointermove="movePointer" @pointerup="moveEnd"
-                @pointercancel="moveEnd" @lostpointercapture="moveEnd" @keydown="moveKey($event, node.id)">⠿</button>
-            </template>
-            <template v-if="editing && node.kind === 'group'" #suffix>
-              <button class="paper-text-button" type="button" :disabled="busy" :aria-label="`Ungroup ${node.title}`" @click="emit('ungroup', node.id)">Ungroup</button>
-            </template>
-          </CanvasPaperHeading>
-          <Teleport :to="reading ?? 'body'" :disabled="peek !== node.id || !reading">
-            <div v-show="!collapsed(node.id) || peek === node.id" class="canvas-block-content">
-              <template v-if="node.kind === 'group'">
-                <div v-for="block in node.blocks" :key="block.id" class="canvas-member" :data-paper-color="paperColor(block)">
-                  <CanvasPaperHeading :title="block.title" :collapsed="collapsed(block.id)" :fold="foldFor(block)"
-                    :busy="busy" :can-discuss="canDiscuss" @toggle="toggle(block.id, true)" @discuss="emit('discuss', block)" />
-                  <div v-show="!collapsed(block.id)" class="canvas-member-content"><slot :block="block" /></div>
-                </div>
-              </template>
-              <slot v-else :block="node" />
-            </div>
-          </Teleport>
+          <div class="canvas-node-head">
+            <button v-if="editing" class="paper-text-button canvas-move" type="button" data-canvas-move :aria-label="`Move ${node.title}`"
+              :disabled="busy" @pointerdown="frontBlock = node.id; moveStart($event, node.id)" @pointermove="movePointer" @pointerup="moveEnd"
+              @pointercancel="moveEnd" @lostpointercapture="moveEnd" @keydown="moveKey($event, node.id)">⠿</button>
+            <CanvasPaperFigure v-if="figure" :title="node.title" :shape="figure"
+              :count="node.kind === 'group' ? node.blocks.length : node.kind === 'correspondence' ? node.count : undefined" @open="openPaper(node.id)" />
+            <CanvasPaperHeading v-else :title="node.title" :can-discuss="canDiscuss && node.kind !== 'group'"
+              @discuss="node.kind !== 'group' && emit('discuss', node)" />
+            <button v-if="editing && node.kind === 'group'" class="paper-text-button" type="button" :disabled="busy"
+              :aria-label="`Ungroup ${node.title}`" @click="emit('ungroup', node.id)">Ungroup</button>
+          </div>
+          <CanvasPaperBody v-if="!figure" :node="node" :can-discuss="canDiscuss" :figure-for="figureFor" @open="openPaper" @discuss="emit('discuss', $event)">
+            <template #default="{ block }"><slot :block="block" /></template>
+          </CanvasPaperBody>
         </article>
       </div>
     </div>
-    <section v-show="peekNode" class="canvas-reading" :data-paper-color="peekNode && paperColor(peekNode)" :aria-label="peekNode?.title" @keydown.esc.stop="peek = ''">
-      <header v-if="peekNode">
+    <section v-if="peekNode" class="canvas-reading" :data-paper-color="paperColor(peekNode)" :aria-label="peekNode.title" @keydown.esc.stop="closePaper">
+      <header>
         <strong>{{ peekNode.title }}</strong>
         <button v-if="canDiscuss && peekNode.kind !== 'group'" class="paper-text-button" type="button" @click="emit('discuss', peekNode)">Discuss</button>
-        <button class="paper-text-button" type="button" aria-label="Close paper preview" @click="peek = ''">Close</button>
+        <button ref="readingClose" class="paper-text-button" type="button" aria-label="Close paper preview" @click="closePaper">Close</button>
       </header>
-      <div ref="reading"></div>
+      <CanvasPaperBody :node="peekNode" :can-discuss="canDiscuss" :figure-for="figureFor" @open="openPaper" @discuss="emit('discuss', $event)">
+        <template #default="{ block }"><slot :block="block" /></template>
+      </CanvasPaperBody>
     </section>
   </div>
 </template>
@@ -220,11 +213,10 @@ defineExpose({ positions: () => [...positions.value.values()] })
 .canvas-node[data-paper-kind="sticky"] { width: min(170px, calc(100% - 40px)); border-color: #342c251e; box-shadow: 2px 3px 0 #30291a19; }
 .canvas-node[data-paper-kind="group"] { border-block-start: 3px solid #595445; }
 .canvas-node[data-paper-kind="correspondence"] { border-block-start: 3px solid #4d7480; }
-.canvas-node.canvas-node-collapsed { width: max-content; max-width: min(310px, calc(100% - 40px)); border: 1px solid #d1cabb; }
+.canvas-node.canvas-node-figure { width: max-content; max-width: min(310px, calc(100% - 40px)); border: 0; background: transparent; box-shadow: none; }
+.canvas-node-head { display: flex; align-items: center; }
+.canvas-node-head > :deep(.canvas-paper-heading) { flex: 1; }
 .canvas-move { cursor: move; touch-action: none; }
-.canvas-block-content { padding: 0 var(--space-2) var(--space-2); }
-.canvas-member + .canvas-member { border-top: 1px solid #ddd8c9; }
-.canvas-member-content { padding: 0 var(--space-2) var(--space-2); }
 .canvas-reading {
   position: absolute;
   z-index: 2;

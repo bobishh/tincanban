@@ -9,6 +9,7 @@ function preloadOfflineDetailChunks() {
       import("../components/DialogWindow.vue"),
       import("../components/QuickNoteForm.vue"),
       import("../components/ItemDetailDialog.vue"),
+      import("../components/CardNoteMarkers.vue"),
       import("../domain/commandCardLayout"),
       import("../chat/sourceHighlight"),
       import("../components/ItemFormDialog.vue"),

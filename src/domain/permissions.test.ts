@@ -65,7 +65,7 @@ describe("workspace policy", () => {
       archivedAt: null, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", values: {},
     }
     const layout: Command = { kind: "setCardLayout", entityId: "item", expected: null,
-      value: { positions: [], collapsed: [], groups: [], preview: null } }
+      value: { positions: [], groups: [], preview: null } }
     const contentCommands: Command[] = [
       layout,
       { kind: "createItem", parentId: column.id, title: "New" },
