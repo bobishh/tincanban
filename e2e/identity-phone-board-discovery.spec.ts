@@ -768,7 +768,7 @@ for (const role of ["owner", "editor"] as const) test(`Given an approved phone a
 })
 
 
-test("Given an Identity with only an editor board and an approved Rusty service, when all board peers close and a fresh device signs in, then restore the shared board and editor role from its private catalog and Rusty", async ({ page: editor, context, browser, baseURL }) => {
+test("Given an Identity with only an editor board and an approved Rusty service, when all board peers close and a fresh device signs in, then restore the shared board and editor role from its private catalog and Rusty", { tag: "@live-distributed" }, async ({ page: editor, context, browser, baseURL }) => {
   test.setTimeout(240_000)
   const appOrigin = new URL(baseURL!).origin
   const rusty = await startIdentityRustyService(`${appOrigin},${identityOrigin}`)

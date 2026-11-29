@@ -6,7 +6,7 @@ import { beforeAll, beforeEach, expect, it, vi } from "vitest"
 const f = vi.hoisted(() => ({ identityPull: vi.fn(), workspacePull: vi.fn(), roots: vi.fn(),
   identityConfigs: vi.fn(), workspaceConfigs: vi.fn(), refreshCatalog: vi.fn(), signIn: vi.fn() }))
 vi.mock("../sync/identityReplicaStore", () => ({ createIdentityReplica: () => ({ pull: f.identityPull }) }))
-vi.mock("../sync/blindReplicaStore", () => ({ createBlindReplica: () => ({ pull: f.workspacePull }) }))
+vi.mock("../sync/blindReplicaStore", () => ({ createBlindReplica: vi.fn(() => ({ pull: f.workspacePull })) }))
 vi.mock("../sync/privateReplicaRepository", () => ({ getIdentityReplicaConfigurations: f.identityConfigs, getReplicaConfigurations: f.workspaceConfigs }))
 vi.mock("../storage", () => ({ defaultStorage: { loadPersonalRoot: f.roots } }))
 vi.mock("../statePersistence", () => ({ refreshAvailableWorkspaces: f.refreshCatalog }))
@@ -14,6 +14,7 @@ vi.mock("./connectAdoptedIdentityBoards", () => ({ connectAdoptedIdentityBoards:
 vi.mock("../domain/identity", () => ({ isCurrentIdentityProfile: () => true }))
 vi.mock("./identityBrowserSignIn", () => ({ recordIdentityBrowserSignIn: f.signIn }))
 import { loadIdentityBoards } from "./loadIdentityBoards"
+import { createBlindReplica } from "../sync/blindReplicaStore"
 import { createSyncActions } from "../stateSyncActions"
 import type { WorkspaceStorage } from "../storage"
 
@@ -103,6 +104,40 @@ it("Given catalog lookup fails, when sign-in loads boards, then keep the retaine
   await expect(loadIdentityBoards(state as never)).rejects.toThrow("Rusty is unreachable")
   expect(state.createWorkspaceAsync).not.toHaveBeenCalled()
   expect(state.switchWorkspace).toHaveBeenCalledWith("job-search")
+})
+
+it("Given Rusty knows one shared editor board and its peers are absent, when a cold device retries catalog delivery, then open that board through the saved editor scope", async () => {
+  const state = app()
+  const board = Automerge.from(createWorkspaceDoc("shared", "Shared board", "original-owner", "blank"))
+  const scope = { workspaceId: "shared", origin: "https://rusty.example", scopeId: "shared-scope",
+    boardAccess: { mode: "write", authorization: { payload: { workspaceGrant: { payload: { role: "editor" } } } } } }
+  state.availableWorkspaces.value = []
+  state.readWorkspaceDoc.mockRejectedValue(new Error("No local copy"))
+  f.roots.mockResolvedValue({ identity: { personId: "bo" }, workspaces: {} })
+  f.workspaceConfigs.mockResolvedValue([])
+  f.identityPull.mockResolvedValueOnce(false).mockImplementationOnce(async () => {
+    f.roots.mockResolvedValue({ identity: { personId: "bo" }, workspaces: {
+      shared: { workspaceId: "shared", forgotten: false },
+    } })
+    f.workspaceConfigs.mockResolvedValue([scope])
+    return true
+  })
+  f.workspacePull.mockImplementationOnce(async () => {
+    state.availableWorkspaces.value = [{ id: "shared" }]
+    state.readWorkspaceDoc.mockResolvedValue(board as never)
+    return true
+  })
+  const recoverOfflinePeers = vi.fn(async () => {})
+  try {
+    await expect(loadIdentityBoards(state as never, "/", recoverOfflinePeers)).rejects.toThrow("board catalog is still loading")
+    expect(state.switchWorkspace).not.toHaveBeenCalled()
+    expect(f.workspacePull).not.toHaveBeenCalled()
+    await loadIdentityBoards(state as never, "/", recoverOfflinePeers)
+    expect(createBlindReplica).toHaveBeenCalledExactlyOnceWith(scope, state, expect.any(Function), expect.any(Function))
+    expect(state.switchWorkspace).toHaveBeenCalledWith("shared")
+    expect(state.createWorkspaceAsync).not.toHaveBeenCalled()
+    expect(recoverOfflinePeers).toHaveBeenLastCalledWith(["shared"])
+  } finally { Automerge.free(board) }
 })
 
 it("Given a slow catalog pull, when the user opens a new board during loading, then the completed pull preserves that newer selection", async () => {
