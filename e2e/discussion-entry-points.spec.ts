@@ -89,6 +89,7 @@ test("Given board text, when clicking opens details then selecting a visible fie
   await expect(item).toBeVisible()
   await expect(item.locator(".configured-card-fields").getByText("Reedsy", { exact: true })).toHaveCount(0)
   const location = item.getByText("Remote Europe", { exact: true })
+  await location.click({ trial: true })
   const bounds = (await location.boundingBox())!
   await page.mouse.move(bounds.x + 1, bounds.y + bounds.height / 2)
   await page.mouse.down()

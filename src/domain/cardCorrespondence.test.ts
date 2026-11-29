@@ -47,3 +47,17 @@ it("deduplicates emails and deliveries across description and configured fields"
   expect(grouped.visibleText.get("source")).toBe("")
   expect(grouped.visibleText.get("some-field")).toBe("Manual notes")
 })
+
+it("shows a corroborated legacy intake once and preserves a standalone unmarked email", () => {
+  const body = "Your application arrived."
+  const envelope = `### Email: Received\n\nFrom: team@example.test\nDate: 2026-11-17T10:13:03.000Z\n\n${body}`
+  const description = { anchor: "narrative", title: "Description", text: envelope }
+  const notes = { anchor: "notes", title: "Notes", text: envelope }
+  const source = { anchor: "source", title: "Source text", text: body }
+  const manual = { anchor: "manual", title: "Manual notes", text: envelope.replace(body, "My follow-up.") }
+  const grouped = groupCardCorrespondence([description, notes, source, manual])
+  expect(grouped.messages).toEqual([expect.objectContaining({ title: "Received", text: body })])
+  expect(grouped.original).toEqual([description, notes, source])
+  expect([...grouped.visibleText]).toEqual([["narrative", ""], ["notes", ""], ["source", ""]])
+  expect(groupCardCorrespondence([description]).visibleText.size).toBe(0)
+})

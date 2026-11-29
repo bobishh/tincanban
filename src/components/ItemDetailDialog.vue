@@ -111,7 +111,10 @@ const configuredFields = computed(() => props.fields.filter(field =>
   field.id !== props.narrativeFieldId && !field.archivedAt && displayFieldValue(field, presentedItem.value.values[field.id]).trim()))
 const titleFields = computed(() => configuredFields.value.filter(field => {
   const value = displayFieldValue(field, presentedItem.value.values[field.id]).trim()
-  return props.titleFieldIds?.includes(field.id) && props.item.title.split(" — ").includes(value)
+  const title = props.item.title
+  if (!` — ${title} — `.includes(` — ${value} — `)) return false
+  if (props.titleFieldIds?.length) return props.titleFieldIds.includes(field.id)
+  return field.valueType === "text" && title !== value && title.includes(" — ")
 }))
 const detailFields = computed(() => configuredFields.value.filter(field => !titleFields.value.includes(field)))
 const sheetFields = computed(() => detailFields.value.filter(field => {

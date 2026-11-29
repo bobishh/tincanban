@@ -18,17 +18,22 @@ async function createCanvasCard(page: Page, intake = false) {
       { title: "Source URL", valueType: "url", required: false },
       { title: "Intake status", valueType: "text", required: false },
       { title: "Unused field", valueType: "text", required: false },
-      ...(intake ? [{ title: "Imported content", valueType: "text", required: false }] as const : []),
+      ...(intake ? [
+        { title: "Imported content", valueType: "text", required: false },
+        { title: "Legacy source", valueType: "text", required: false },
+        { title: "Team", valueType: "text", required: false },
+      ] as const : []),
     ]
     await app.executeCommandAsync({ kind: "updateWorkspaceSettings", settings })
     const fields = Object.fromEntries(app.boardFields.value.map(field => [field.title, field.id]))
     const original = "Keep these rollout notes inside the card."
-    const imported = intake ? "\n\n### Email: Schedule\n\nFrom: author@example.test\nDate: 2026-10-12\n\nTuesday works.\n\n[reflux-email:schedule]: #\n[reflux-delivery:schedule]: #"
-      + "\n\n### Email: Confirmation\n\nFrom: author@example.test\nDate: 2026-10-13\n\nConfirmed.\n\n[reflux-email:confirmation]: #\n[reflux-delivery:confirmation]: #" : ""
+    const legacy = "### Email: Schedule\n\nFrom: author@example.test\nDate: 2026-10-12\n\nTuesday works."
+    const imported = "### Email: Confirmation\n\nFrom: author@example.test\nDate: 2026-10-13\n\nConfirmed.\n\n[reflux-email:confirmation]: #\n[reflux-delivery:confirmation]: #"
     const itemId = crypto.randomUUID()
     await app.executeCommandAsync({ kind: "createItem", id: itemId, parentId: app.genericColumns.value[0].id,
-      title: "Release checklist", body: original,
-      values: { [fields["Source URL"]]: "https://example.test/intake", [fields["Intake status"]]: "Message imported", ...(intake ? { [fields["Imported content"]]: imported } : {}) } })
+      title: intake ? "Release checklist — Platform" : "Release checklist", body: intake ? legacy : original,
+      values: { [fields["Source URL"]]: "https://example.test/intake", [fields["Intake status"]]: "Message imported",
+        ...(intake ? { [fields["Imported content"]]: imported, [fields["Legacy source"]]: "Tuesday works.", [fields.Team]: "Platform" } : {}) } })
     await app.executeCommandAsync({ kind: "addDocument", itemId, documentKind: "card-sheet",
       title: "Release memo", format: "markdown", content: "Review the rollout." })
   }, intake)
@@ -176,6 +181,8 @@ test("Given a phone-sized card, when a canvas draft is cancelled, then the list 
 
 test("Given a card with compiled intake, when creating paper blocks, then previews, folded notes and source links use the same content", async ({ page }, testInfo) => {
   const detail = await createCanvasCard(page, true)
+  await expect(detail.getByText("Team", { exact: true })).toHaveCount(0)
+  await expect(detail.getByText("Tuesday works.", { exact: true }).first()).toBeHidden()
   await detail.getByRole("button", { name: "Open full-screen canvas", exact: true }).click()
   await detail.getByLabel("Find a block").selectOption({ label: "Correspondence" })
   const envelope = detail.getByRole("button", { name: "Open Correspondence" })
