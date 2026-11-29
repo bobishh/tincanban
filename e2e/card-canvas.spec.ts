@@ -118,7 +118,7 @@ test("Given an existing card, when its layout and board preview are saved, then 
 })
 
 test("Given a phone-sized card, when a canvas draft is cancelled, then the list still shows its data", async ({ page, browserName }, testInfo) => {
-  await page.setViewportSize({ width: 390, height: 844 })
+  await page.setViewportSize({ width: 360, height: 844 })
   const detail = await createCanvasCard(page)
   await expect(detail.getByRole("button", { name: "Open full-screen canvas", exact: true })).toBeVisible()
   await expect(detail.getByText("Message imported", { exact: true })).toBeVisible()

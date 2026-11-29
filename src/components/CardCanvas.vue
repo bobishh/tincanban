@@ -169,12 +169,12 @@ defineExpose({ positions: () => [...positions.value.values()] })
 </script>
 
 <template>
-  <div class="canvas-navigation">
+  <div class="canvas-navigation" :class="{ 'canvas-navigation-editing': editing }">
     <button class="paper-text-button paper-toolbar-button" type="button" aria-label="Zoom out" @click="zoom(0.8)">−</button>
     <button class="paper-text-button paper-toolbar-button" type="button" aria-label="Zoom in" @click="zoom(1.25)">+</button>
     <button class="paper-text-button paper-toolbar-button" type="button" aria-label="Reset view" title="Reset view" @click="navigation.reset">↺</button>
     <select class="paper-toolbar-select" aria-label="Find a block" value="" @change="findBlock">
-      <option value="">Find a block</option>
+      <option value="">Find</option>
       <option v-for="node in nodes" :key="node.id" :value="node.id">{{ node.title }}</option>
     </select>
     <slot name="controls" />
@@ -213,8 +213,9 @@ defineExpose({ positions: () => [...positions.value.values()] })
 </template>
 
 <style scoped>
-.canvas-navigation { position: relative; z-index: 3; display: flex; gap: var(--space-1); flex-wrap: wrap; padding: var(--space-1) var(--space-2); }
-.canvas-navigation select { width: auto; max-width: 10rem; flex: 1 1 6rem; min-width: 0; }
+.canvas-navigation { position: relative; z-index: 3; display: flex; align-items: center; gap: var(--space-1); white-space: nowrap; padding: var(--space-1) var(--space-2); }
+.canvas-navigation-editing { flex-wrap: wrap; }
+.canvas-navigation .paper-toolbar-select { appearance: auto; width: auto; max-width: 10rem; flex: 1 1 6rem; min-width: 0; padding-inline: var(--space-2); }
 @media (max-width: 600px) {
   .canvas-navigation .paper-toolbar-button { padding-inline: var(--space-2); }
 }
