@@ -61,7 +61,7 @@ export function groupCardCorrespondence(sources: CardTextSource[]) {
     if (envelopes.has(normalized)) continue
     const letter = readLegacyEmail(text, normalized, copies)
     if (!letter) continue
-    const id = `legacy-email:${source.anchor}`
+    const id = `email:source:${source.anchor}`
     messages.set(id, { id, ...letter })
     envelopes.add(normalized)
     bodies.add(comparable(letter.text))

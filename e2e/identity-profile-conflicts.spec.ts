@@ -119,7 +119,7 @@ test("Given conflict drafts and a concurrent profile revision, when combined sav
   }, fixture.personId)
 
   await settings.getByRole("button", { name: "Save profile", exact: true }).click()
-  await expect(settings.getByRole("alert")).toBeVisible()
+  await expect(settings.getByRole("alert").filter({ hasText: "Profile changed on another device" })).toBeVisible()
   await expect(names.getByRole("button", { name: "Choose name: Conflict Candidate", exact: true })).toHaveAttribute("aria-pressed", "true")
   await expect(photos.getByRole("button", { name: "Choose photo: No photo", exact: true })).toHaveAttribute("aria-pressed", "true")
   await expect(settings.getByRole("textbox", { name: "Name", exact: true })).toHaveValue("Conflict Candidate")

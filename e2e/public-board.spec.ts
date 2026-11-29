@@ -235,7 +235,7 @@ for (const width of [390, 1440]) test(`Given a job-search publication at ${width
   const detail = page.getByRole("dialog", { name: "Item overview", exact: true })
   await expect(detail).toHaveClass(/spatial-window/)
   await expect(detail.getByRole("heading", { name: "Example Co — Senior Systems Engineer", exact: true })).toBeVisible()
-  await expect(detail.getByText("Senior Systems Engineer", { exact: true })).toBeVisible()
+  await expect(detail.getByRole("region", { name: "Item content" }).getByText("Senior Systems Engineer", { exact: true })).toHaveCount(0)
   await expect(detail.getByRole("button", { name: "Edit", exact: true })).toBeDisabled()
   await expect(detail.getByRole("link", { name: "https://jobs.example.test/very-long-original-posting" })).toHaveAttribute("href", "https://jobs.example.test/very-long-original-posting")
   await expect(detail).toContainText("Berlin, Germany")
