@@ -137,3 +137,46 @@ it("Given a signed revocation on an earlier saved frontier, when authority chang
     } finally { full.mockRestore() }
   } finally { Automerge.free(document) }
 })
+
+it.each([false, true])("Given an admitted board, when a same-owner device is added (forged: %s), then only a valid certificate can keep the frontier", async forged => {
+  const seed = new Uint8Array(32).fill(130)
+  const owner = await profileFromIdentitySeedForDevice(seed, "Owner", new Uint8Array(32).fill(131))
+  const newDevice = await profileFromIdentitySeedForDevice(seed, "Owner", new Uint8Array(32).fill(132))
+  const { personId, publicKey } = owner.identity
+  const workspaceId = "admission-new-owner-device"
+  const anchor = { personId, publicKey, certificates: [owner.certificate] }
+  const authority: WorkspaceWriteAuthorityEvidence = { genesisOwner: anchor, currentOwner: anchor, genesisEpoch: 1, currentEpoch: 1,
+    ownershipTransfers: [], successionClaims: [], revocations: [], deviceRevocations: [], departures: [] }
+  const proof = async (doc: Automerge.Doc<unknown>, author: typeof owner) => {
+    const { deviceId } = author.device
+    const certificates = [author.certificate]
+    const signed = await signEnvelope(author.privateKeys.devicePrivateKey,
+      { kind: "workspace-changes" as const, version: 1 as const, workspaceId, hashes: Automerge.getHeads(doc), personId, deviceId }, deviceId)
+    return { signed, certificates, publicKey, ownerPublicKey: publicKey, ownerCertificates: anchor.certificates }
+  }
+  let document = Automerge.from(createWorkspaceDoc(workspaceId, "Board", personId, "blank"))
+  try {
+    const first = await proof(document, owner)
+    const accepted = await runWorkspaceInitialImport({ workspaceId, knownAuthority: authority,
+      remote: Automerge.save(document), authorization: { version: 1, authority, records: [first] }, now: 0 })
+    const author = forged ? owner : newDevice
+    document = Automerge.change(document, JSON.stringify({ kind: "workspace-change-metadata", version: 1,
+      personId, deviceId: author.device.deviceId }), draft => { draft.title = "Edit after enrollment" })
+    const certificate = forged ? { ...newDevice.certificate, signature: "A".repeat(86) } : newDevice.certificate
+    const combined = { ...anchor, certificates: [...anchor.certificates, certificate] }
+    const nextAuthority = { ...authority, genesisOwner: combined, currentOwner: combined }
+    const full = vi.spyOn(WasmStateCore, "evaluateCausalAdmission")
+    try {
+      const result = runWorkspaceAdmission({ workspaceId, knownAuthority: nextAuthority, remote: Automerge.save(document), now: 0,
+        authorization: { version: 1, authority: nextAuthority, records: [first, await proof(document, author)] },
+        history: { kind: "admitted", base: { document: accepted.authorizedDocument, heads: accepted.authorizedHeads,
+          decisions: accepted.decisions, records: accepted.verifiedAuthorizations, authorityIdentity: accepted.authorityIdentity! } } })
+      if (forged) await expect(result).rejects.toThrow(/requires recovery \(authority\)/)
+      else {
+        await expect(result).resolves.toMatchObject({ profile: { reusedChanges: 1, evaluatedChanges: 1 },
+          authorizedHeads: Automerge.getHeads(document), quarantinedHashes: [] })
+      }
+      expect(full).not.toHaveBeenCalled()
+    } finally { full.mockRestore() }
+  } finally { Automerge.free(document) }
+})

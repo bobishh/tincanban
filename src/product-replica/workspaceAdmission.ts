@@ -1,7 +1,7 @@
 import * as Automerge from "@automerge/automerge/slim"
 import { canonicalizeJson } from "../domain/identityCrypto"
 import { receivedHistoryBasisIdentity } from "./receivedHistoryBasisIdentity"
-import { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import { WasmIdentityCrypto, WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
 import type { RustStateCore } from "@meta-uber/mesh-replication/runtime"
 import type { WorkspaceDocumentV2 } from "../domain/model"
 import { assertWorkspaceEntityTransitions, assertWorkspaceRootTransition, assertWorkspaceTransition } from "../domain/permissions"
@@ -163,6 +163,26 @@ export function admissionAuthorityIdentity(authority: WorkspaceWriteAuthorityEvi
     genesisOwner: withSortedCertificates(authority.genesisOwner) })
 }
 
+/** Adding a device preserves old proof chains. Replacing any existing device evidence does not. */
+function retainsOwnerProofCertificates(previous: WorkspaceAuthority, next: WorkspaceAuthority) {
+  if (previous.personId !== next.personId || previous.publicKey !== next.publicKey) return false
+  const before = orderedDeviceCertificates(previous.certificates)
+  const after = orderedDeviceCertificates(next.certificates)
+  const previousDevices = new Set(before.map(certificate => certificate.payload.deviceId))
+  const retained = after.filter(certificate => previousDevices.has(certificate.payload.deviceId))
+  if (canonicalizeJson(before) !== canonicalizeJson(retained)) return false
+  const identity = { personId: next.personId, publicKey: next.publicKey, displayName: "" }
+  try {
+    for (const certificate of after) {
+      const deviceId = certificate.payload.deviceId
+      if (!previousDevices.has(deviceId))
+        WasmIdentityCrypto.verifyDeviceCertificateChain(identity, deviceId,
+          [certificate, ...after.filter(other => other !== certificate)])
+    }
+    return true
+  } catch { return false }
+}
+
 type ControlBoundary = { payload?: { workspaceHeads?: string[]; epoch?: number } }
 
 function addedControls<T>(previous: T[], current: T[]): T[] | undefined {
@@ -178,9 +198,10 @@ function frontierForAuthority(base: WorkspaceAdmissionBase, authority: Workspace
   const identity = admissionAuthorityIdentity(authority)
   if (identity === base.authorityIdentity) return base
   const previous = JSON.parse(base.authorityIdentity) as WorkspaceWriteAuthorityEvidence
-  const { revocations, deviceRevocations, departures, ownershipTransfers, successionClaims, currentOwner, currentEpoch } = previous
-  if (admissionAuthorityIdentity({ ...authority, revocations, deviceRevocations, departures,
-    ownershipTransfers, successionClaims, currentOwner, currentEpoch }) !== base.authorityIdentity) return
+  const { genesisOwner, revocations, deviceRevocations, departures, ownershipTransfers, successionClaims, currentOwner, currentEpoch } = previous
+  if (!retainsOwnerProofCertificates(genesisOwner, authority.genesisOwner) ||
+    admissionAuthorityIdentity({ ...authority, genesisOwner, revocations, deviceRevocations, departures,
+      ownershipTransfers, successionClaims, currentOwner, currentEpoch }) !== base.authorityIdentity) return
   const transfers = addedControls(ownershipTransfers, authority.ownershipTransfers)
   const successions = addedControls(successionClaims, authority.successionClaims)
   const revoked = addedControls(revocations, authority.revocations)
@@ -191,10 +212,11 @@ function frontierForAuthority(base: WorkspaceAdmissionBase, authority: Workspace
   if (authority.currentEpoch !== currentEpoch || authority.currentOwner.personId !== currentOwner.personId) {
     if (!handovers.some(record => record.payload.epoch === authority.currentEpoch &&
       record.payload.toOwnerPersonId === authority.currentOwner.personId)) return
-  } else if (admissionAuthorityIdentity({ ...previous, currentOwner: authority.currentOwner }) !== base.authorityIdentity) return
+  } else if (!retainsOwnerProofCertificates(currentOwner, authority.currentOwner)) return
   const boundaries = [...handovers, ...revoked, ...revokedDevices.map(row => row.record), ...departed.map(row => row.record)]
     .map(record => (record as ControlBoundary | null)?.payload?.workspaceHeads)
-  if (!boundaries.length || !boundaries.every((heads): heads is string[] =>
+  if (!boundaries.length) return { ...base, authorityIdentity: identity }
+  if (!boundaries.every((heads): heads is string[] =>
     Array.isArray(heads) && heads.length > 0 && heads.every(hash => typeof hash === "string"))) return
   return rewindFrontier(base, boundaries, identity, raw)
 }

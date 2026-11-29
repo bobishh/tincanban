@@ -121,7 +121,7 @@ test("Given authorization write fails during admission, when transaction aborts,
   expect(result.afterProofs).toEqual(result.beforeProofs)
 })
 
-test("Given current snapshot and proof records, when a command commits, then reopening preserves original proofs and catalog", async ({ page }) => {
+test("Given an older snapshot with proof records, when opening it and editing, then reopening preserves original proofs and catalog", async ({ page }) => {
   await page.goto("/")
   const result = await page.evaluate(async () => {
     const { useTincanban } = await import("/src/test/stateFixture.ts")
@@ -144,7 +144,8 @@ test("Given current snapshot and proof records, when a command commits, then reo
     const storage = new WorkspaceStorage()
     await storage.withWorkspaceTransaction(doc.id, transaction => transaction.commitWorkspace(doc, A.save(doc), proofs))
     const column = Object.values(doc.entities).find(entity => entity.kind === "column")!
-    await persistAuthorizedCommand((await storage.loadWorkspaceDoc(doc.id))!.doc, { kind: "createItem", parentId: column.id, title: "Saved edit" }, profile, storage)
+    await tincanban.switchWorkspace(doc.id, storage)
+    await persistAuthorizedCommand(tincanban.getActiveDoc()!, { kind: "createItem", parentId: column.id, title: "Saved edit" }, profile, storage)
     const reopened = new WorkspaceStorage()
     const loaded = (await reopened.loadWorkspaceDoc(doc.id))!.doc
     const authorization = await exportAuthorizations(A.save(loaded))
