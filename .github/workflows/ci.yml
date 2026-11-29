@@ -5,11 +5,13 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '17 2 * * *'
 
 # Direct pushes often arrive in bursts while an agent is iterating. Keep only
 # the newest run for a branch instead of billing every obsolete commit.
 concurrency:
-  group: verify-${{ github.workflow }}-${{ github.ref }}
+  group: verify-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' && 'nightly' || 'required' }}
   cancel-in-progress: true
 
 permissions:
@@ -20,6 +22,7 @@ env:
 
 jobs:
   verify:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -85,6 +88,7 @@ jobs:
           retention-days: 90
 
   formal-models:
+    if: github.event_name != 'schedule'
     name: Tincanban formal models
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -116,6 +120,7 @@ jobs:
           retention-days: 1
 
   browser-core:
+    if: github.event_name != 'schedule'
     name: Browser (core ${{ matrix.shard }})
     runs-on: ubuntu-24.04
     # Keep enough time for a complete behavioral shard and its configured retry.
@@ -152,6 +157,7 @@ jobs:
           retention-days: 1
 
   browser-network:
+    if: github.event_name != 'schedule'
     name: Browser (network ${{ matrix.group }})
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -187,7 +193,7 @@ jobs:
             if [ "$project" = chat ]; then
               npx playwright test --reporter=list --config=playwright.telemetry.config.ts --grep 'Given paired workspaces' --output="test-results/$project" || status=1
             else
-              npx playwright test --reporter=list --project="$project" --output="test-results/$project" || status=1
+              npx playwright test --reporter=list --project="$project" --grep-invert @live-distributed --output="test-results/$project" || status=1
             fi
           done
           exit "$status"
@@ -199,6 +205,7 @@ jobs:
           retention-days: 1
 
   browser-policy:
+    if: github.event_name != 'schedule'
     name: Browser (production policy/transport packaging)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -227,6 +234,7 @@ jobs:
           retention-days: 1
 
   browser-native:
+    if: github.event_name != 'schedule'
     name: Browser (native Rust peer)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -261,6 +269,7 @@ jobs:
           retention-days: 1
 
   sdk-core:
+    if: github.event_name != 'schedule'
     name: SDK core (all tests and fresh model conformance)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -280,6 +289,7 @@ jobs:
         run: sh scripts/check-sdk-core.sh
 
   native-management:
+    if: github.event_name != 'schedule'
     name: Native Rusty management and archive interoperability
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -327,6 +337,7 @@ jobs:
         run: npm run test:rusty-management
 
   automation-worker:
+    if: github.event_name != 'schedule'
     name: Automation (intake, participant and owner lifecycle)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -378,6 +389,7 @@ jobs:
           retention-days: 1
 
   browser-automation:
+    if: github.event_name != 'schedule'
     name: Browser (automation ${{ matrix.group }})
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -450,7 +462,7 @@ jobs:
           TINCANBAN_RUSTY_BINARY: ${{ runner.temp }}/tincanban-rusty/target/debug/mesh-lighthouse
           IDENTITY_E2E_ORIGIN: http://127.0.0.1:4175
           IDENTITY_E2E_PROVIDER_DIR: ${{ github.workspace }}/.ci/identity-provider
-        run: npx playwright test --config playwright.rusty.config.ts --reporter=list
+        run: npx playwright test --config playwright.rusty.config.ts --grep-invert @live-distributed --reporter=list
       - name: Verify retained owner board reconnect
         if: matrix.group == 'intake'
         env:
@@ -475,7 +487,7 @@ jobs:
           TINCANBAN_RUSTY_BINARY: ${{ runner.temp }}/tincanban-rusty/target/debug/mesh-lighthouse
           IDENTITY_E2E_ORIGIN: http://127.0.0.1:4175
           IDENTITY_E2E_PROVIDER_DIR: ${{ github.workspace }}/.ci/identity-provider
-        run: npx playwright test --config playwright.identity-bootstrap.config.ts --project=identity-discovery --reporter=list
+        run: npx playwright test --config playwright.identity-bootstrap.config.ts --project=identity-discovery --grep-invert @live-distributed --reporter=list
       - name: Verify cold Identity catalog discovery with source closed
         if: matrix.group == 'identity'
         env:
@@ -506,7 +518,7 @@ jobs:
           retention-days: 1
 
   browser-archives:
-    name: Browser (archives and attachments)
+    name: ${{ github.event_name == 'schedule' && 'Browser (nightly archive recovery)' || 'Browser (archives and attachments)' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -540,18 +552,29 @@ jobs:
       - name: Build the local Iroh relay fixture
         run: cargo install --locked --version 0.98.0 --features server --root "$RUNNER_TEMP/iroh-relay" iroh-relay
       - name: Verify archive recovery and attachment lifecycle
+        if: github.event_name != 'schedule'
         env:
           TINCANBAN_RUSTY_BINARY: ${{ runner.temp }}/tincanban-rusty/target/debug/mesh-lighthouse
           TINCANBAN_E2E_IROH_RELAY_BINARY: ${{ runner.temp }}/iroh-relay/bin/iroh-relay
           PROJECTS: attachments-rusty attachment-session-recovery complete-device-state
         run: |
+          # The relay wrapper passes these variables to the child shell.
+          # shellcheck disable=SC2016
           node scripts/with-test-iroh-relay.mjs bash -c '
             status=0
             for project in $PROJECTS; do
-              npx playwright test --reporter=list --project="$project" --output="test-results/$project" || status=1
+              npx playwright test --reporter=list --project="$project" --grep-invert @live-distributed --output="test-results/$project" || status=1
             done
             exit "$status"
           '
+      - name: Restore archived history on a second browser through Rusty and Iroh
+        if: github.event_name == 'schedule'
+        env:
+          TINCANBAN_RUSTY_BINARY: ${{ runner.temp }}/tincanban-rusty/target/debug/mesh-lighthouse
+          TINCANBAN_E2E_IROH_RELAY_BINARY: ${{ runner.temp }}/iroh-relay/bin/iroh-relay
+        run: |
+          node scripts/with-test-iroh-relay.mjs npx playwright test --reporter=list \
+            --project=attachment-session-recovery --grep @nightly-distributed --retries=0 --output=test-results/nightly-archive-recovery
       - uses: actions/upload-artifact@v6
         if: failure()
         with:

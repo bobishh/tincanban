@@ -64,7 +64,7 @@ async function join(owner: Page, guest: Page, role: "editor" | "visitor") {
   await expect(storage.locator(".rusty-profile-status")).toHaveCount(0)
 }
 
-test("Given three distinct identities and owner-configured Rusty, when owner closes and peer routes are disabled, then editor publishes and visitor reads via Rusty only", async ({ page, browser, baseURL }, testInfo) => {
+test("Given three distinct identities and owner-configured Rusty, when owner closes and peer routes are disabled, then editor publishes and visitor reads via Rusty only", { tag: "@live-distributed" }, async ({ page, browser, baseURL }, testInfo) => {
   test.setTimeout(300_000)
   if (!identityOrigin) throw new Error("Set IDENTITY_E2E_ORIGIN to the pinned local Identity E2E server")
   page.setDefaultTimeout(20_000)

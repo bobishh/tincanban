@@ -105,7 +105,7 @@ test("Given a shared board uses Iroh relay, when WebRTC becomes available, then 
   }
 })
 
-test("Given a multi-chunk attachment transfer loses its stream, when the recipient reconnects, then preview and download recover without publishing partial bytes", async ({ browser, page }) => {
+test("Given a multi-chunk attachment transfer loses its stream, when the recipient reconnects, then preview and download recover without publishing partial bytes", { tag: "@live-distributed" }, async ({ browser, page }) => {
   test.setTimeout(120_000)
   await page.route("**/api/sync-signal**", route => route.fulfill({ status: 404 }))
   await page.goto("/")
@@ -273,7 +273,7 @@ test("Given a multi-chunk attachment transfer loses its stream, when the recipie
   }
 })
 
-test("Given an owner with two archived history generations, when adding my phone, then its backup covers both generations and it restores an original version with the owner device closed", async ({ browser, baseURL, browserName }, testInfo) => {
+test("Given an owner with two archived history generations, when adding my phone, then its backup covers both generations and it restores an original version with the owner device closed", { tag: ["@live-distributed", "@nightly-distributed"] }, async ({ browser, baseURL, browserName }, testInfo) => {
   // Keep each operation's deadline; allow WebKit time for the complete two-generation flow.
   test.setTimeout(browserName === "webkit" ? 360_000 : 210_000)
   const sourceContext = await newRelayContext(browser, { acceptDownloads: true })

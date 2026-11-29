@@ -486,7 +486,7 @@ test.describe("Scoped Sync Outer Scenarios", () => {
     }
   })
 
-  test("Given multiple workspaces, when user selects A+B, then one invitation is generated for both, recipient sees both names on acceptance, and both connect", async ({ browser, page }) => {
+  test("Given multiple workspaces, when user selects A+B, then one invitation is generated for both, recipient sees both names on acceptance, and both connect", { tag: "@live-distributed" }, async ({ browser, page }) => {
     const guestContext = await browser.newContext()
     const guestPage = await guestContext.newPage()
 

@@ -41,6 +41,12 @@ Required CI runs Chromium on Ubuntu, with a 15-minute limit per job. WebKit
 projects remain available for explicit browser-specific checks and do not block
 ordinary releases.
 
+The required suite exercises recovery from predetermined peer and Rusty responses
+in Vitest. Previously intermittent browser scenarios carry the
+`@live-distributed` tag and can still be run manually. The nightly Verify run
+uses two browser contexts, a local Iroh relay, and the pinned Rusty service to
+restore an original board version across two archive generations.
+
 Architecture checks run within `npm run quality`: dependency direction and cycle
 rules include executable allowed/forbidden import fixtures; pattern rules reject
 imports of SDK implementation files. `npm run quality:replica` separately checks

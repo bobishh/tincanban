@@ -1,19 +1,21 @@
 import "fake-indexeddb/auto"
 import { beforeEach, expect, it, vi } from "vitest"
-import { createDeviceEnrollmentInvite } from "@meta-uber/mesh-pairing"
+import { createDeviceEnrollmentInvite, encodePairingFrame, inspectPairingFrame } from "@meta-uber/mesh-pairing"
 import { bootstrapIdentity, resetIdentityStorageForTest } from "../domain/identity"
 import { createPersonalRoot, registerWorkspaceInRoot } from "../domain/personalRoot"
 import { certHashDefault } from "../domain/proofs"
 import { defaultStorage } from "../storage"
 import { saveIdentityPeerRecovery, readIdentityPeerRecovery } from "./identityPeerRecoveryCatalog"
 import { IdentityPeerRecovery } from "./identityPeerRecovery"
+import { confirmIdentityAuthorityFixture } from "./identityAuthority.testSupport"
 import type { DurableMesh } from "./durableMesh"
+import * as samePersonWorkspace from "./deviceSyncSamePersonWorkspace"
 import type { SyncNode } from "./transport"
 import type { WorkspaceSetStore } from "./workspaceSet"
 
 beforeEach(() => resetIdentityStorageForTest())
 
-async function recoveryFixture(dial = vi.fn(async () => { throw new Error("Peer offline") }),
+async function recoveryFixture(dial = vi.fn<SyncNode["dial"]>(async () => { throw new Error("Peer offline") }),
   read: (id: string) => Promise<Uint8Array> = async () => { throw new Error("Board is not retained") },
   options: Partial<ConstructorParameters<typeof IdentityPeerRecovery>[0]> = {}) {
   const profile = await bootstrapIdentity()
@@ -55,6 +57,42 @@ it("Given a retained P2P source is unreachable, when the user retries loading bo
     expect((await defaultStorage.loadPersonalRoot())?.workspaces.board).toEqual(root.workspaces.board)
     expect(await readIdentityPeerRecovery(profile.identity.personId)).toEqual([{ workspaceId: "board", invite }])
   } finally { await recovery.close() }
+})
+
+it("Given an approved peer closes the stream before replying, when recovery is retried, then forward only a complete approval to board admission", async () => {
+  const approval = Uint8Array.of(1, 2, 3)
+  const read = vi.fn<() => Promise<Uint8Array>>().mockResolvedValueOnce(new Uint8Array())
+    .mockResolvedValueOnce(encodePairingFrame("enroll-approved", "secret", approval))
+  const send = vi.fn<(bytes: Uint8Array) => Promise<void>>(async () => {})
+  const connection = {
+    openStream: async () => ({ send, read, readPairingFrame: read, closeSend: async () => {} }),
+    acceptStream: vi.fn(), close: vi.fn(async () => {}),
+  }
+  const dial = vi.fn<SyncNode["dial"]>(async () => ({ ...connection }))
+  const changed = vi.fn()
+  const { profile, root, invite, recovery } = await recoveryFixture(dial, undefined, { changed })
+  await confirmIdentityAuthorityFixture(root, [profile.certificate])
+  const admit = vi.spyOn(samePersonWorkspace, "receiveApprovedIdentityWorkspace")
+    .mockImplementation(async ({ received }) => {
+      await received?.("board")
+      return "board"
+    })
+  try {
+    await recovery.recover(["board"])
+    expect(admit).not.toHaveBeenCalled()
+    expect(changed).not.toHaveBeenCalled()
+    expect(await readIdentityPeerRecovery(profile.identity.personId)).toEqual([{ workspaceId: "board", invite }])
+
+    await recovery.recover(["board"])
+    expect(dial.mock.calls).toEqual([["remote"], ["remote"]])
+    expect(send.mock.calls.map(([frame]) => inspectPairingFrame(frame).type)).toEqual(["enroll-request", "enroll-request"])
+    expect(admit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ invite, bytes: approval, expectedWorkspaceId: "board" }))
+    expect(changed).toHaveBeenCalledOnce()
+    expect(connection.close).toHaveBeenCalledTimes(2)
+  } finally {
+    admit.mockRestore()
+    await recovery.close()
+  }
 })
 
 it("Given peer history recovery is waiting on an offline device, when saved routes are requested, then restore routes without waiting for that network attempt", async () => {

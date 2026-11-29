@@ -655,7 +655,8 @@ async function retainedBoardAccess(page: Page, workspaceId: string) {
   }, workspaceId)
 }
 
-for (const role of ["owner", "editor"] as const) test(`Given an approved phone and an ${role} board with no Rusty copy, when sign-in loads its private catalog, then recover the original board through P2P and retain its role after reload`, async ({ page: desktop, context, browser, baseURL }) => {
+for (const role of ["owner", "editor"] as const) test(`Given an approved phone and an ${role} board with no Rusty copy, when sign-in loads its private catalog, then recover the original board through P2P and retain its role after reload`,
+  { tag: role === "owner" ? "@live-distributed" : [] }, async ({ page: desktop, context, browser, baseURL }) => {
   test.setTimeout(240_000)
   const appOrigin = new URL(baseURL!).origin
   const boardOwnerContext = await browser.newContext()

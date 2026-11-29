@@ -37,7 +37,7 @@ beforeEach(() => {
   vi.spyOn(workspaceParticipants, "readWorkspaceParticipantGrant").mockImplementation(async (_id, _personId, candidate) => candidate)
 })
 
-async function fixture() {
+async function fixture(initialRole: "editor" | "visitor" = "editor") {
   const owner = await bootstrapIdentity()
   const root = createPersonalRoot(owner, await certHashDefault(owner.certificate))
   const authorityView = await createIdentityAuthorityView(owner.identity,
@@ -79,7 +79,7 @@ async function fixture() {
     return { grant, access: await createBoardStorageAccess(owner, selectedConfig, grant, subject.identity.publicKey,
       async () => authority, async () => {}) }
   }
-  const created = await createAccess(recipient, "editor")
+  const created = await createAccess(recipient, initialRole)
   return { owner, authority, recipient, createAccess, registerGrant, ...created }
 }
 
@@ -158,6 +158,28 @@ test("Given different identities, when editor and visitor receive owner-attested
   expect(reader.writeToken).toBe("")
   expect(parseReplicaConfig(JSON.stringify(reader)).boardAccess?.mode).toBe("read")
   expect(selectBoardStorageAccess(access, "", "editor")).toBeUndefined()
+})
+
+test("Given a visitor connection, when Rusty loses the upgrade reply and the owner retries, then only the accepted editor grant enables writes", async () => {
+  const { owner, authority, recipient, access, registerGrant } = await fixture("visitor")
+  const personId = recipient.identity.personId
+  const reader = selectBoardStorageAccess(access, config.writeToken, "visitor")!
+  await receiveBoardStorageAccess(personId, "board", authority, "visitor", [reader], async () => {}, recipient.identity.publicKey)
+
+  const grant = await createWorkspaceGrant(owner, "board", personId, "editor", 2)
+  const upgrade = () => createBoardStorageAccess(owner, config, grant, recipient.identity.publicKey,
+    async () => authority, async () => {})
+  registerGrant.mockRejectedValueOnce(new Error("Lost Rusty registration acknowledgement"))
+
+  await expect(upgrade()).rejects.toThrow("Lost Rusty registration acknowledgement")
+  expect(await getReplicaConfigurations(personId)).toMatchObject([{ writeToken: "", boardAccess: reader.boardAccess }])
+
+  const writer = selectBoardStorageAccess(await upgrade(), config.writeToken, "editor")!
+  await receiveBoardStorageAccess(personId, "board", authority, "editor", [writer], async () => {}, recipient.identity.publicKey)
+  expect(writer.boardAccess?.authorization.payload.workspaceGrant).toEqual(grant)
+  expect(await getReplicaConfigurations(personId)).toMatchObject([{
+    writeToken: config.writeToken, boardAccess: writer.boardAccess,
+  }])
 })
 
 test("Given an inactive storage connection, when an editor receives a current grant for the same board, then connect with the new grant", async () => {

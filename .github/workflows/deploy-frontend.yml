@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 concurrency:
-  group: tincanban-frontend-production
+  group: tincanban-frontend-production${{ github.event.workflow_run.event == 'schedule' && '-nightly' || '' }}
   cancel-in-progress: true
 
 permissions:

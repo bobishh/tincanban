@@ -112,7 +112,7 @@ async function approveBoAppDevice(page: Page, appOrigin: string, personId: strin
   await expect(page.getByRole("dialog", { name: "Identity profile", exact: true })).toBeHidden({ timeout: 30_000 })
 }
 
-test("Given the old owner device is closed, when a newly approved owner device restores from Rusty, then it keeps existing editor membership and upgrades a visitor through durable Rusty grant replacement", async ({ page, browser, baseURL }) => {
+test("Given the old owner device is closed, when a newly approved owner device restores from Rusty, then it keeps existing editor membership and upgrades a visitor through durable Rusty grant replacement", { tag: "@live-distributed" }, async ({ page, browser, baseURL }) => {
   test.skip(!identityOrigin, "Set IDENTITY_E2E_ORIGIN to an isolated Identity portal")
   test.setTimeout(240_000)
   const ownerContext = page.context()

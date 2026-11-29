@@ -94,6 +94,32 @@ describe("Confirmed ownership delivery", () => {
     } finally { await session.close() }
   })
 
+  it("Given an invitation for two workspaces, when one authenticated batch arrives, then persist both workspace snapshots before acknowledging it", async () => {
+    const payload = new TextEncoder().encode(JSON.stringify([
+      { id: "first", bytes: "AQ" }, { id: "second", bytes: "Ag" },
+    ]))
+    const saved = new Map<string, Uint8Array>()
+    let acknowledged: Map<string, Uint8Array> | undefined
+    const send = vi.fn<DuplexStream["send"]>(async () => { acknowledged = new Map(saved) })
+    const stream = {
+      send, closeSend: vi.fn(async () => {}),
+      read: async () => encodePairingFrame("mesh-durable-batch", "secret", payload),
+    }
+    const connection = {
+      acceptStream: vi.fn<SyncConnection["acceptStream"]>(() => new Promise<never>(() => {})).mockResolvedValueOnce(stream),
+      close: vi.fn(async () => {}), openStream: vi.fn(),
+    }
+    const merge = vi.fn(async (id: string, bytes: Uint8Array) => { saved.set(id, bytes) })
+    const session = liveWorkspaceSetSync(connection, "secret",
+      workspaceSet({ read: vi.fn(), merge, activate: vi.fn() }, ["first", "second"]))
+    try {
+      await vi.waitFor(() => expect(stream.send).toHaveBeenCalledOnce())
+      expect(inspectPairingFrame(stream.send.mock.calls[0]![0]).type).toBe("mesh-durable-ack")
+      expect(acknowledged).toEqual(new Map([["first", Uint8Array.of(1)], ["second", Uint8Array.of(2)]]))
+      expect(merge).toHaveBeenCalledTimes(2)
+    } finally { await session.close() }
+  })
+
   it("waits for a matching receipt instead of treating a sent frame as a durable save", async () => {
     const bytes = new Uint8Array([1, 2, 3])
     let acknowledge!: (bytes: Uint8Array) => void
@@ -524,8 +550,10 @@ describe("rejected document isolation", () => {
     await session.close()
   })
 
-  it("keeps heartbeat and control alive after a rejected document and can accept a later corrected frame", async () => {
-    const error = new WorkspaceChangeRejected("Unsigned workspace change rejected")
+  it.each([
+    { failure: "authorization", error: new WorkspaceChangeRejected("Unsigned workspace change rejected"), reportsRejection: true },
+    { failure: "storage", error: new Error("Storage unavailable"), reportsRejection: false },
+  ])("Given a document $failure failure, when the response is retried, then persist it without interrupting heartbeat and control", async ({ error, reportsRejection }) => {
     const current = Automerge.save(Automerge.from({ id: "workspace" }))
     const changed = Automerge.save(Automerge.from({ id: "workspace", title: "from remote" }))
     const remote = createLiveWorkspaceSession("workspace", "secret")
@@ -554,20 +582,25 @@ describe("rejected document isolation", () => {
     const streams = frames.map(frame => ({ read: async () => frame, send: vi.fn(), closeSend: vi.fn(async () => {}) }))
     let index = 0
     const connection = { acceptStream: async () => streams[index++] ?? new Promise<never>(() => {}), close: vi.fn(async () => {}), openStream: vi.fn(async () => ({send:vi.fn(), closeSend:vi.fn(), read:vi.fn(async () => new Uint8Array())})) }
-    const merge = vi.fn().mockRejectedValueOnce(error).mockResolvedValue(undefined)
-    const session = liveAutomergeWorkspaceSync(connection, "secret", {read:async () => current,merge,activate:vi.fn(),mergeMesh},
+    let saved = current
+    const merge = vi.fn(async (_id: string, candidate: Uint8Array) => { saved = candidate }).mockRejectedValueOnce(error)
+    const session = liveAutomergeWorkspaceSync(connection, "secret", {read:async () => saved,merge,activate:vi.fn(),mergeMesh},
       "workspace","local","remote",reject)
     let ended = false
     void session.done.then(() => { ended = true }, () => { ended = true })
-    await vi.waitFor(() => expect(merge).toHaveBeenCalledTimes(2))
-    expect(reject).toHaveBeenCalledWith(error)
-    expect(ended).toBe(false)
-    expect(connection.close).not.toHaveBeenCalled()
-    expect(inspectPairingFrame(streams[1]!.send.mock.calls[0]![0]).type).toBe("sync-heartbeat-ack")
-    expect(mergeMesh).toHaveBeenCalledWith("workspace",{epoch:2})
-    await expect(session.publish()).resolves.toBeUndefined()
-    await session.close()
-    remote.free?.()
+    try {
+      await vi.waitFor(() => expect(merge).toHaveBeenCalledTimes(2))
+      expect(Automerge.load<{ id: string, title?: string }>(saved).title).toBe("from remote")
+      await vi.waitFor(() => expect(reject.mock.calls).toEqual(reportsRejection ? [[error], [null]] : []))
+      expect(ended).toBe(false)
+      expect(connection.close).not.toHaveBeenCalled()
+      expect(inspectPairingFrame(streams[1]!.send.mock.calls[0]![0]).type).toBe("sync-heartbeat-ack")
+      expect(mergeMesh).toHaveBeenCalledWith("workspace", { epoch: 2 })
+      await expect(session.publish()).resolves.toBeUndefined()
+    } finally {
+      await session.close()
+      remote.free?.()
+    }
   })
 })
 

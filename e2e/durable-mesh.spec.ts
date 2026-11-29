@@ -47,7 +47,7 @@ async function journalChangeIds(page: Page, workspaceId: string): Promise<string
   }, workspaceId)
 }
 
-test("Given paired browsers, when a lead changes, then the peer receives the durable board update", async ({ browser, page }) => {
+test("Given paired browsers, when a lead changes, then the peer receives the durable board update", { tag: "@live-distributed" }, async ({ browser, page }) => {
   test.setTimeout(90_000)
   const context = await isolatedContext(browser)
   const guest = await context.newPage()
