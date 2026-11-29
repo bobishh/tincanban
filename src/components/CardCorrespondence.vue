@@ -28,10 +28,12 @@ const recent = computed(() => [...props.messages].sort((a, b) => (Date.parse(b.d
           <li v-for="source in sources" :key="source.recordId">{{ source.observation.origin }} · {{ source.observation.status }} · {{ source.observation.observedAt }}</li>
         </ul>
       </component>
-      <component :is="compact ? 'section' : 'details'" v-for="source in original" :key="source.anchor" class="paper-letter">
-        <component :is="compact ? 'h4' : 'summary'">Original {{ source.title }}</component>
-        <MarkdownContent class="reading-prose" :data-discussion-field="source.anchor" data-discussion-text :source="source.text" />
-      </component>
+      <template v-if="!compact">
+        <details v-for="source in original" :key="source.anchor" class="paper-letter">
+          <summary>Original {{ source.title }}</summary>
+          <MarkdownContent class="reading-prose" :data-discussion-field="source.anchor" data-discussion-text :source="source.text" />
+        </details>
+      </template>
       <button v-if="!compact && canDiscuss" class="paper-text-button" type="button" @click="emit('discuss', 'correspondence')">Discuss correspondence</button>
     </div>
   </component>

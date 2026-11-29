@@ -13,7 +13,7 @@ const emit = defineEmits<{
   ungroup: [id: string]
   discuss: [block: CardContentBlock]
 }>()
-defineSlots<{ default(props: { block: CardContentBlock }): unknown }>()
+defineSlots<{ default(props: { block: CardContentBlock }): unknown; controls(): unknown }>()
 
 const viewport = useTemplateRef("viewport")
 const unfolded = shallowRef<{ root: string; member?: string }>()
@@ -94,7 +94,7 @@ function figureFor(node: CardCanvasNode): PaperFigure | undefined {
   const figure = props.layout?.folds?.[node.id]
   if (figure === "full") return
   if (figure) return figure
-  if (node.kind === "sheet" || node.kind === "field") return "strip"
+  if (node.kind === "sheet" || node.kind === "field" || node.kind === "history") return "strip"
   if (node.kind === "correspondence") return "envelope"
   if (node.kind === "group" && node.blocks.every(block => block.kind === "file" || block.kind === "sheet")) return "folder"
 }
@@ -172,11 +172,12 @@ defineExpose({ positions: () => [...positions.value.values()] })
   <div class="canvas-navigation">
     <button class="paper-text-button paper-toolbar-button" type="button" aria-label="Zoom out" @click="zoom(0.8)">−</button>
     <button class="paper-text-button paper-toolbar-button" type="button" aria-label="Zoom in" @click="zoom(1.25)">+</button>
-    <button class="paper-text-button paper-toolbar-button" type="button" @click="navigation.reset">Reset view</button>
+    <button class="paper-text-button paper-toolbar-button" type="button" aria-label="Reset view" title="Reset view" @click="navigation.reset">↺</button>
     <select class="paper-toolbar-select" aria-label="Find a block" value="" @change="findBlock">
       <option value="">Find a block</option>
       <option v-for="node in nodes" :key="node.id" :value="node.id">{{ node.title }}</option>
     </select>
+    <slot name="controls" />
   </div>
   <div class="canvas-frame">
     <div ref="viewport" class="canvas-viewport" role="region" aria-label="Card canvas"
@@ -197,7 +198,7 @@ defineExpose({ positions: () => [...positions.value.values()] })
           </div>
           <CanvasPaperSurface :title="node.title" :figure="figure" :unfolded="unfolded?.root === node.id"
             :count="node.kind === 'group' ? node.blocks.length : node.kind === 'correspondence' ? node.count : undefined" @unfold="unfold(node.id)">
-            <CanvasPaperHeading :title="node.title" :can-discuss="canDiscuss && node.kind !== 'group'"
+            <CanvasPaperHeading :title="node.title" :can-discuss="canDiscuss && node.kind !== 'group' && node.kind !== 'history'"
               @discuss="node.kind !== 'group' && emit('discuss', node)" />
             <CanvasPaperBody :node="node" :can-discuss="canDiscuss" :figure-for="figureFor"
               :unfolded-member="unfolded?.root === node.id ? unfolded?.member : undefined"
@@ -212,12 +213,15 @@ defineExpose({ positions: () => [...positions.value.values()] })
 </template>
 
 <style scoped>
-.canvas-navigation { display: flex; gap: var(--space-2); flex-wrap: wrap; }
-.canvas-navigation select { width: auto; max-width: 100%; }
-.canvas-frame { position: relative; font: 400 .75rem/1.5 system-ui, sans-serif; }
+.canvas-navigation { position: relative; z-index: 3; display: flex; gap: var(--space-1); flex-wrap: wrap; padding: var(--space-1) var(--space-2); }
+.canvas-navigation select { width: auto; max-width: 10rem; flex: 1 1 6rem; min-width: 0; }
+@media (max-width: 600px) {
+  .canvas-navigation .paper-toolbar-button { padding-inline: var(--space-2); }
+}
+.canvas-frame { position: relative; flex: 1; min-height: 0; font: 400 .75rem/1.5 system-ui, sans-serif; }
 .canvas-viewport {
   position: relative;
-  height: clamp(320px, 55vh, 560px);
+  height: 100%;
   overflow: clip;
   touch-action: none;
   background-color: #ebe9e0;

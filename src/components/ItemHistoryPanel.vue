@@ -22,9 +22,8 @@ const technicalDetails = (entry: HistoryEntry) => [
 ]
 </script>
 <template>
-        <section class="item-history-panel">
+        <section class="item-history-panel" aria-label="Item history">
           <div class="section-heading detail-section-head">
-            <span class="detail-label">History</span>
             <h3>{{ history.length ? `${history.length} change${history.length === 1 ? '' : 's'}` : "No recorded history" }}</h3>
           </div>
           <div v-if="history.length" class="item-history-list">

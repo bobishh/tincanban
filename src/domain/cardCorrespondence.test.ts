@@ -39,9 +39,11 @@ it("deduplicates emails and deliveries across description and configured fields"
   const grouped = groupCardCorrespondence([
     { anchor: "narrative", title: "Description", text },
     { anchor: "some-field", title: "Imported", text: `Manual notes\n\n${text}` },
+    { anchor: "source", title: "Source text", text: "Saved." },
   ])
   expect(grouped.messages).toHaveLength(1)
   expect(grouped.deliveries).toBe(1)
-  expect(grouped.original).toHaveLength(2)
+  expect(grouped.original).toHaveLength(3)
+  expect(grouped.visibleText.get("source")).toBe("")
   expect(grouped.visibleText.get("some-field")).toBe("Manual notes")
 })

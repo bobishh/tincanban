@@ -432,6 +432,7 @@ function saveProfile(draft: { name?: string; avatarData?: string | null; revisio
       :move-to-column="moveCardToColumn" :archived="Boolean(selectedItem && isItemArchived(selectedItem))"
       :narrative="selectedItem ? cardNotes(selectedItem) : ''"
       :narrative-field-id="activeBoard?.cardPresentation?.narrativeFieldId"
+      :title-field-ids="activeBoard?.cardPresentation?.titleFieldIds"
       :read-only="!canEditItems"
       :item-saving="savingItem"
       :default-preview="cardDefaultPreview(selectedItem)"

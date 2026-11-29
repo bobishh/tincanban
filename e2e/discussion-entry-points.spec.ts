@@ -82,13 +82,14 @@ test("Given configured metadata selection spanning fields, when Discuss then cap
   await expect(item.locator("mark")).toContainText("Remote Europe")
 })
 
-test("Given board text, when clicking opens details then selecting company opens a quoted discussion", async ({ page }) => {
+test("Given board text, when clicking opens details then selecting a visible field opens a quoted discussion", async ({ page }) => {
   const item = await board(page)
   await item.getByRole("button", { name: "Close detail", exact: true }).click()
   await page.locator(".item-card .card-main > strong").filter({ hasText: "Reedsy" }).click()
   await expect(item).toBeVisible()
-  const company = item.getByText("Reedsy", { exact: true })
-  const bounds = (await company.boundingBox())!
+  await expect(item.locator(".configured-card-fields").getByText("Reedsy", { exact: true })).toHaveCount(0)
+  const location = item.getByText("Remote Europe", { exact: true })
+  const bounds = (await location.boundingBox())!
   await page.mouse.move(bounds.x + 1, bounds.y + bounds.height / 2)
   await page.mouse.down()
   await page.mouse.move(bounds.x + bounds.width - 1, bounds.y + bounds.height / 2, { steps: 8 })
@@ -96,10 +97,10 @@ test("Given board text, when clicking opens details then selecting company opens
   await expect(page.locator(".board-drag-preview")).toHaveCount(0)
   await page.getByRole("button", { name: "Discuss selection", exact: true }).click()
   const discussion = page.getByRole("dialog", { name: /^Discussion/ })
-  await expect(discussion.locator(".draft-reference")).toContainText("Reedsy")
+  await expect(discussion.locator(".draft-reference")).toContainText("Remote Europe")
   await discussion.locator(".draft-reference button").first().click()
   await expect(item).toBeVisible()
-  await expect(item.locator(".configured-card-fields mark")).toHaveText("Reedsy")
+  await expect(item.locator(".configured-card-fields mark")).toHaveText("Remote Europe")
   await expect(item.getByRole("button", { name: "Discuss", exact: true })).toHaveCount(0)
 })
 
@@ -165,10 +166,10 @@ test("Given window controls, when maximize restore and cycle then fixed SVG cont
   const controls = item.locator(".spatial-controls")
   await expect(controls.locator("button svg")).toHaveCount(2)
   await expect(controls).toHaveText("")
-  await item.getByRole("button", { name: "Maximize window", exact: true }).click()
+  await item.getByRole("button", { name: "Open full-screen canvas", exact: true }).click()
   const heading = item.locator(".spatial-heading")
   expect(await heading.evaluate(el => el.scrollHeight <= el.clientHeight)).toBe(true)
-  await item.getByRole("button", { name: "Restore window size", exact: true }).click()
+  await item.getByRole("button", { name: "Exit full-screen canvas", exact: true }).click()
   await discussObject(page, item)
   const discussion = page.getByRole("dialog", { name: /^Discussion/ })
   await expect(discussion.getByRole("textbox", { name: "Message", exact: true })).toBeFocused()

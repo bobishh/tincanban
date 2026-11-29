@@ -6,13 +6,16 @@ import ScrollFrame from "./ScrollFrame.vue"
 
 const props = withDefaults(defineProps<{
   windowId: string; workspaceId: string; title: string; ariaLabel?: string; closeLabel?: string; resizeLabel?: string; initialWidth?: number; initialHeight?: number; framed?: boolean; busy?: boolean; modal?: boolean
+  fullView?: { open: string; close: string }
 }>(), { initialWidth: 620, initialHeight: 620, closeLabel: "Close", modal: false })
 const emit = defineEmits<{ close: [] }>()
 const host = ensureWindowHost()
 const root = ref<HTMLElement | null>(null)
 const descriptor = shallowRef<WindowDescriptor | null>(null)
 const duplicate = ref(false)
-const maximized = ref(false)
+const maximized = defineModel<boolean>("maximized", { default: false })
+const fullViewOpen = computed(() => Boolean(props.fullView && maximized.value))
+const sizeLabel = computed(() => maximized.value ? props.fullView?.close ?? "Restore window size" : props.fullView?.open ?? "Maximize window")
 const geometryAnimating = ref(false)
 let restored: WindowGeometry | null = null
 let deferredFocusFrame = 0
@@ -24,7 +27,7 @@ const style = computed(() => {
   return { left: `${g.x}px`, top: `${g.y}px`, width: `${g.width}px`, height: `${g.height}px`, zIndex: entry.z }
 })
 function register() {
-  if (descriptor.value) unregisterSpatialWindow(descriptor.value)
+  release()
   if (!root.value) return
   descriptor.value = registerSpatialWindow(props.workspaceId, props.windowId, root.value, {
     x: Math.max(12, (window.innerWidth - props.initialWidth) / 2), y: 80,
@@ -47,6 +50,12 @@ function register() {
     })
   }
 }
+function release() {
+  if (!descriptor.value) return
+  if (props.fullView && restored) updateWindowGeometry(descriptor.value, restored)
+  unregisterSpatialWindow(descriptor.value)
+  restored = null
+}
 function raise() { if (descriptor.value) raiseWindow(descriptor.value) }
 function start(event: PointerEvent, resize = false) {
   if (event.button !== 0 || (!resize && (event.target as HTMLElement).closest("button, a, input, textarea, [data-discussion-text]"))) return
@@ -64,7 +73,7 @@ function move(event: PointerEvent) {
     ? { ...gesture.initial, width: gesture.initial.width + dx, height: gesture.initial.height + dy }
     : { ...gesture.initial, x: gesture.initial.x + dx, y: gesture.initial.y + dy })
 }
-function end() { gesture = null; if (descriptor.value) saveWindowGeometry(descriptor.value) }
+function end() { if (!gesture) return; gesture = null; if (descriptor.value) saveWindowGeometry(descriptor.value) }
 function arrow(event: KeyboardEvent, resize = false) {
   if (event.target !== event.currentTarget || !descriptor.value || maximized.value) return
   const delta = event.shiftKey ? 40 : 10
@@ -82,13 +91,12 @@ function resizeViewport() {
   if (!descriptor.value) return
   updateWindowGeometry(descriptor.value, maximized.value ? { x: 12, y: 12, width: window.innerWidth, height: window.innerHeight } : descriptor.value.geometry)
 }
-function maximize() {
+watch(maximized, expanded => {
   if (!descriptor.value) return
   geometryAnimating.value = true
-  if (maximized.value && restored) updateWindowGeometry(descriptor.value, restored)
-  else { restored = { ...descriptor.value.geometry }; updateWindowGeometry(descriptor.value, { x: 12, y: 12, width: window.innerWidth, height: window.innerHeight }) }
-  maximized.value = !maximized.value
-}
+  if (expanded) { restored = { ...descriptor.value.geometry }; resizeViewport(); geometryAnimating.value = true }
+  else if (restored) { updateWindowGeometry(descriptor.value, restored); restored = null }
+})
 function containModalTab(event: KeyboardEvent) {
   if (event.key !== "Tab" || !props.modal || !root.value) return false
   const targets = [...root.value.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')]
@@ -105,23 +113,28 @@ function keydown(event: KeyboardEvent) {
   if (deferredFocusFrame) { cancelAnimationFrame(deferredFocusFrame); deferredFocusFrame = 0 }
   if (containModalTab(event)) return
   if (event.altKey && event.code === "Backquote") { event.preventDefault(); cycleSpatialWindow(props.workspaceId, event.shiftKey) }
-  else if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing) { event.stopPropagation(); if (!props.busy) emit("close") }
+  else if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing) {
+    event.stopPropagation()
+    if (props.busy) return
+    if (fullViewOpen.value) maximized.value = false
+    else emit("close")
+  }
 }
 onMounted(() => { register(); window.addEventListener("resize", resizeViewport); root.value?.focus() })
-watch(() => [props.windowId, props.workspaceId], () => { maximized.value = false; restored = null; register() })
-onBeforeUnmount(() => { window.removeEventListener("resize", resizeViewport); if (deferredFocusFrame) cancelAnimationFrame(deferredFocusFrame); if (descriptor.value) unregisterSpatialWindow(descriptor.value) })
+watch(() => [props.windowId, props.workspaceId], () => { maximized.value = false; register() })
+onBeforeUnmount(() => { window.removeEventListener("resize", resizeViewport); if (deferredFocusFrame) cancelAnimationFrame(deferredFocusFrame); release() })
 </script>
 
 <template>
   <Teleport :to="host">
     <Transition name="window" @before-enter="showEnteringElement" @before-leave="hideLeavingElement">
-    <section v-if="!duplicate" ref="root" class="dialog spatial-window" :class="{ 'spatial-geometry-motion': geometryAnimating }" role="dialog" :aria-label="ariaLabel ?? title" :aria-modal="modal ? 'true' : undefined" tabindex="-1"
+    <section v-if="!duplicate" ref="root" class="dialog spatial-window" :class="{ 'spatial-geometry-motion': geometryAnimating, 'spatial-full-view': fullViewOpen }" role="dialog" :aria-label="ariaLabel ?? title" :aria-modal="modal ? 'true' : undefined" tabindex="-1"
       :data-window-id="windowId" :style="style" @pointerdown.capture="raise" @focusin="raise" @keydown="keydown">
       <header class="spatial-titlebar" tabindex="0" :aria-label="`Move ${title}: arrow keys`" :title="title"
         @pointerdown="start($event)" @pointermove="move" @pointerup="end" @pointercancel="end" @lostpointercapture="end" @keydown="arrow($event)">
         <div class="spatial-heading"><slot name="header"><strong>{{ title }}</strong></slot></div>
         <div class="spatial-controls">
-          <button class="icon-button spatial-maximize" type="button" :aria-label="maximized ? 'Restore window size' : 'Maximize window'" :title="maximized ? 'Restore window size' : 'Maximize window'" @click="maximize"><svg viewBox="0 0 24 24" aria-hidden="true"><path v-if="maximized" d="M8 8h12v12H8zM4 16V4h12v4" /><rect v-else x="4" y="4" width="16" height="16" /></svg></button>
+          <button class="icon-button spatial-maximize" :class="{ 'spatial-full-view-button': fullView }" type="button" :aria-label="sizeLabel" :title="sizeLabel" @click="maximized = !maximized"><svg viewBox="0 0 24 24" aria-hidden="true"><path v-if="maximized" d="M8 8h12v12H8zM4 16V4h12v4" /><rect v-else x="4" y="4" width="16" height="16" /></svg></button>
           <button class="icon-button" type="button" :aria-label="closeLabel" title="Close window" :disabled="busy" @click="emit('close')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
         </div>
       </header>
@@ -150,6 +163,10 @@ onBeforeUnmount(() => { window.removeEventListener("resize", resizeViewport); if
 .spatial-controls svg, .spatial-resize svg { display: block; width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .spatial-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; animation: panel-appear var(--motion-panel) var(--motion-ease); }
 .spatial-body-framed { display: flex; flex-direction: column; padding: var(--space-4); overflow: hidden; }
+.spatial-full-view .spatial-body-framed { padding: 0; }
+.spatial-full-view :deep(.scroll-frame-viewport) { padding: 0; overflow: clip; }
+.spatial-full-view :deep(.scroll-frame-content) { height: 100%; }
+.spatial-full-view :deep(.scroll-frame-track) { display: none; }
 @media (max-width: 768px) { .spatial-window { --surface-padding: var(--space-4); } }
 .spatial-resize { position: absolute; bottom: 0; right: 0; width: 44px; height: 44px; padding: var(--space-4) var(--space-1) var(--space-1) var(--space-4); background: transparent; border: 0; color: var(--muted, #666); cursor: nwse-resize; touch-action: none; user-select: none; }
 .spatial-resize:disabled { visibility: hidden; }
@@ -163,7 +180,7 @@ onBeforeUnmount(() => { window.removeEventListener("resize", resizeViewport); if
   }
   .spatial-titlebar { cursor: default; }
   .spatial-resize { display: none; }
-  .spatial-controls .spatial-maximize { display: none; }
+  .spatial-controls .spatial-maximize:not(.spatial-full-view-button) { display: none; }
 }
 </style>
 

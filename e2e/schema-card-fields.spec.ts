@@ -1,7 +1,7 @@
 import { expect, test } from "./support/coverage"
 
 for (const width of [1440, 390]) {
-  test(`Given a configured board at ${width}px, when literal and structured fields are edited, then ordered schema fields choose compact or full rows`, async ({ page }, testInfo) => {
+  test(`Given a configured board at ${width}px, when literal and structured fields are edited, then short values stay in view and long values open on demand`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 900 })
     await page.goto("/")
     await page.getByRole("button", { name: "Open workspaces" }).click()
@@ -39,7 +39,10 @@ for (const width of [1440, 390]) {
     const detail = page.getByRole("dialog", { name: "Item overview", exact: true })
     await expect(detail).toContainText('{"decision": not JSON, just text')
     await expect(detail.getByText("Source snapshot", { exact: true })).toHaveCount(0)
-    await expect(detail.locator("pre").filter({ hasText: '"approved":false' })).toBeVisible()
+    const payload = detail.locator("pre").filter({ hasText: '"approved":false' })
+    await expect(payload).toBeHidden()
+    await detail.locator("summary").filter({ hasText: /^Payload$/ }).click()
+    await expect(payload).toBeVisible()
     expect(await page.evaluate(() => (window as Window & { unwanted?: boolean }).unwanted)).toBeUndefined()
     await detail.getByRole("button", { name: "Edit", exact: true }).click()
     const edit = page.getByRole("dialog", { name: "Edit item", exact: true })
@@ -50,9 +53,11 @@ for (const width of [1440, 390]) {
     await page.reload()
     await page.getByRole("button", { name: "Open Release checklist", exact: true }).click()
     const restoredDetail = page.getByRole("dialog", { name: "Item overview", exact: true })
-    await expect(restoredDetail).toContainText("Release readiness notes")
-    const grid = restoredDetail.locator(".configured-card-fields")
-    const fields = grid.locator(".configured-card-field")
+    const source = restoredDetail.getByText(/^Release readiness notes/)
+    await expect(source).toBeHidden()
+    await restoredDetail.locator("summary").filter({ hasText: /^Source text$/ }).click()
+    await expect(source).toBeVisible()
+    const fields = restoredDetail.locator(".configured-card-field")
     await expect(fields).toHaveCount(4)
     const rendered = await fields.evaluateAll(elements => elements.map(element => ({ title: element.querySelector("dt")?.textContent, wide: element.classList.contains("configured-card-field-wide") })))
     const schemaOrder = await page.evaluate(async () => {
@@ -61,10 +66,8 @@ for (const width of [1440, 390]) {
       const app = useTincanban()
       return projectBoardSchema(app.getActiveDoc()!, app.activeBoard.value!.id).fields.map(field => field.title)
     })
-    expect(rendered.map(field => field.title)).toEqual(schemaOrder)
+    expect(rendered.map(field => field.title)).toEqual(["Summary", ...schemaOrder.filter(title => title !== "Summary")])
     expect(Object.fromEntries(rendered.map(field => [field.title, field.wide]))).toEqual({ "Source text": true, Payload: true, Snippet: true, Summary: false })
-    const gridColumnCount = await grid.evaluate(element => getComputedStyle(element).gridTemplateColumns.trim().split(/\s+/).length)
-    expect(gridColumnCount).toBe(width === 390 ? 1 : 2)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     if (width === 1440) await page.screenshot({ path: testInfo.outputPath("release-checklist-detail.png") })
   })
@@ -124,8 +127,8 @@ for (const width of [1440, 390]) {
 
     await page.getByRole("button", { name: "Open Release checklist", exact: true }).click()
     const detail = page.getByRole("dialog", { name: "Item overview", exact: true })
-    const grid = detail.locator(".configured-card-fields")
-    const fields = grid.locator(".configured-card-field")
+    const grid = detail.locator(".passport-fields")
+    const fields = detail.locator(".configured-card-field")
     await expect(fields).toHaveCount(10)
     const rendered = await fields.evaluateAll(elements => elements.map(element => ({
       id: element.getAttribute("data-field-id"),
@@ -140,7 +143,11 @@ for (const width of [1440, 390]) {
       return projectBoardSchema(app.getActiveDoc()!, board.id).fields
         .filter(field => field.title !== "Unassigned").map(field => ({ id: field.id, title: field.title }))
     })
-    expect(rendered.map(({ id, title }) => ({ id, title }))).toEqual(schemaOrder)
+    const longFields = new Set(["Payload", "Snippet", "Release notes"])
+    expect(rendered.map(({ id, title }) => ({ id, title }))).toEqual([
+      ...schemaOrder.filter(field => !longFields.has(field.title)),
+      ...schemaOrder.filter(field => longFields.has(field.title)),
+    ])
     expect(Object.fromEntries(rendered.map(field => [field.title, field.wide]))).toEqual({
       Owner: false, Payload: true, Snippet: true, "Release notes": true, "Ticket count": false,
       Published: false, Target: false, "Source URL": true, Deadline: false, Kickoff: false,
@@ -152,11 +159,10 @@ for (const width of [1440, 390]) {
     await expect(grid.getByText("Production", { exact: true })).toBeVisible()
     const link = grid.locator('[data-field-id]').filter({ has: page.getByText("Source URL", { exact: true }) }).locator("a")
     await expect(link).toHaveAttribute("href", longUrl)
-    await expect(grid.locator('[data-field-id]').filter({ has: page.getByText("Release notes", { exact: true }) }).locator("a")).toHaveAttribute("href", "https://example.test/smoke")
+    await detail.locator("summary").filter({ hasText: /^Release notes$/ }).click()
+    await expect(detail.getByRole("link", { name: "smoke run", exact: true })).toHaveAttribute("href", "https://example.test/smoke")
     expect(await grid.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
-    const gridColumnCount = await grid.evaluate(element => getComputedStyle(element).gridTemplateColumns.trim().split(/\s+/).length)
-    expect(gridColumnCount).toBe(width === 390 ? 1 : 2)
     if (width === 1440) {
       await page.getByRole("button", { name: "Dismiss notice" }).click()
       await page.waitForTimeout(400)

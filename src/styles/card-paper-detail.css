@@ -10,7 +10,6 @@
 }
 .paper-text-button:hover { background: var(--soft); }
 
-.paper-tab[aria-pressed="true"] { background: #e7e1ce; box-shadow: inset 0 -2px #595445; }
 .paper-toolbar-button { min-height: var(--control-size-compact); padding: var(--space-1) var(--space-3); }
 .paper-toolbar-select {
   min-height: var(--control-size-compact);

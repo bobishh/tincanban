@@ -9,7 +9,7 @@ import type { Item, FieldDefinition, Column, WorkspaceDocumentV2 } from "../doma
 import type { HistoryEntry } from "../domain/historyTypes"
 import CardStageStrip from "./CardStageStrip.vue"
 import type { CardStageButton } from "../domain/cardStageButtons"
-import ItemHistoryControl from "./ItemHistoryControl.vue"
+import ItemHistoryPanel from "./ItemHistoryPanel.vue"
 import CardContentLayout from "./CardContentLayout.vue"
 import { displayFieldValue } from "../domain/cardPresentation"
 import { groupCardCorrespondence } from "../domain/cardCorrespondence"
@@ -36,6 +36,7 @@ const props = defineProps<{
   archived?: boolean
   narrative: string
   narrativeFieldId?: string
+  titleFieldIds?: string[]
   subitems: Item[]
   fields: FieldDefinition[]
   documents?: Document[]
@@ -73,6 +74,9 @@ const emit = defineEmits<{
   (e: "updateMarkdown", item: Item, markdown: string): void
 }>()
 const draft = shallowRef<CardPaperDraft>()
+const canvasOpen = shallowRef(false)
+const canvasAdding = shallowRef(false)
+const historyOpen = shallowRef(false)
 const canvasLayout = computed(() => readCardCanvas(props.item))
 const intakeSources = computed(() => Object.values(props.workspaceDocument?.entities ?? {}).flatMap(entity =>
   entity.kind === "application_source" && entity.placement.parentId === props.item.id && !entity.archivedAt
@@ -104,30 +108,38 @@ const ungroupedFiles = computed(() => {
 })
 
 const configuredFields = computed(() => props.fields.filter(field =>
-  field.id !== props.narrativeFieldId && !field.archivedAt && displayFieldValue(field, presentedItem.value.values[field.id])))
-const sheetFields = computed(() => configuredFields.value.filter(field => {
+  field.id !== props.narrativeFieldId && !field.archivedAt && displayFieldValue(field, presentedItem.value.values[field.id]).trim()))
+const titleFields = computed(() => configuredFields.value.filter(field => {
+  const value = displayFieldValue(field, presentedItem.value.values[field.id]).trim()
+  return props.titleFieldIds?.includes(field.id) && props.item.title.split(" — ").includes(value)
+}))
+const detailFields = computed(() => configuredFields.value.filter(field => !titleFields.value.includes(field)))
+const sheetFields = computed(() => detailFields.value.filter(field => {
   if (field.valueType !== "text") return false
   const value = displayFieldValue(field, presentedItem.value.values[field.id])
   return value.length >= 160 || value.includes("\n") || Boolean(field.format && field.format !== "plain")
 }))
-const passportFields = computed(() => configuredFields.value.filter(field => !sheetFields.value.includes(field)))
-const groupedFields = computed(() => new Set(canvasLayout.value?.groups.flatMap(group => group.blocks)))
-const listFields = computed(() => props.fields.filter(field => !groupedFields.value.has(cardFieldBlockId(field.id))))
+const passportFields = computed(() => detailFields.value.filter(field => !sheetFields.value.includes(field)))
 const previewFields = computed(() => configuredFields.value.map(field => ({ id: cardFieldBlockId(field.id), title: field.title })))
+const hasCorrespondence = computed(() => Boolean(correspondence.value.messages.length || correspondence.value.deliveries || intakeSources.value.length))
+const hasHistory = computed(() => Boolean(props.history?.length || props.historyHasMore || props.historyError || props.historyLoading))
 
 const blocks = computed<CardContentBlock[]>(() => {
   const content: CardContentBlock[] = []
-  if (visibleNarrative.value) content.push({ id: "description", title: "Description", kind: "description" })
-  if (configuredFields.value.length) content.push({ id: "fields", title: "Details", kind: "fields", count: passportFields.value.length })
-  for (const field of sheetFields.value) content.push({ id: cardFieldBlockId(field.id), title: field.title, kind: "field", field })
+  if (visibleNarrative.value.trim()) content.push({ id: "description", title: "Description", kind: "description" })
+  if (passportFields.value.length) content.push({ id: "fields", title: "Details", kind: "fields", count: passportFields.value.length })
+  if (hasCorrespondence.value)
+    content.push({ id: "correspondence", title: "Correspondence", kind: "correspondence", count: correspondence.value.messages.length })
   for (const document of documents.value) {
     const color = stickyColor(document.kind)
     content.push({ id: `document:${document.id}`, title: document.title,
       kind: color ? "sticky" : document.kind === sheetKind ? "sheet" : "file", document, color })
   }
-  if (correspondence.value.messages.length || correspondence.value.deliveries || intakeSources.value.length)
-    content.push({ id: "correspondence", title: "Correspondence", kind: "correspondence", count: correspondence.value.messages.length })
-  content.push({ id: "files", title: "Files", kind: "files" }, { id: "subitems", title: "Subitems", kind: "subitems" })
+  if (ungroupedFiles.value.length || !props.readOnly) content.push({ id: "files", title: "Files", kind: "files", count: ungroupedFiles.value.length })
+  if (props.subitems.length || !props.readOnly) content.push({ id: "subitems", title: "Subitems", kind: "subitems", count: props.subitems.length })
+  for (const field of sheetFields.value) content.push({ id: cardFieldBlockId(field.id), title: field.title, kind: "field", field })
+  if (hasHistory.value)
+    content.push({ id: "history", title: "History", kind: "history" })
   return content
 })
 
@@ -143,7 +155,10 @@ async function saveContentLayout(value: CardCanvas, expected: CardCanvas | null)
 
 function editPaper(document: Document) {
   draft.value = { id: document.id, title: document.title, content: document.content ?? "", color: stickyColor(document.kind) }
+  if (canvasOpen.value) canvasAdding.value = true
 }
+
+function closePaperEditor() { draft.value = undefined; canvasAdding.value = false }
 
 async function savePaperDraft(paper: CardPaperDraft) {
   if (paper.id) await props.execute?.({ kind: "patchDocument", documentId: paper.id, title: paper.title,
@@ -158,62 +173,54 @@ function discuss(block: CardContentBlock) { props.discussBlock?.(props.item.id, 
 </script>
 
 <template>
-  <SpatialWindow :window-id="`item:${item.id}`" :workspace-id="props.workspaceId ?? 'local'" :title="item.title" aria-label="Item overview" close-label="Dismiss" framed @close="emit('close')">
+  <SpatialWindow v-model:maximized="canvasOpen" :full-view="{ open: 'Open full-screen canvas', close: 'Exit full-screen canvas' }" :window-id="`item:${item.id}`" :workspace-id="props.workspaceId ?? 'local'" :title="item.title" aria-label="Item overview" close-label="Dismiss" framed @close="emit('close')">
       <template #header>
       <div class="detail-head" :data-discussion-item="item.id">
         <div>
-          <h2 data-discussion-field="title">{{ item.title }}</h2>
+          <h2 data-discussion-field="title" :data-discussion-aliases="titleFields.map(field => field.id).join(' ') || undefined" tabindex="-1">{{ item.title }}</h2>
         </div>
         <div class="detail-head-actions">
           <button class="button button-small" type="button" :disabled="readOnly" @click="emit('edit', item)">Edit</button>
-          <ItemHistoryControl v-if="history !== undefined" :item-id="item.id" :item-title="item.title" :workspace-id="workspaceId ?? 'local'" :history="history" :verified-people="historyNames" :read-only="readOnly"
-            :history-loading="historyLoading" :history-error="historyError" :history-notice="historyNotice" :history-has-more="historyHasMore"
-            :restore-saving="restoreSaving" :restore-error="restoreError" :restore-notice="restoreNotice"
-            @restore-version="emit('restoreVersion', $event)" @load-earlier-history="emit('loadEarlierHistory')" />
         </div>
       </div>
 
       </template>
-    <section class="detail-dialog" :data-discussion-item="item.id">
-      <div class="detail-actions-row" data-detail-actions>
+    <section class="detail-dialog" :class="{ 'detail-canvas-open': canvasOpen }" :data-discussion-item="item.id">
+      <div v-if="!canvasOpen" class="detail-actions-row" data-detail-actions>
         <div class="detail-stages-row" data-detail-stages>
           <CardStageStrip :item="item" :columns="columns" :buttons="cardStageButtons" :read-only="readOnly" :move="moveToColumn" />
         </div>
-        <QuickNoteForm
-          :model-value="quickNote"
-          :saving="noteSaving"
-          :error="noteError"
-          :read-only="readOnly"
-          @update:model-value="emit('update:quickNote', $event)"
-          @save="emit('saveNote')"
-        />
       </div>
       <div class="detail-layout" data-detail-layout>
         <div class="detail-primary" data-detail-primary role="region" aria-label="Item content">
-          <CardContentLayout :key="item.id" :blocks="blocks" :layout="canvasLayout" :focus-notes="focusNotes" :preview-fields="previewFields" :default-preview="defaultPreview ?? []"
+          <CardContentLayout :key="item.id" :canvas-open="canvasOpen" :blocks="blocks" :layout="canvasLayout" :focus-notes="focusNotes" :preview-fields="previewFields" :default-preview="defaultPreview ?? []"
             :save="!readOnly && execute ? saveContentLayout : undefined"
-            :can-discuss="Boolean(discussBlock)" @discuss="discuss">
-            <template v-if="!readOnly && execute" #actions>
-              <div v-if="!draft" class="paper-create">
-                <button class="paper-text-button" type="button" @click="draft = { title: '', content: '', color: 'yellow' }">Add sticky note</button>
-                <button class="paper-text-button" type="button" @click="draft = { title: '', content: '' }">Add Markdown sheet</button>
+            :can-discuss="Boolean(discussBlock)" @discuss="discuss" @reveal-list="canvasOpen = false">
+            <template v-if="!readOnly && execute" #actions="{ inCanvas }">
+              <div>
+                <button v-if="inCanvas" class="paper-text-button" type="button" aria-label="Add content" :aria-pressed="canvasAdding" @click="canvasAdding = !canvasAdding">+</button>
+                <div v-if="!inCanvas || canvasAdding" :class="{ 'canvas-add-panel': inCanvas }">
+                  <div v-if="!draft" class="paper-create">
+                    <button class="paper-text-button" type="button" @click="draft = { title: '', content: '', color: 'yellow' }">Add sticky note</button>
+                    <button class="paper-text-button" type="button" @click="draft = { title: '', content: '' }">Add Markdown sheet</button>
+                    <template v-if="inCanvas">
+                      <slot name="documents" :files="[]" mode="add" />
+                      <button class="paper-text-button" type="button" :disabled="itemSaving" @click="emit('addSubitem', item.id)">+ Add subitem</button>
+                    </template>
+                  </div>
+                  <CardPaperEditor v-else :draft="draft" :save="savePaperDraft" :archive="archivePaper" @close="closePaperEditor" />
+                </div>
               </div>
-              <CardPaperEditor v-else :draft="draft" :save="savePaperDraft" :archive="archivePaper" @close="draft = undefined" />
             </template>
             <template #default="{ block, compact }">
               <div v-if="block.kind === 'description'" class="detail-section" :class="{ 'canvas-detail-section': compact }" :data-discussion-field="narrativeFieldId">
-                <div v-if="!compact" class="detail-block-heading">
-                  <span class="detail-label">Description</span>
-                  <button v-if="discussBlock" class="button button-small button-quiet" type="button" aria-label="Discuss Description" @click="discuss(block)">Discuss</button>
-                </div>
                 <MarkdownContent class="detail-copy reading-prose" data-discussion-field="narrative" data-discussion-text :source="visibleNarrative" :editable-tasks="!readOnly && visibleNarrative === narrative" @task-toggle="emit('updateMarkdown', item, $event)" />
               </div>
-              <section v-else-if="block.kind === 'fields' || block.kind === 'field'" class="detail-section detail-configured-fields"
-                :class="{ 'canvas-detail-section': compact }" aria-label="Configured fields">
-                <span v-if="block.kind === 'fields' && !compact" class="detail-label">Details</span>
-                <CardFields :fields="block.kind === 'field' ? [block.field] : compact ? passportFields : listFields" :item="presentedItem" :compact="compact" :passport="compact && block.kind === 'fields'"
-                  :discuss="!compact && discussBlock ? fieldId => discussBlock?.(item.id, fieldId) : undefined" />
-              </section>
+              <CardFields v-else-if="block.kind === 'fields'" :fields="passportFields" :item="presentedItem" passport />
+              <component :is="compact ? 'section' : 'details'" v-else-if="block.kind === 'field'" class="card-reading-field">
+                <summary v-if="!compact">{{ block.title }}</summary>
+                <CardFields :fields="[block.field]" :item="presentedItem" hide-labels />
+              </component>
               <CardPaperBlock v-else-if="block.kind === 'sticky' || block.kind === 'sheet'" :document="block.document" :anchor="block.id"
                 :color="block.color" :compact="compact" :can-edit="!readOnly && Boolean(execute)" :can-discuss="Boolean(discussBlock)"
                 @edit="editPaper(block.document)" @discuss="discuss(block)" />
@@ -225,16 +232,19 @@ function discuss(block: CardContentBlock) { props.discussBlock?.(props.item.id, 
                 <button v-if="!compact && discussBlock" class="paper-text-button" type="button" @click="discuss(block)">Discuss file</button>
               </section>
               <section v-else-if="block.kind === 'files'" data-discussion-field="files" data-discussion-text>
-                <slot name="documents" :files="ungroupedFiles" :mode="compact ? 'add' : 'all'" />
-                <button v-if="!compact && discussBlock" class="button button-small button-quiet" type="button" aria-label="Discuss Files" @click="discuss(block)">Discuss files</button>
+                <slot name="documents" :files="ungroupedFiles" :mode="ungroupedFiles.length ? 'all' : 'add'" />
               </section>
+              <component :is="compact ? 'div' : 'details'" v-else-if="block.kind === 'history'" class="card-reading-field" @toggle="historyOpen = ($event.currentTarget as HTMLDetailsElement).open">
+                <summary v-if="!compact">History</summary>
+                <ItemHistoryPanel v-if="compact || historyOpen" :history="history ?? []" :verified-people="historyNames" :read-only="readOnly"
+                  :history-loading="historyLoading" :history-error="historyError" :history-notice="historyNotice" :history-has-more="historyHasMore"
+                  :restore-saving="restoreSaving" :restore-error="restoreError" :restore-notice="restoreNotice"
+                  @restore-version="emit('restoreVersion', $event)" @load-earlier-history="emit('loadEarlierHistory')" />
+              </component>
               <section v-else class="detail-section detail-subsection" :class="{ 'canvas-detail-section': compact }" data-discussion-field="subitems" data-discussion-text>
                 <div class="section-heading detail-section-head">
-                  <div>
-                    <span v-if="!compact" class="detail-label">Subitems</span>
-                    <h3>{{ subitems.length ? `${subitems.length} subitems` : "No subitems" }}</h3>
-                  </div>
-                  <button class="button button-small" type="button" :disabled="readOnly || itemSaving" @click="emit('addSubitem', item.id)">+ Add subitem</button>
+                  <h3 v-if="subitems.length && !compact">Subitems</h3>
+                  <button v-if="!readOnly" class="button button-small" type="button" :disabled="itemSaving" @click="emit('addSubitem', item.id)">+ Add subitem</button>
                 </div>
                 <div v-if="subitems.length" class="subitem-list">
                   <div v-for="sub in subitems" :key="sub.id" class="subitem-row">
@@ -242,22 +252,23 @@ function discuss(block: CardContentBlock) { props.discussBlock?.(props.item.id, 
                     <button class="button button-small button-quiet" type="button" :aria-label="`Move ${sub.title}`" :disabled="readOnly" @click="emit('startMove', sub)">Move</button>
                   </div>
                 </div>
-                <button v-if="!compact && discussBlock" class="button button-small button-quiet" type="button" aria-label="Discuss Subitems" @click="discuss(block)">Discuss subitems</button>
               </section>
             </template>
           </CardContentLayout>
-          <slot name="discussion" />
+          <slot v-if="!canvasOpen" name="discussion" />
         </div>
       </div>
 
-      <div class="dialog-actions dialog-actions-split">
+      <QuickNoteForm v-if="!canvasOpen && !readOnly" :model-value="quickNote" :saving="noteSaving" :error="noteError"
+        @update:model-value="emit('update:quickNote', $event)" @save="emit('saveNote')" />
+      <div v-if="!canvasOpen" class="dialog-actions dialog-actions-split">
         <button v-if="archived" class="button button-small" type="button" :disabled="readOnly" @click="emit('restoreItem', item.id)">Restore item</button>
         <button v-else class="button button-danger" type="button" :disabled="readOnly" @click="emit('archiveItem', item.id)">Archive item</button>
         <div class="dialog-action-group">
           <button class="button button-quiet" type="button" aria-label="Close detail" @click="emit('close')">Close detail</button>
         </div>
       </div>
-      <p v-if="archiveError" class="form-error reading-explanation" role="alert">{{ archiveError }}</p>
+      <p v-if="!canvasOpen && archiveError" class="form-error reading-explanation" role="alert">{{ archiveError }}</p>
     </section>
   </SpatialWindow>
 </template>
@@ -266,7 +277,12 @@ function discuss(block: CardContentBlock) { props.discussBlock?.(props.item.id, 
 <style src="../styles/card-paper-detail.css"></style>
 <style scoped>
 .paper-create { display: flex; flex-wrap: wrap; gap: var(--space-3); }
-.detail-block-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.canvas-add-panel { position: absolute; inset-block-start: 100%; inset-inline-end: var(--space-2); width: min(330px, calc(100% - var(--space-4))); max-height: 60dvh; overflow: auto; padding: var(--space-2); border: 1px solid var(--line); background: var(--panel); }
+.canvas-add-panel :deep(.documents-section) { margin: 0; }
+.card-reading-field { min-width: 0; }
+.card-reading-field > summary { padding: var(--space-2) 0; font-weight: 650; cursor: pointer; }
+.detail-canvas-open { height: 100%; padding: 0; }
+.detail-canvas-open .detail-layout, .detail-canvas-open .detail-primary { display: flex; flex: 1; min-height: 0; }
 .canvas-detail-section { padding: 0; }
 .detail-subsection:not(.canvas-detail-section) { padding-top: var(--space-4); }
 .detail-section-head { margin-bottom: var(--space-3); }

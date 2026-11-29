@@ -40,7 +40,8 @@ export function createSourceHighlighter(setState: (state: string) => void) {
     clear()
     const update = () => {
       if (!owner.isConnected) return
-      const sources = [...owner.querySelectorAll<HTMLElement>(`[data-discussion-field="${CSS.escape(anchor.fieldId!)}"][data-discussion-text]`)]
+      const id = CSS.escape(anchor.fieldId!)
+      const sources = [...owner.querySelectorAll<HTMLElement>(`[data-discussion-field="${id}"][data-discussion-text], [data-discussion-aliases~="${id}"]`)]
       const source = (anchor.selection && sources.find(candidate =>
         "start" in resolveAnchorSelection(candidate.textContent ?? "", anchor.selection!))) || sources[0]
       if (!source) { setState(`Source unavailable${anchor.selection ? ` · ${anchor.selection.exact}` : ""}`); return }

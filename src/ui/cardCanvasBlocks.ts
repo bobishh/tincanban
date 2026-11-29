@@ -4,7 +4,7 @@ import type { Document } from "../types"
 import type { FieldDefinition } from "../domain/entitySchemas"
 
 export type CardContentBlock = { id: string; title: string; count?: number } & (
-  { kind: "description" | "files" | "subitems" | "fields" | "correspondence" } |
+  { kind: "description" | "files" | "subitems" | "fields" | "correspondence" | "history" } |
   { kind: "field"; field: FieldDefinition } |
   { kind: "sticky" | "sheet" | "file"; document: Document; color?: NoteColor }
 )

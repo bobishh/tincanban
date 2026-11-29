@@ -49,6 +49,17 @@ export function groupCardCorrespondence(sources: CardTextSource[]) {
     for (const message of result.messages) messages.set(message.id, message)
     for (const delivery of result.deliveries) deliveries.add(delivery)
   }
+  const comparable = (text: string) => text.trim().replace(/\s+/g, " ")
+  const bodies = new Set([...messages.values()].map(message => comparable(message.text)).filter(Boolean))
+  const envelopes = new Set([...messages.values()].map(message =>
+    comparable(`### Email: ${message.title} From: ${message.from} Date: ${message.date} ${message.text}`)))
+  for (const source of sources) {
+    if (visibleText.has(source.anchor)) continue
+    const text = comparable(source.text)
+    if (!envelopes.has(text) && (source.anchor === "narrative" || !bodies.has(text))) continue
+    original.push(source)
+    visibleText.set(source.anchor, "")
+  }
   return { messages: [...messages.values()], deliveries: deliveries.size, original, visibleText }
 }
 

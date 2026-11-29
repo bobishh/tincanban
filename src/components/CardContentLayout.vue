@@ -5,6 +5,7 @@ import { groupCardBlocks, type CardContentBlock } from "../ui/cardCanvasBlocks"
 import CardCanvas from "./CardCanvas.vue"
 
 const props = defineProps<{
+  canvasOpen: boolean
   blocks: CardContentBlock[]
   layout?: Layout
   focusNotes?: boolean
@@ -13,13 +14,10 @@ const props = defineProps<{
   save?: (value: Layout, expected: Layout | null) => Promise<void>
   canDiscuss?: boolean
 }>()
-const emit = defineEmits<{ discuss: [block: CardContentBlock] }>()
-defineSlots<{ default(props: { block: CardContentBlock; compact: boolean }): unknown; actions(): unknown }>()
+const emit = defineEmits<{ discuss: [block: CardContentBlock]; revealList: [] }>()
+defineSlots<{ default(props: { block: CardContentBlock; compact: boolean }): unknown; actions(props: { inCanvas: boolean }): unknown }>()
 
 const root = useTemplateRef<HTMLElement>("root")
-const view = ref<"list" | "canvas">(
-  !props.focusNotes && props.layout && typeof window !== "undefined" && window.matchMedia("(min-width: 641px) and (pointer: fine)").matches ? "canvas" : "list",
-)
 const draft = shallowRef<Layout>()
 const expected = shallowRef<Layout | null>(null)
 const canvas = useTemplateRef<{ positions: () => CanvasPosition[] }>("canvas")
@@ -28,11 +26,11 @@ const groupName = ref("")
 const saving = ref(false)
 const error = ref("")
 const layout = computed(() => draft.value ?? props.layout)
-const canvasBlocks = computed(() => props.blocks.filter(block => block.kind !== "fields" || block.count))
+const canvasBlocks = computed(() => props.blocks.filter(block => block.kind !== "files" && (block.kind !== "subitems" || block.count)))
 const nodes = computed(() => groupCardBlocks(canvasBlocks.value, layout.value?.groups ?? []))
 const listNodes = computed(() => {
   const arranged = groupCardBlocks(props.blocks, props.layout?.groups ?? [])
-  return arranged.filter(node => node.kind !== "file" && node.kind !== "field")
+  return arranged.filter(node => node.kind !== "file")
 })
 const ungrouped = computed(() => nodes.value.filter(node => node.kind !== "group"))
 const preview = computed(() => layout.value?.preview ?? props.defaultPreview)
@@ -43,7 +41,7 @@ const previewOptions = computed(() => [
 const appearanceOptions = computed(() => nodes.value.flatMap(node => node.kind === "group" ? [node, ...node.blocks] : [node]))
 
 async function revealNotes() {
-  view.value = "list"
+  emit("revealList")
   await nextTick()
   const note = root.value?.querySelector<HTMLElement>("[data-paper-color] summary")
   note?.focus({ preventScroll: true })
@@ -137,22 +135,9 @@ function useBoardDefaults() {
 </script>
 
 <template>
-  <div ref="root" class="card-content-layout" data-card-content-layout @tincanban:reveal-source="view = 'list'" @tincanban:reveal-notes="revealNotes">
-    <div class="card-content-toolbar">
-      <div class="card-content-views" role="group" aria-label="Card view">
-        <button class="paper-text-button paper-tab" type="button" :aria-pressed="view === 'list'" @click="view = 'list'">List</button>
-        <button class="paper-text-button paper-tab" type="button" :aria-pressed="view === 'canvas'" @click="view = 'canvas'">Canvas</button>
-      </div>
-      <div v-if="draft" class="card-content-views">
-        <button class="button button-small button-quiet" type="button" :disabled="saving" @click="cancel">Cancel layout</button>
-        <button class="button button-small" type="button" :disabled="saving" @click="saveLayout">Save layout</button>
-      </div>
-      <button v-else-if="save && view === 'canvas'" class="paper-text-button paper-toolbar-button" type="button" @click="begin">Edit layout</button>
-    </div>
-    <slot name="actions" />
-    <p v-if="draft" class="canvas-save-status" role="status">{{ saving ? "Saving layout…" : error }}</p>
+  <div ref="root" class="card-content-layout" :class="{ 'card-content-full': canvasOpen }" data-card-content-layout @tincanban:reveal-source="emit('revealList')" @tincanban:reveal-notes="revealNotes">
 
-    <div v-if="view === 'list'" class="card-content-list">
+    <section v-if="!canvasOpen" class="card-content-list" aria-label="Card details">
       <template v-for="node in listNodes" :key="node.id">
         <section v-if="node.kind === 'group'" class="card-list-group">
           <h3>{{ node.title }}</h3>
@@ -162,14 +147,24 @@ function useBoardDefaults() {
         </section>
         <slot v-else :block="node" :compact="false" />
       </template>
-    </div>
+      <slot name="actions" :in-canvas="false" />
+    </section>
 
     <CardCanvas v-else ref="canvas" :nodes="nodes" :layout="layout" :editing="Boolean(draft)" :busy="saving" :can-discuss="canDiscuss"
       @move="move" @ungroup="ungroup" @discuss="emit('discuss', $event)">
       <template #default="{ block }"><slot :block="block" :compact="true" /></template>
+      <template #controls>
+        <template v-if="draft">
+          <button class="paper-text-button" type="button" :disabled="saving" @click="cancel">Cancel layout</button>
+          <button class="paper-text-button" type="button" :disabled="saving" @click="saveLayout">Save layout</button>
+        </template>
+        <button v-else-if="save" class="paper-text-button paper-toolbar-button" type="button" @click="begin">Edit layout</button>
+        <slot name="actions" :in-canvas="true" />
+      </template>
     </CardCanvas>
 
-    <div v-if="draft && view === 'canvas'" class="card-layout-settings">
+    <div v-if="draft && canvasOpen" class="card-layout-settings">
+      <p class="canvas-save-status" role="status">{{ saving ? "Saving layout…" : error }}</p>
       <fieldset :disabled="saving">
         <legend>On the board card</legend>
         <label v-for="block in previewOptions" :key="block.id" class="card-layout-choice">
@@ -212,15 +207,13 @@ function useBoardDefaults() {
 
 <style scoped>
 .card-content-layout, .card-content-list { display: grid; gap: var(--space-2); min-width: 0; }
-.card-content-toolbar, .card-content-views { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
-.card-content-toolbar { justify-content: space-between; }
-.card-content-views { gap: 0; }
-.card-content-views [aria-pressed] { min-height: var(--control-size-compact); padding: var(--space-1) var(--space-3); }
-.canvas-save-status { font-size: var(--text-sm, 0.875rem); min-height: 1lh; margin: 0; }
+.card-content-full { display: flex; flex: 1; flex-direction: column; min-height: 0; gap: 0; }
+.canvas-save-status { grid-column: 1 / -1; font-size: var(--text-sm, 0.875rem); margin: 0; }
+.canvas-save-status:empty { display: none; }
 .card-list-group { border-inline-start: 1px solid var(--line); padding-inline-start: var(--space-3); }
 .card-list-group h3 { margin: 0; }
 .card-list-member { padding-block: var(--space-2); }
-.card-layout-settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: var(--space-3); }
+.card-layout-settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: var(--space-3); max-height: 36dvh; overflow: auto; padding: var(--space-2); }
 .card-layout-settings fieldset { min-width: 0; }
 .card-layout-settings button { margin-block-start: var(--space-2); }
 .card-layout-choice, .card-layout-group-name { display: flex; align-items: center; gap: var(--space-2); padding-block: var(--space-1); }
