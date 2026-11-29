@@ -373,7 +373,7 @@ class ReceivedHistoryBaselineRepository {
           baselineId: captured.baselineId, admittedChanges: 0, encodedBytes: 0,
           ...(historyProgress?.transitionId ? { transitionId: historyProgress.transitionId,
             transitionPreviousBaselineId: historyProgress.transitionPreviousBaselineId } : {}) })
-        advanceWorkspaceRevision(transaction, workspaceId, activationRevision)
+        advanceWorkspaceRevision(transaction, workspaceId, { projection: "clear" }, activationRevision)
         await done
         ensureActivationCurrent()
       } catch (error) {
@@ -449,7 +449,7 @@ class ReceivedHistoryBaselineRepository {
       if (archive.priorFrontier) transaction.objectStore("frontiers").put(structuredClone(archive.priorFrontier))
       if (archive.priorHistoryProgress) transaction.objectStore("historyProgress").put(structuredClone(archive.priorHistoryProgress))
       else transaction.objectStore("historyProgress").delete(workspaceId)
-      advanceWorkspaceRevision(transaction, workspaceId)
+      advanceWorkspaceRevision(transaction, workspaceId, { projection: "clear" })
       await done
       this.ensureCurrent()
     } catch (error) {

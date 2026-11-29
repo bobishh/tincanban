@@ -350,23 +350,33 @@ export class WorkspaceStorage extends StorageTransactionAccess {
     if (admitted) return admitted
     await traceStorageRead(trace, "received-history", () => this.ensureReceivedHistory(workspaceId, trace))
     const incremental = await traceStorageRead(trace, "delta-document", () => this.delta.loadDocument(workspaceId, reusable))
-    if (incremental) return { doc: incremental.doc, heads: incremental.heads }
-    const snapshot = await traceStorageRead(trace, "snapshot-read", () => readWorkspaceSnapshot(workspaceId))
-    if (snapshot) this.inMemory.snapshots.set(workspaceId, snapshot)
+    if (incremental && !incremental.frontier.invalidated) return { doc: incremental.doc, heads: incremental.heads }
+    return this.loadJournalProjection(workspaceId, reusable, trace, incremental)
+  }
 
-    const changes = await traceStorageRead(trace, "journal-read", () => this.listChanges(workspaceId))
-    if (!snapshot && changes.length === 0) return null
-    let doc = await traceStorageRead(trace, "automerge-load", () => snapshot
-      ? this.decodeSnapshot(snapshot, reusable) : Automerge.init<WorkspaceDocumentV2>(), { bytes: snapshot?.bytes.byteLength ?? 0 })
+  private async loadJournalProjection(workspaceId: string, reusable?: Automerge.Doc<WorkspaceDocumentV2>, trace?: StorageReadTrace,
+    incremental?: { doc: Automerge.Doc<WorkspaceDocumentV2>; basis: StoredWorkspaceSnapshot }): Promise<LoadedWorkspaceDocument | null> {
+    // The verified delta chain already opened the saved projection. Additional
+    // legacy journal rows still need to be considered when admission was reset.
+    const snapshot = incremental?.basis ?? await traceStorageRead(trace, "snapshot-read", () => readWorkspaceSnapshot(workspaceId))
+    if (snapshot && !incremental) this.inMemory.snapshots.set(workspaceId, snapshot)
+
+    let doc: Automerge.Doc<WorkspaceDocumentV2> | undefined
     try {
-      doc = await traceStorageRead(trace, "journal-replay", () => replayAdmittedJournal(doc, changes,
+      doc = incremental?.doc
+      const changes = await traceStorageRead(trace, "journal-read", () => this.listChanges(workspaceId))
+      if (!snapshot && changes.length === 0) return null
+      const projection = doc ?? await traceStorageRead(trace, "automerge-load", () => snapshot
+        ? this.decodeSnapshot(snapshot, reusable) : Automerge.init<WorkspaceDocumentV2>(), { bytes: snapshot?.bytes.byteLength ?? 0 })
+      doc = projection
+      doc = await traceStorageRead(trace, "journal-replay", () => replayAdmittedJournal(projection, changes,
         snapshot?.causalEvidence, snapshot?.receivedHistory?.excludedLocalChangeHashes),
       { changeCount: changes.length, bytes: changes.reduce((total, change) => total + change.bytes.byteLength, 0) })
       const heads = Automerge.getHeads(doc).sort()
       this.rememberDocument(workspaceId, doc)
       return { doc, heads }
     } catch (error) {
-      try { Automerge.free(doc) } catch { /* Preserve the read error if the native instance already failed. */ }
+      if (doc) try { Automerge.free(doc) } catch { /* Preserve the read error if the native instance already failed. */ }
       throw error
     }
   }

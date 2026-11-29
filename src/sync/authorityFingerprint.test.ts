@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { canonicalAuthorityJson, workspaceAuthorityFingerprint } from "./authorityFingerprint"
+import { authorityValidationFingerprint, canonicalAuthorityJson, matchesWorkspaceAdmissionAuthority, workspaceAuthorityFingerprint } from "./authorityFingerprint"
 import type { WorkspaceAuthorityRecord, WorkspaceMeshCredential } from "./peerStore"
 
 const credential = (): WorkspaceMeshCredential => ({
@@ -116,4 +116,21 @@ describe("workspace authority fingerprint", () => {
     conflict.ownerPersonId = "conflicting-owner"
     expect(fingerprint(credential(), conflict)).not.toBe(fingerprint())
   })
+})
+
+it("Given the same signed authority, when the store materializes an empty succession list, then only equivalent inputs may reuse admission", () => {
+  const signedGenesis = { payload: { scopeId: "board-a" }, signature: "genesis-signature" }
+  const prior = { ...authority(), catalog: {}, scopeAuthoritySnapshot: { genesis: signedGenesis } }
+  const current = { ...prior, catalog: undefined, scopeAuthoritySnapshot: { genesis: signedGenesis, successionTransfers: [] } }
+  const admission = (record: object) => canonicalAuthorityJson({
+    authority: { currentEpoch: 1 }, credential: authorityValidationFingerprint(record),
+  })
+
+  expect(matchesWorkspaceAdmissionAuthority(admission(prior), admission(current))).toBe(true)
+  expect(matchesWorkspaceAdmissionAuthority(admission(prior), admission({
+    ...current, scopeAuthoritySnapshot: { ...current.scopeAuthoritySnapshot, successionTransfers: [{ claim: "transfer" }] },
+  }))).toBe(false)
+  expect(matchesWorkspaceAdmissionAuthority(admission(prior), admission({
+    ...current, catalog: { deviceRevocations: [{ record: "revoked-device" }] },
+  }))).toBe(false)
 })

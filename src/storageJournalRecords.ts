@@ -215,15 +215,28 @@ export function writeLocalJournal(workspaceId: string, journal: LocalJournal): v
   memoryJournals.set(workspaceId, saved)
 }
 
-/** Advance CAS freshness while retaining the last recovery activation until replacement or deletion. */
-export function advanceWorkspaceRevision(transaction: IDBTransaction, workspaceId: string, revision: string = crypto.randomUUID(),
-  projection: Pick<StoredWorkspaceRevision, "projectionOwner" | "startupAdmission"> = {}) {
+type WorkspaceRevisionUpdate =
+  | { projection: "preserve" }
+  | { projection: "clear" }
+  | { projection: "replace"; owner?: string; admission?: WorkspaceStartupAdmission }
+
+/** Advance CAS freshness. Every writer states what it proved about the saved projection. */
+export function advanceWorkspaceRevision(transaction: IDBTransaction, workspaceId: string, update: WorkspaceRevisionUpdate,
+  revision: string = crypto.randomUUID()) {
   const store = transaction.objectStore("revisions")
-  const request = store.get(workspaceId) as IDBRequest<{ recoveryId?: string } | undefined>
+  const request = store.get(workspaceId) as IDBRequest<StoredWorkspaceRevision | undefined>
   request.onsuccess = () => {
-    const recoveryId = request.result?.recoveryId
-    store.put({ id: workspaceId, workspaceId, revision, ...(recoveryId ? { recoveryId } : {}),
-      ...projection })
+    const current = request.result
+    const next: StoredWorkspaceRevision = { id: workspaceId, workspaceId, revision }
+    if (current?.recoveryId) next.recoveryId = current.recoveryId
+    if (update.projection === "preserve") {
+      next.projectionOwner = current?.projectionOwner
+      next.startupAdmission = current?.startupAdmission
+    } else if (update.projection === "replace") {
+      next.projectionOwner = update.owner
+      next.startupAdmission = update.admission
+    }
+    store.put(next)
   }
 }
 

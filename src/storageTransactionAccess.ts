@@ -25,6 +25,7 @@ export interface WorkspaceTransactionContext {
   readonly capturedBaselineId: string | null
   loadWorkspaceDoc(): Promise<LoadedWorkspaceDocument | null>
   loadCausalEvidence(): Promise<StoredCausalEvidence | null>
+  listChanges(): ReturnType<StorageTransactionAccess["listChanges"]>
   getVerifiedReceivedHistoryBaseline(): ReturnType<StorageTransactionAccess["getVerifiedReceivedHistoryBaseline"]>
   readDeltaFrontier(): ReturnType<StorageTransactionAccess["readDeltaFrontier"]>
   readDeltaWorkspace(): ReturnType<StorageTransactionAccess["readDeltaWorkspace"]>
@@ -127,6 +128,7 @@ export abstract class StorageTransactionAccess extends StorageHistoryAccess {
       capturedBaselineId: state.basis.baselineId,
       loadWorkspaceDoc: () => { assertLive(); return this.loadWorkspaceDoc(state.workspaceId) },
       loadCausalEvidence: () => { assertLive(); return this.loadCausalEvidence(state.workspaceId) },
+      listChanges: () => { assertLive(); return this.listChanges(state.workspaceId) },
       getVerifiedReceivedHistoryBaseline: () => {
         assertLive()
         return this.historyProgressForRead(state.workspaceId).then(progress =>
@@ -231,7 +233,9 @@ export abstract class StorageTransactionAccess extends StorageHistoryAccess {
       this.assertBasisMatches(revision?.revision ?? null, frontier ?? null,
         snapshot?.receivedHistory?.baselineId ?? null, basis)
       if (frontier) transaction.objectStore("frontiers").put({ ...frontier, invalidated: true })
-      advanceWorkspaceRevision(transaction, workspaceId, nextRevision)
+      // Keep the last admitted projection as a candidate. Startup checks its
+      // authority hash after the cross-store mutation completes.
+      advanceWorkspaceRevision(transaction, workspaceId, { projection: "preserve" }, nextRevision)
     } catch (error) {
       transaction.abort()
       await completion.catch(() => undefined)

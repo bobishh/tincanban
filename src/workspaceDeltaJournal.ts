@@ -200,8 +200,8 @@ export class WorkspaceDeltaJournal {
       const admission = currentStartupAdmission(revision, expected)
       const nextAdmission = admission && admission.basisHash === expected.basisHash
         ? { ...admission, heads: next.heads } : undefined
-      advanceWorkspaceRevision(transaction, expected.workspaceId, undefined,
-        { projectionOwner: revision?.projectionOwner, startupAdmission: nextAdmission })
+      advanceWorkspaceRevision(transaction, expected.workspaceId,
+        { projection: "replace", owner: revision?.projectionOwner, admission: nextAdmission })
     } catch (error) {
       transaction.abort()
       await done.catch(() => undefined)
@@ -252,8 +252,8 @@ export class WorkspaceDeltaJournal {
       transaction.objectStore("frontiers").put(frontier)
       const admission = currentStartupAdmission(revision, frontier)
       const nextAdmission = admission ? { ...admission, basisHash: frontier.basisHash } : undefined
-      advanceWorkspaceRevision(transaction, basis.workspaceId, nextRevision,
-        { projectionOwner: revision?.projectionOwner, startupAdmission: nextAdmission })
+      advanceWorkspaceRevision(transaction, basis.workspaceId,
+        { projection: "replace", owner: revision?.projectionOwner, admission: nextAdmission }, nextRevision)
     }
     await done
     return installed
@@ -319,7 +319,7 @@ function startupProjectionMatches(basis: StoredWorkspaceSnapshot, frontier: Work
     return Array.isArray(heads) && sameHeads(heads, basis.heads)
   }
   const admission = currentStartupAdmission(revision, frontier)
-  return !frontier.invalidated && admission?.basisHash === frontier.basisHash &&
+  return admission?.basisHash === frontier.basisHash &&
     frontier.basisSavedAt === basis.savedAt && sameHeads(frontier.basisHeads, basis.heads)
 }
 

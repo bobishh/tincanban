@@ -3,10 +3,10 @@ import type { WorkspaceDocumentV2 } from "./domain/model"
 import type { WorkspaceChangeAuthorization } from "./sync/workspaceChangeProofStore"
 import { StorageDeltaRepository } from "./storageDeltaRepository"
 import type { StoredWorkspaceDelta, WorkspaceDeltaFrontier } from "./workspaceDeltaJournal"
-import { openWorkspaceJournal, readWorkspaceSnapshot, readWorkspaceBasisSnapshot, readLocalJournalReference, updateLocalJournal, writeLocalJournal,
+import { openWorkspaceJournal, readWorkspaceSnapshot, readWorkspaceBasisSnapshot, readLocalJournalReference, updateLocalJournal,
   requestResult, transactionDone, type StoredWorkspaceSnapshot, type StoredCausalEvidence, type StoredChange, type StoredHistoryProgress } from "./storageJournal"
 import { cloneCausalEvidence, extendRawEvidence } from "./causalEvidence"
-import { sha256Base64Url } from "./domain/identityCrypto"
+import { canonicalizeJson, sha256Base64Url } from "./domain/identityCrypto"
 import { advanceWorkspaceRevision, HISTORY_ACTIVE_BYTE_LIMIT, HISTORY_ACTIVE_CHANGE_LIMIT,
   type StoredWorkspaceRevision, type WorkspaceStartupAdmission } from "./storageJournalRecords"
 
@@ -32,7 +32,7 @@ async function localHistoryProgress(workspaceId: string): Promise<StoredHistoryP
   const encodedBytes = baselineId ? HISTORY_ACTIVE_BYTE_LIMIT : Math.min(HISTORY_ACTIVE_BYTE_LIMIT,
     journal.changes.reduce((total, change) => Math.min(HISTORY_ACTIVE_BYTE_LIMIT, total + Math.floor(change.bytesBase64.length * 3 / 4)), 0))
   const row: StoredHistoryProgress = { id: workspaceId, workspaceId, baselineId, admittedChanges, encodedBytes }
-  writeLocalJournal(workspaceId, { ...journal, historyProgress: row })
+  updateLocalJournal(workspaceId, current => ({ ...current, historyProgress: row, revision: crypto.randomUUID() }))
   return structuredClone(row)
 }
 
@@ -59,23 +59,34 @@ export abstract class StorageDeltaAccess {
 
   /** Saves work already verified under the workspace lock. Only validated delta writes carry it forward. */
   async rememberStartupAdmission(workspaceId: string, revision: string,
-    admission: Pick<WorkspaceStartupAdmission, "policy" | "authorityHash" | "heads" | "needsReview">): Promise<void> {
+    admission: Pick<WorkspaceStartupAdmission, "policy" | "authorityHash" | "heads" | "needsReview">,
+    validatedFrontier?: WorkspaceDeltaFrontier): Promise<void> {
     if (typeof indexedDB === "undefined") return
     const [snapshot, frontier] = await Promise.all([readWorkspaceBasisSnapshot(workspaceId), this.delta.frontier(workspaceId)])
-    if (!snapshot || snapshot.receivedHistory || frontier?.invalidated) return
+    if (!snapshot || snapshot.receivedHistory) return
+    if (frontier?.invalidated && (!validatedFrontier || canonicalizeJson(frontier) !== canonicalizeJson(validatedFrontier))) return
     const startupAdmission: WorkspaceStartupAdmission = { ...admission, projectionHash: await sha256Base64Url(snapshot.bytes),
       ...(frontier && frontier.heads.join() === admission.heads.join()
         ? { basisHash: frontier.basisHash } : {}) }
-    await this.rememberRevisionProjection(workspaceId, revision, { startupAdmission })
+    await this.rememberRevisionProjection(workspaceId, revision, { startupAdmission }, validatedFrontier)
   }
 
   protected async rememberRevisionProjection(workspaceId: string, revision: string,
-    projection: Pick<StoredWorkspaceRevision, "projectionOwner" | "startupAdmission">): Promise<void> {
-    const transaction = (await openWorkspaceJournal()).transaction("revisions", "readwrite")
+    projection: Pick<StoredWorkspaceRevision, "projectionOwner" | "startupAdmission">,
+    validatedFrontier?: WorkspaceDeltaFrontier): Promise<void> {
+    const transaction = (await openWorkspaceJournal()).transaction(
+      validatedFrontier ? ["revisions", "frontiers"] : "revisions", "readwrite")
     const done = transactionDone(transaction)
     const store = transaction.objectStore("revisions")
     const row = await requestResult(store.get(workspaceId)) as StoredWorkspaceRevision | undefined
-    if (row?.revision === revision) store.put({ ...row, ...projection })
+    if (row?.revision === revision && validatedFrontier) {
+      const frontiers = transaction.objectStore("frontiers")
+      const current = await requestResult(frontiers.get(workspaceId)) as WorkspaceDeltaFrontier | undefined
+      if (current && canonicalizeJson(current) === canonicalizeJson(validatedFrontier)) {
+        frontiers.put({ ...current, invalidated: false })
+        store.put({ ...row, ...projection })
+      }
+    } else if (row?.revision === revision) store.put({ ...row, ...projection })
     await done
   }
 
@@ -130,7 +141,7 @@ export abstract class StorageDeltaAccess {
     await lookupDone
     if (validHistoryProgress(existing, workspaceId)) return structuredClone(existing)
 
-    const transaction = database.transaction(["historyProgress", "snapshots", "changes", "revisions", "frontiers"], "readwrite")
+    const transaction = database.transaction(["historyProgress", "snapshots", "changes", "revisions"], "readwrite")
     const done = transactionDone(transaction)
     const [saved, snapshot] = await Promise.all([
       requestResult(transaction.objectStore("historyProgress").get(workspaceId)) as Promise<StoredHistoryProgress | undefined>,
@@ -163,10 +174,7 @@ export abstract class StorageDeltaAccess {
     const row: StoredHistoryProgress = { id: workspaceId, workspaceId, baselineId,
       admittedChanges, encodedBytes }
     transaction.objectStore("historyProgress").put(row)
-    advanceWorkspaceRevision(transaction, workspaceId)
-    const frontierStore = transaction.objectStore("frontiers")
-    const frontierRequest = frontierStore.get(workspaceId) as IDBRequest<WorkspaceDeltaFrontier | undefined>
-    frontierRequest.onsuccess = () => { if (frontierRequest.result) frontierStore.put({ ...frontierRequest.result, invalidated: true }) }
+    advanceWorkspaceRevision(transaction, workspaceId, { projection: "preserve" })
     await done
     return structuredClone(row)
   }
@@ -195,13 +203,12 @@ export abstract class StorageDeltaAccess {
         if (existingTransition) return { ...current }
         const next = { ...current, historyProgress: { ...progress, transitionId, transitionPreviousBaselineId: previousBaselineId } }
         next.revision = crypto.randomUUID()
-        if (next.frontier) next.frontier = { ...next.frontier, invalidated: true }
         return next
       })
       return result
     }
     const database = await openWorkspaceJournal()
-    const transaction = database.transaction(["historyProgress", "revisions", "frontiers"], "readwrite")
+    const transaction = database.transaction(["historyProgress", "revisions"], "readwrite")
     const done = transactionDone(transaction)
     const current = await requestResult(transaction.objectStore("historyProgress").get(workspaceId)) as StoredHistoryProgress | undefined
     if (current?.transitionId !== undefined && !valid(current.transitionId)) {
@@ -225,10 +232,7 @@ export abstract class StorageDeltaAccess {
     if (!existingTransition) {
       transaction.objectStore("historyProgress").put({ ...current, transitionId,
         transitionPreviousBaselineId: previousBaselineId })
-      advanceWorkspaceRevision(transaction, workspaceId)
-      const frontiers = transaction.objectStore("frontiers")
-      const frontier = frontiers.get(workspaceId) as IDBRequest<WorkspaceDeltaFrontier | undefined>
-      frontier.onsuccess = () => { if (frontier.result) frontiers.put({ ...frontier.result, invalidated: true }) }
+      advanceWorkspaceRevision(transaction, workspaceId, { projection: "preserve" })
     }
     await done
     return { transitionId, previousBaselineId }
@@ -246,13 +250,12 @@ export abstract class StorageDeltaAccess {
         delete completed.transitionId
         delete completed.transitionPreviousBaselineId
         const next = { ...current, historyProgress: completed, revision: crypto.randomUUID() }
-        if (next.frontier) next.frontier = { ...next.frontier, invalidated: true }
         return next
       })
       return
     }
     const database = await openWorkspaceJournal()
-    const transaction = database.transaction(["historyProgress", "revisions", "frontiers"], "readwrite")
+    const transaction = database.transaction(["historyProgress", "revisions"], "readwrite")
     const done = transactionDone(transaction)
     const progress = await requestResult(transaction.objectStore("historyProgress").get(workspaceId)) as StoredHistoryProgress | undefined
     if (!validHistoryProgress(progress, workspaceId) || progress.transitionId !== transitionId) {
@@ -264,10 +267,7 @@ export abstract class StorageDeltaAccess {
     delete completed.transitionId
     delete completed.transitionPreviousBaselineId
     transaction.objectStore("historyProgress").put(completed)
-    advanceWorkspaceRevision(transaction, workspaceId)
-    const frontiers = transaction.objectStore("frontiers")
-    const frontier = frontiers.get(workspaceId) as IDBRequest<WorkspaceDeltaFrontier | undefined>
-    frontier.onsuccess = () => { if (frontier.result) frontiers.put({ ...frontier.result, invalidated: true }) }
+    advanceWorkspaceRevision(transaction, workspaceId, { projection: "preserve" })
     await done
   }
   protected async installDeltaBasis(snapshot: StoredWorkspaceSnapshot, frontier: WorkspaceDeltaFrontier,
@@ -289,7 +289,7 @@ export abstract class StorageDeltaAccess {
   async hasUnresolvedCausalChanges(workspaceId: string) {
     const frontier = await this.delta.frontier(workspaceId)
     if (frontier && !frontier.invalidated) return false
-    if (typeof indexedDB !== "undefined") {
+    if (!frontier?.invalidated && typeof indexedDB !== "undefined") {
       const result = (await this.readRevisionRecord(workspaceId))?.startupAdmission?.needsReview
       if (typeof result === "boolean") return result
     }

@@ -61,7 +61,7 @@ async function putRecordsLocked(workspaceId: string, incoming: WorkspaceChangeAu
         changed = canonicalizeJson(existing) !== canonicalizeJson(next)
         if (!get.result || changed) store.put({ id: workspaceId, workspaceId, records: next })
         if (changed) {
-          advanceWorkspaceRevision(transaction, workspaceId)
+          advanceWorkspaceRevision(transaction, workspaceId, { projection: "clear" })
           const frontiers = transaction.objectStore("frontiers")
           const frontier = frontiers.get(workspaceId) as IDBRequest<WorkspaceDeltaFrontier | undefined>
           frontier.onsuccess = () => { if (frontier.result) frontiers.put({ ...frontier.result, invalidated: true }) }

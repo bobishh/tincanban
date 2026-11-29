@@ -46,12 +46,12 @@ export class StorageDeltaRepository {
 
   async loadDocument(workspaceId: string, reusable?: Automerge.Doc<WorkspaceDocumentV2>) {
     const frontier = await this.frontier(workspaceId)
-    if (!frontier || frontier.invalidated) return
+    if (!frontier) return
     const cached = this.entries.get(workspaceId)
     const candidate = reusable ?? cached?.document
     if (cached && canonicalizeJson(cached.checked.frontier) === canonicalizeJson(frontier) &&
       candidate?.id === workspaceId && Automerge.getHeads(candidate).sort().join() === frontier.heads.join())
-      return { doc: Automerge.clone(candidate), heads: [...frontier.heads], frontier }
+      return { doc: Automerge.clone(candidate), heads: [...frontier.heads], frontier, basis: cached.checked.basis }
     const checked = await this.read(workspaceId)
     if (checked) return this.projectChecked(checked)
   }
@@ -71,7 +71,7 @@ export class StorageDeltaRepository {
     const current = this.entries.get(checked.frontier.workspaceId)
     const doc = current && canonicalizeJson(current.checked.frontier) === canonicalizeJson(checked.frontier)
       ? Automerge.clone(current.document) : createDeltaWorkspaceDocument(checked)
-    return { doc, heads: [...checked.frontier.heads], frontier: checked.frontier }
+    return { doc, heads: [...checked.frontier.heads], frontier: checked.frontier, basis: checked.basis }
   }
 
   private async readAppended(cached: Entry) {

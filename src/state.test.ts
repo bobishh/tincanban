@@ -1,7 +1,7 @@
 import { createLeadFixture } from "./test/leadFixture"
 import "fake-indexeddb/auto"
 import { hasEntityKind } from "./domain/model"
-import { openWorkspaceJournal, readWorkspaceBasisSnapshot, transactionDone } from "./storageJournal"
+import { openWorkspaceJournal, readWorkspaceBasisSnapshot, requestResult, transactionDone, type StoredWorkspaceRevision } from "./storageJournal"
 import { defaultStorage, type WorkspaceTransactionContext } from "./storage"
 import { readFile } from "node:fs/promises"
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
@@ -13,6 +13,7 @@ import { persistAuthorizedCommand, refreshAvailableWorkspaces, reviewCausalChang
 import * as Automerge from "@automerge/automerge/slim"
 import { createWorkspaceDoc } from "./test/boardFixture"
 import { projectBoardSchema } from "./domain/schema"
+import { projectWorkspaceSettings } from "./domain/workspaceSettings"
 import { isItem } from "./domain/model"
 import { authorizeLocalChanges, exportAuthorizationBundle, exportAuthorizations, prepareLocalChangeAuthorizations, recordGenesisAuthority } from "./sync/changeAuthorization"
 import { executeCommand } from "./domain/commands"
@@ -222,6 +223,53 @@ describe("Repository-backed state and projections (Requirement 1.8)", () => {
       expect(proofCheck).not.toHaveBeenCalled()
       expect(await readWorkspaceBasisSnapshot(app.activeWorkspace.id)).toEqual(savedSnapshot)
     } finally { admission.mockRestore(); proofCheck.mockRestore() }
+  })
+
+  it.each([false, true])("Given a JSON settings edit and unchanged rights, when reopening after an authority refresh (legacy metadata loss: %s), then keep its admitted delta", async legacy => {
+    const app = useTincanban()
+    await createLeadFixture(app, { company: "Retained card", role: "Engineer", status: "lead" })
+    const original = app.getActiveDoc()!
+    const checked = await causalAdmission.reclassifyStoredWorkspace(original.id)
+    if (checked.doc) Automerge.free(checked.doc)
+    const settings = projectWorkspaceSettings(original, app.activeBoard.value!.id)
+    const column = settings.board.columns[0]!
+    column.collapsible = true
+    await app.executeCommandAsync({ kind: "updateWorkspaceSettings", settings, expectedHeads: Automerge.getHeads(original) })
+    const frontier = (await defaultStorage.readDeltaFrontier(original.id))!
+    expect(frontier.invalidated).not.toBe(true)
+
+    const authority = (await peerStore.getWorkspaceAuthority(original.id))!
+    await defaultStorage.withWorkspaceAuthorityMutation(original.id, context =>
+      context.write(() => peerStore.putWorkspaceAuthority({ ...authority, updatedAt: "2026-11-27T00:00:00Z" })))
+    if (legacy) {
+      const database = await openWorkspaceJournal()
+      const write = database.transaction(["revisions", "frontiers"], "readwrite")
+      const done = transactionDone(write)
+      const revisions = write.objectStore("revisions")
+      const revision = await requestResult(revisions.get(original.id)) as StoredWorkspaceRevision
+      delete revision.startupAdmission
+      revisions.put(revision)
+      write.objectStore("frontiers").put({ ...frontier, invalidated: true })
+      await done
+    }
+
+    const replay = vi.spyOn(changeAuthorization, "evaluateIncomingWorkspaceAdmission")
+    resetStateForTest()
+    try {
+      await hydrate()
+      const saved = app.getActiveDoc()!.entities[column.id!]!
+      expect(saved).toMatchObject({ kind: "column", collapsible: true })
+      expect(app.ready.value).toBe(true)
+      expect(replay).not.toHaveBeenCalled()
+      const retained = (await new WorkspaceStorage().loadWorkspaceDoc(original.id))!
+      try {
+        expect(retained.startupAdmission).toBeDefined()
+        expect(retained.heads).toEqual(frontier.heads)
+      } finally { Automerge.free(retained.doc) }
+      await app.executeCommandAsync({ kind: "renameWorkspace", title: "Editable after reopening" })
+      expect(app.activeWorkspace.title).toBe("Editable after reopening")
+      expect(replay).not.toHaveBeenCalled()
+    } finally { replay.mockRestore() }
   })
 
   it("Given a saved startup checkpoint, when its basis bytes are damaged, then the checkpoint cannot admit the projection", async () => {

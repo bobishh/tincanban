@@ -6,12 +6,14 @@ import { sha256Base64Url } from "./domain/identityCrypto"
 import { exportDocumentAuthorizationBundle, evaluateIncomingWorkspaceAdmission, localWorkspaceAdmissionAuthority, storedWorkspaceAdmissionIsCurrent, workspaceAuthorityIsInvalid } from "./sync/changeAuthorization"
 import { admissionPolicy } from "./sync/workspaceAdmissionCheckpoint"
 import type { WorkspaceChangeAuthorization } from "./sync/workspaceChangeProofStore"
-import { defaultStorage } from "./storage"
+import { defaultStorage, type WorkspaceTransactionContext } from "./storage"
 import type { LoadedWorkspaceDocument } from "./storageTransactionAccess"
 import { stateRuntime } from "./stateContext"
 import { meshTrace } from "./sync/meshTrace"
 import { diagnoseStartupStep } from "./sync/startupDiagnostics"
 import { reusableDeltaAdmission } from "./stateDeltaAdmission"
+import { matchesWorkspaceAdmissionAuthority } from "./sync/authorityFingerprint"
+import type { WorkspaceDeltaFrontier } from "./workspaceDeltaJournal"
 import { migrateOwnedWorkspace } from "./stateWorkspaceMigration"
 import { commitAuthorizedCommand } from "./stateLocalChangePersistence"
 
@@ -40,6 +42,7 @@ export async function reclassifyStoredWorkspace(workspaceId: string, storage = d
     try {
       if (await matchesStartupAdmission(loaded, transaction.capturedRevision,
         () => phase("startup-admission", () => startupAuthorityHash(loaded.doc)))) {
+        await restoreSavedFrontier(storage, loaded, transaction)
         returnedLoaded = true
         return { doc: loaded.doc, changed: false }
       }
@@ -59,10 +62,11 @@ export async function reclassifyStoredWorkspace(workspaceId: string, storage = d
         returnedLoaded = true
         return { doc: loaded.doc, changed: false }
       }
-      if (await phase("reuse-projection", () => reusableDeltaAdmission(loaded.doc, transaction,
-        stateRuntime.currentProfile ?? undefined))) {
+      const frontier = await phase("reuse-projection", () => reusableDeltaAdmission(loaded.doc, transaction,
+        stateRuntime.currentProfile ?? undefined))
+      if (frontier) {
         meshTrace("workspace.reclassify.reused", { workspaceId })
-        await rememberStartupAdmission(storage, loaded.doc, false)
+        await rememberStartupAdmission(storage, loaded.doc, false, frontier, transaction.capturedRevision)
         returnedLoaded = true
         return { doc: loaded.doc, changed: false }
       }
@@ -128,10 +132,11 @@ async function matchesStartupAdmission(loaded: LoadedWorkspaceDocument, captured
     typeof saved.authorityHash === "string" && saved.authorityHash === await currentAuthorityHash()
 }
 
-async function startupAuthorityHash(doc: Automerge.Doc<WorkspaceDocumentV2>): Promise<string | undefined> {
+async function startupAuthorityHash(doc: Automerge.Doc<WorkspaceDocumentV2>, expectedFingerprint?: string): Promise<string | undefined> {
   const profile = stateRuntime.currentProfile
   try {
     const { fingerprint } = await localWorkspaceAdmissionAuthority(doc, profile ?? undefined)
+    if (expectedFingerprint !== undefined && !matchesWorkspaceAdmissionAuthority(expectedFingerprint, fingerprint)) return
     const hash = await sha256Base64Url(new TextEncoder().encode(JSON.stringify(
       [profile?.identity.personId, profile?.device.deviceId, fingerprint],
     )))
@@ -139,14 +144,22 @@ async function startupAuthorityHash(doc: Automerge.Doc<WorkspaceDocumentV2>): Pr
   } catch { return undefined }
 }
 
-async function rememberStartupAdmission(storage: typeof defaultStorage, doc: Automerge.Doc<WorkspaceDocumentV2>, needsReview: boolean) {
+async function restoreSavedFrontier(storage: typeof defaultStorage, loaded: LoadedWorkspaceDocument, transaction: WorkspaceTransactionContext) {
+  const frontier = transaction.capturedFrontier
+  if (frontier?.invalidated) await rememberStartupAdmission(storage, loaded.doc,
+    loaded.startupAdmission!.needsReview, frontier, transaction.capturedRevision)
+}
+
+async function rememberStartupAdmission(storage: typeof defaultStorage, doc: Automerge.Doc<WorkspaceDocumentV2>, needsReview: boolean,
+  frontier?: WorkspaceDeltaFrontier, capturedRevision?: string | null) {
+  const restored = frontier?.invalidated ? frontier : undefined
   try {
-    const revision = await storage.readWorkspaceRevision(doc.id)
-    const authorityHash = revision && await startupAuthorityHash(doc)
+    const revision = restored ? capturedRevision : await storage.readWorkspaceRevision(doc.id)
+    const authorityHash = revision && await startupAuthorityHash(doc, restored?.authorityFingerprint)
     if (!authorityHash || !revision) return
     await storage.rememberStartupAdmission(doc.id, revision, {
       policy: admissionPolicy(), authorityHash, heads: Automerge.getHeads(doc).sort(), needsReview,
-    })
+    }, restored)
   } catch {
     meshTrace("workspace.reclassify.startup-admission-cache-failed", { workspaceId: doc.id }, "warn")
   }

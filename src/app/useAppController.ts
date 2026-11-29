@@ -102,7 +102,9 @@ function useAppLifecycle(core: ReturnType<typeof useAppCore>, board: ReturnType<
         await diagnoseStartupStep("policy-wasm", initializePolicyBrowserRuntime, {}, diagnosticContext)
         if (navigator.onLine) void import("../sync/identityWorkspaceRouteWorkerClient")
           .then(({ warmIdentityWorkspaceRoutes }) => warmIdentityWorkspaceRoutes()).catch(() => {})
-        if (navigator.onLine) await diagnoseStartupStep("admission-worker-init", prepareAdmission, {}, diagnosticContext).catch(() => {})
+        // Permission requests await the worker themselves. Saved content can
+        // paint while its runtime starts.
+        if (navigator.onLine) void diagnoseStartupStep("admission-worker-init", prepareAdmission, {}, diagnosticContext).catch(() => {})
         else void prepareAdmission().catch(() => {})
       },
       prepareLocalState: diagnosticContext => prepareLocalState(undefined, diagnosticContext),

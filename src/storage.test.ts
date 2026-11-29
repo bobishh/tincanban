@@ -381,7 +381,7 @@ describe("Document & Change-hash persistence (Requirement 1.7)", () => {
       const frontierStore = authorityWrite.objectStore("frontiers")
       const frontier = await journal.requestResult(frontierStore.get(base.id)) as WorkspaceDeltaFrontier | undefined
       if (frontier) frontierStore.put({ ...frontier, invalidated: true })
-      journal.advanceWorkspaceRevision(authorityWrite, base.id)
+      journal.advanceWorkspaceRevision(authorityWrite, base.id, { projection: "clear" })
       await authorityDone
       resume()
 

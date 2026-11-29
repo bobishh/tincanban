@@ -37,6 +37,12 @@ function normalizeAuthorityDefaults(security: Record<string, unknown>) {
     security.catalog = normalizeCertificateSets(catalog)
     if (Object.keys(security.catalog as object).length === 0) delete security.catalog
   }
+  const scope = security.scopeAuthoritySnapshot
+  if (scope && typeof scope === "object" && !Array.isArray(scope)) {
+    const { successionTransfers, ...rest } = scope as Record<string, unknown>
+    if (Array.isArray(successionTransfers) && successionTransfers.length === 0)
+      security.scopeAuthoritySnapshot = rest
+  }
   return normalizeCertificateSets(security)
 }
 
@@ -76,6 +82,24 @@ export function authorityValidationFingerprint(authority: object | null): string
   const rights: Record<string, unknown> = { ...authority }
   delete rights.updatedAt
   return canonicalAuthorityJson(rights)
+}
+
+/**
+ * Stored admission fingerprints predate canonical empty scope-history defaults.
+ * Accept exactly those equivalent representations without replacing signed data.
+ */
+export function matchesWorkspaceAdmissionAuthority(saved: string, current: string): boolean {
+  if (saved === current) return true
+  try {
+    const normalize = (fingerprint: string) => {
+      const { authority, credential, ...extra } = JSON.parse(fingerprint) as
+        { authority: unknown; credential: string; [key: string]: unknown }
+      const record: unknown = JSON.parse(credential)
+      return canonicalAuthorityJson({ ...extra, authority, credential: record && typeof record === "object" && !Array.isArray(record)
+        ? normalizeAuthorityDefaults(record as Record<string, unknown>) : record })
+    }
+    return normalize(saved) === normalize(current)
+  } catch { return false }
 }
 
 /** Absent departures are an empty set. A non-array is rejected rather than treated as none. */

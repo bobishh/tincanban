@@ -19,7 +19,7 @@ import type { StoredCausalEvidence } from "./storageJournal"
 import { durableAdmittedFrontierCredential, evaluateIncomingWorkspaceAdmission, exportAuthorizationBundle, localWorkspaceAdmissionAuthority, workspaceRole } from "./sync/changeAuthorization"
 import { meshTrace } from "./sync/meshTrace"
 import type { ReceivedWorkspaceCommit } from "./sync/workspaceSet"
-import { packetMatchingVerifiedAuthority } from "./sync/authorityFingerprint"
+import { matchesWorkspaceAdmissionAuthority, packetMatchingVerifiedAuthority } from "./sync/authorityFingerprint"
 import { hasOnlyStoredAdmissionProofs } from "./sync/workspaceAdmissionCheckpoint"
 import type { WorkspaceDeltaFrontier } from "./workspaceDeltaJournal"
 
@@ -179,7 +179,7 @@ async function admittedLocalIncrementalFrontier(local: Automerge.Doc<WorkspaceDo
   const frontier = await reusableDeltaAdmission(local, transaction, profile, false)
   if (!frontier || !incrementalEvidenceMatchesFrontier(evidence, frontier, local, transaction)) return
   const current = await localWorkspaceAdmissionAuthority(local, profile)
-  if (frontier.authorityFingerprint !== current.fingerprint) return
+  if (!matchesWorkspaceAdmissionAuthority(frontier.authorityFingerprint, current.fingerprint)) return
   const latest = await transaction.readDeltaFrontier()
   if (!sameFrontier(latest, frontier) || !sameFrontier(transaction.capturedFrontier, frontier) || transaction.capturedRevision !== revision) return
   const checked = await localWorkspaceAdmissionAuthority(local, profile)

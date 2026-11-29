@@ -88,6 +88,7 @@ test("Given a blank workspace, when invalid settings are repaired, then one appl
   await test.step("Apply repaired title, board, required field, template, and renamed archive", async () => {
     config.workspace.title = "Reading"
     config.board.columns[1].title = "Unread"
+    config.board.columns[1].collapsible = true
     config.board.fields = [{ title: "Author", valueType: "text", required: true }]
     config.documentTemplates = [{ title: "Review", markdown: "# {{title}}" }]
     await editor.fill(JSON.stringify(config, null, 2))
@@ -112,7 +113,25 @@ test("Given a blank workspace, when invalid settings are repaired, then one appl
   })
 
   await test.step("Reload and verify archive, field, and template in their UI", async () => {
-    await page.reload()
+    const admissionWorker = /\/src\/sync\/workspaceAdmissionWorker\.ts(?:\?|$)/
+    let allowWorker!: () => void
+    let workerRequested = false
+    const workerReady = new Promise<void>(resolve => { allowWorker = resolve })
+    await page.route(admissionWorker, async route => {
+      workerRequested = true
+      await workerReady
+      await route.continue()
+    })
+    try {
+      await page.reload({ waitUntil: "domcontentloaded" })
+      await expect(page.getByText("TINCANBAN // Reading")).toBeVisible()
+      await expect.poll(() => workerRequested).toBe(true)
+      await expect(page.getByRole("button", { name: "Add book to Unread" })).toHaveCount(0)
+    } finally {
+      allowWorker()
+    }
+    await expect(page.getByLabel("Workspace role: owner", { exact: true })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Collapse Unread", exact: true })).toBeVisible()
     await expect(page.getByRole("region", { name: "Cold storage", exact: true })).toBeVisible()
     await page.getByRole("button", { name: "Open The Left Hand of Darkness" }).click()
     const persistedItem = page.getByRole("dialog", { name: "Item overview" })
