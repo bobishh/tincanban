@@ -6,8 +6,9 @@ const emit = defineEmits<{ open: [] }>()
 </script>
 
 <template>
-  <button class="canvas-paper-figure" type="button" :title="title" :aria-label="`Open ${title}`" @click="emit('open')">
-    <span class="paper-shape" :data-fold="shape" aria-hidden="true"></span>
+  <button class="canvas-paper-figure" :class="{ 'canvas-paper-strip': shape === 'strip' }" type="button" :title="title" :aria-label="`Open ${title}`" @click="emit('open')">
+    <span v-if="shape === 'strip'" class="paper-strip" data-fold="strip" aria-hidden="true">{{ title }}</span>
+    <span v-else class="paper-shape" :data-fold="shape" aria-hidden="true"></span>
     <span v-if="count && shape !== 'dot'" class="paper-figure-count">{{ count }}</span>
   </button>
 </template>
@@ -28,6 +29,22 @@ const emit = defineEmits<{ open: [] }>()
   color: var(--ink);
 }
 .canvas-paper-figure:hover .paper-shape { transform: translateY(-1px); }
+.canvas-paper-strip { display: inline-flex; align-items: flex-start; max-width: 100%; padding: 0; }
+.paper-strip {
+  display: block;
+  max-width: 100%;
+  padding: var(--space-2) var(--space-4) var(--space-2) var(--space-3);
+  overflow: hidden;
+  position: relative;
+  background: var(--paper-color, #f3e4bb);
+  color: #30291d;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 660 .76rem/1.4 system-ui, sans-serif;
+  clip-path: polygon(0 5%, 100% 0, 98% 83%, 92% 100%, 1% 96%);
+}
+.paper-strip::before { position: absolute; inset: 80% 0 0; content: ""; background: #51371924; transform: skewY(-.7deg); }
+.paper-strip::after { position: absolute; inset: 0 0 0 auto; width: .86rem; content: ""; background: #fff6; clip-path: polygon(24% 0, 100% 0, 86% 79%, 0 100%); }
 .paper-shape {
   --figure-color: var(--paper-color, #e5d7b3);
   --figure-ink: var(--paper-ink, #514b38);

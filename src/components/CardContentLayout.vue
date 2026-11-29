@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, shallowRef, useTemplateRef, watch } from "vue"
-import { canvasFigures, paperFolds, type CardCanvas as Layout, type CanvasPosition } from "../domain/cardCanvas"
+import { canvasAppearances, paperFolds, type CardCanvas as Layout, type CanvasPosition } from "../domain/cardCanvas"
 import { groupCardBlocks, type CardContentBlock } from "../ui/cardCanvasBlocks"
 import CardCanvas from "./CardCanvas.vue"
 
@@ -120,7 +120,7 @@ function setPreview(id: string, event: Event) {
 function setFigure(id: string, event: Event) {
   if (!draft.value) return
   const value = (event.target as HTMLSelectElement).value
-  const shape = canvasFigures.find(candidate => candidate === value)
+  const shape = canvasAppearances.find(candidate => candidate === value)
   const folds = { ...draft.value.folds }
   if (shape) folds[id] = shape
   else delete folds[id]
@@ -150,7 +150,7 @@ function useBoardDefaults() {
       <button v-else-if="save && view === 'canvas'" class="paper-text-button paper-toolbar-button" type="button" @click="begin">Edit layout</button>
     </div>
     <slot name="actions" />
-    <p class="canvas-save-status" :class="{ 'canvas-save-status-idle': !draft }" role="status">{{ saving ? "Saving layout…" : error }}</p>
+    <p v-if="draft" class="canvas-save-status" role="status">{{ saving ? "Saving layout…" : error }}</p>
 
     <div v-if="view === 'list'" class="card-content-list">
       <template v-for="node in listNodes" :key="node.id">
@@ -188,6 +188,8 @@ function useBoardDefaults() {
           {{ block.title }}
           <select :aria-label="`Show ${block.title} as`" :value="draft.folds?.[block.id] ?? ''" @change="setFigure(block.id, $event)">
             <option value="">Default</option>
+            <option value="full">Full paper</option>
+            <option value="strip">Folded strip</option>
             <option value="dot">Dot</option>
             <template v-if="block.kind === 'sticky' || block.kind === 'sheet'">
               <option v-for="shape in paperFolds" :key="shape" :value="shape">{{ shape }}</option>
@@ -214,7 +216,6 @@ function useBoardDefaults() {
 .card-content-toolbar { justify-content: space-between; }
 .card-content-views { gap: 0; }
 .card-content-views [aria-pressed] { min-height: var(--control-size-compact); padding: var(--space-1) var(--space-3); }
-.canvas-save-status-idle { position: absolute; clip-path: inset(50%); }
 .canvas-save-status { font-size: var(--text-sm, 0.875rem); min-height: 1lh; margin: 0; }
 .card-list-group { border-inline-start: 1px solid var(--line); padding-inline-start: var(--space-3); }
 .card-list-group h3 { margin: 0; }

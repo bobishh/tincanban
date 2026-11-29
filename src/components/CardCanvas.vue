@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef } from "vue"
+import { computed, onBeforeUnmount, ref, shallowRef, useTemplateRef } from "vue"
 import type { CardCanvas, CanvasPosition, PaperFigure } from "../domain/cardCanvas"
-import type { CardCanvasNode, CardContentBlock } from "../ui/cardCanvasBlocks"
+import { makeRoomForPaper, type CardCanvasNode, type CardContentBlock } from "../ui/cardCanvasBlocks"
 import CanvasPaperBody from "./CanvasPaperBody.vue"
-import CanvasPaperFigure from "./CanvasPaperFigure.vue"
 import CanvasPaperHeading from "./CanvasPaperHeading.vue"
+import CanvasPaperSurface from "./CanvasPaperSurface.vue"
 import { useCardCanvasCamera } from "../ui/useCardCanvasCamera"
 
 const props = defineProps<{ nodes: CardCanvasNode[]; layout?: CardCanvas; editing: boolean; busy?: boolean; canDiscuss?: boolean }>()
@@ -16,13 +16,12 @@ const emit = defineEmits<{
 defineSlots<{ default(props: { block: CardContentBlock }): unknown }>()
 
 const viewport = useTemplateRef("viewport")
-const readingClose = useTemplateRef<HTMLButtonElement>("readingClose")
-const peek = ref("")
-const peekNode = computed(() => props.nodes.flatMap(node => node.kind === "group" ? [node, ...node.blocks] : [node]).find(node => node.id === peek.value))
+const unfolded = shallowRef<{ root: string; member?: string }>()
 const canvasBlocks = computed(() => props.nodes.map(node => ({ node, figure: figureFor(node) })))
-let opener: HTMLElement | null = null
 const navigation = useCardCanvasCamera()
-const heights = ref<Record<string, number>>({})
+type PaperSize = { width: number; height: number }
+const sizes = ref<Record<string, PaperSize>>({})
+const openSize = shallowRef<PaperSize>()
 const frontBlock = ref("")
 const draftPosition = shallowRef<CanvasPosition>()
 let drag: { pointerId: number; x: number; y: number; position: CanvasPosition } | undefined
@@ -32,7 +31,7 @@ const positions = computed(() => {
   const locations = new Map<string, CanvasPosition>()
   let mainY = 20, notesY = 20
   for (const node of props.nodes) {
-    const height = (heights.value[node.id] ?? 100) + 20
+    const height = (sizes.value[node.id]?.height ?? 100) + 20
     const separate = node.kind === "sticky" && (viewport.value?.clientWidth ?? 0) > 510
     locations.set(node.id, saved.get(node.id) ?? { id: node.id, x: separate ? 348 : 20, y: separate ? notesY : mainY })
     if (separate) notesY += height
@@ -45,26 +44,57 @@ function visiblePosition(id: string) {
   return draftPosition.value?.id === id ? draftPosition.value : positions.value.get(id)!
 }
 
+const spacing = computed(() => {
+  const root = unfolded.value?.root
+  if (!root || !positions.value.has(root) || !openSize.value) return
+  return makeRoomForPaper({ ...visiblePosition(root), ...openSize.value }, props.nodes.flatMap(node => {
+    const size = sizes.value[node.id]
+    return node.id === root || !size ? [] : [{ ...visiblePosition(node.id), ...size }]
+  }))
+})
+
 function nodeStyle(id: string) {
   const { x, y } = visiblePosition(id)
-  return { left: `${x}px`, top: `${y}px`, zIndex: frontBlock.value === id ? 1 : undefined }
+  const shift = spacing.value?.get(id)
+  return { left: `${x}px`, top: `${y}px`, transform: shift ? `translate(${shift.x}px, ${shift.y}px)` : undefined,
+    zIndex: unfolded.value?.root === id ? 2 : frontBlock.value === id ? 1 : undefined }
 }
 
-async function openPaper(id: string) {
-  if (!peek.value) opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  peek.value = id
-  await nextTick()
-  readingClose.value?.focus({ preventScroll: true })
+function unfold(root: string, member?: string) {
+  if (unfolded.value?.root !== root) openSize.value = undefined
+  unfolded.value = { root, member }
+  frontBlock.value = root
 }
 
-function closePaper() {
-  peek.value = ""
-  opener?.focus({ preventScroll: true })
+function refold() {
+  const root = unfolded.value?.root
+  if (root && unfolded.value?.member && canvasBlocks.value.find(({ node }) => node.id === root)?.figure) unfolded.value = { root }
+  else {
+    unfolded.value = undefined
+    openSize.value = undefined
+  }
+}
+
+function leavePaper(event: MouseEvent) {
+  if (unfolded.value && !event.composedPath().some(element =>
+    element instanceof HTMLElement && element.dataset.canvasBlock === unfolded.value?.root)) {
+    unfolded.value = undefined
+    openSize.value = undefined
+  }
+}
+
+function escapePaper(event: KeyboardEvent) {
+  if (!unfolded.value) return
+  event.stopPropagation()
+  event.preventDefault()
+  refold()
 }
 
 function figureFor(node: CardCanvasNode): PaperFigure | undefined {
   const figure = props.layout?.folds?.[node.id]
-  if (figure === "dot" || node.kind === "sticky" || node.kind === "sheet") return figure
+  if (figure === "full") return
+  if (figure) return figure
+  if (node.kind === "sheet" || node.kind === "field") return "strip"
   if (node.kind === "correspondence") return "envelope"
   if (node.kind === "group" && node.blocks.every(block => block.kind === "file" || block.kind === "sheet")) return "folder"
 }
@@ -73,21 +103,23 @@ function paperColor(node: CardCanvasNode) { return node.kind === "sticky" ? node
 
 const observed = new Map<string, HTMLElement>()
 let observer: ResizeObserver | undefined
+function measure(block: HTMLElement) {
+  const id = block.closest<HTMLElement>("[data-canvas-block]")!.dataset.canvasBlock!
+  const next = { width: block.offsetWidth, height: block.offsetHeight }
+  if (unfolded.value?.root === id) {
+    if (openSize.value?.width !== next.width || openSize.value.height !== next.height) openSize.value = next
+  } else if (sizes.value[id]?.width !== next.width || sizes.value[id].height !== next.height) sizes.value[id] = next
+}
 function observe(id: string, element: unknown) {
-  if (observed.get(id) === element) return
+  const paper = element instanceof HTMLElement ? element.querySelector<HTMLElement>(":scope > .canvas-paper-surface") : null
+  if (observed.get(id) === paper) return
   const previous = observed.get(id)
   if (previous) observer?.unobserve(previous)
-  if (!(element instanceof HTMLElement)) { observed.delete(id); return }
-  observer ??= new ResizeObserver(entries => {
-    for (const entry of entries) {
-      const block = entry.target as HTMLElement
-      const blockId = block.dataset.canvasBlock!
-      if (heights.value[blockId] !== block.offsetHeight) heights.value[blockId] = block.offsetHeight
-    }
-  })
-  observed.set(id, element)
-  heights.value[id] = element.offsetHeight
-  observer.observe(element)
+  if (!paper) { observed.delete(id); return }
+  observer ??= new ResizeObserver(entries => { for (const entry of entries) measure(entry.target as HTMLElement) })
+  observed.set(id, paper)
+  measure(paper)
+  observer.observe(paper)
 }
 onBeforeUnmount(() => observer?.disconnect())
 
@@ -149,39 +181,33 @@ defineExpose({ positions: () => [...positions.value.values()] })
   <div class="canvas-frame">
     <div ref="viewport" class="canvas-viewport" role="region" aria-label="Card canvas"
       @pointerdown="navigation.start" @pointermove="navigation.move" @pointerup="navigation.end"
-      @pointercancel="navigation.end" @lostpointercapture="navigation.end" @click.capture="navigation.click" @wheel="navigation.wheel">
+      @pointercancel="navigation.end" @lostpointercapture="navigation.end" @click.capture="navigation.click" @click="leavePaper"
+      @keydown.esc="escapePaper" @wheel="navigation.wheel">
       <div class="canvas-world" :style="{ transform: navigation.transform.value }">
         <article v-for="{ node, figure } in canvasBlocks" :key="node.id" :ref="element => observe(node.id, element)"
-          class="canvas-node" :class="{ 'canvas-node-figure': figure }" :style="nodeStyle(node.id)"
+          class="canvas-node" :style="nodeStyle(node.id)" :data-unfolded="unfolded?.root === node.id || undefined"
           :data-paper-kind="node.kind" :data-paper-color="paperColor(node)" :data-canvas-block="node.id"
           @pointerdown="frontBlock = node.id" @focusin="frontBlock = node.id">
-          <div class="canvas-node-head">
-            <button v-if="editing" class="paper-text-button canvas-move" type="button" data-canvas-move :aria-label="`Move ${node.title}`"
+          <div v-if="editing" class="canvas-node-tools">
+            <button class="paper-text-button canvas-move" type="button" data-canvas-move :aria-label="`Move ${node.title}`"
               :disabled="busy" @pointerdown="frontBlock = node.id; moveStart($event, node.id)" @pointermove="movePointer" @pointerup="moveEnd"
               @pointercancel="moveEnd" @lostpointercapture="moveEnd" @keydown="moveKey($event, node.id)">⠿</button>
-            <CanvasPaperFigure v-if="figure" :title="node.title" :shape="figure"
-              :count="node.kind === 'group' ? node.blocks.length : node.kind === 'correspondence' ? node.count : undefined" @open="openPaper(node.id)" />
-            <CanvasPaperHeading v-else :title="node.title" :can-discuss="canDiscuss && node.kind !== 'group'"
-              @discuss="node.kind !== 'group' && emit('discuss', node)" />
-            <button v-if="editing && node.kind === 'group'" class="paper-text-button" type="button" :disabled="busy"
+            <button v-if="node.kind === 'group'" class="paper-text-button" type="button" :disabled="busy"
               :aria-label="`Ungroup ${node.title}`" @click="emit('ungroup', node.id)">Ungroup</button>
           </div>
-          <CanvasPaperBody v-if="!figure" :node="node" :can-discuss="canDiscuss" :figure-for="figureFor" @open="openPaper" @discuss="emit('discuss', $event)">
-            <template #default="{ block }"><slot :block="block" /></template>
-          </CanvasPaperBody>
+          <CanvasPaperSurface :title="node.title" :figure="figure" :unfolded="unfolded?.root === node.id"
+            :count="node.kind === 'group' ? node.blocks.length : node.kind === 'correspondence' ? node.count : undefined" @unfold="unfold(node.id)">
+            <CanvasPaperHeading :title="node.title" :can-discuss="canDiscuss && node.kind !== 'group'"
+              @discuss="node.kind !== 'group' && emit('discuss', node)" />
+            <CanvasPaperBody :node="node" :can-discuss="canDiscuss" :figure-for="figureFor"
+              :unfolded-member="unfolded?.root === node.id ? unfolded?.member : undefined"
+              @open="unfold(node.id, $event)" @discuss="emit('discuss', $event)">
+              <template #default="{ block }"><slot :block="block" /></template>
+            </CanvasPaperBody>
+          </CanvasPaperSurface>
         </article>
       </div>
     </div>
-    <section v-if="peekNode" class="canvas-reading" :data-paper-color="paperColor(peekNode)" :aria-label="peekNode.title" @keydown.esc.stop="closePaper">
-      <header>
-        <strong>{{ peekNode.title }}</strong>
-        <button v-if="canDiscuss && peekNode.kind !== 'group'" class="paper-text-button" type="button" @click="emit('discuss', peekNode)">Discuss</button>
-        <button ref="readingClose" class="paper-text-button" type="button" aria-label="Close paper preview" @click="closePaper">Close</button>
-      </header>
-      <CanvasPaperBody :node="peekNode" :can-discuss="canDiscuss" :figure-for="figureFor" @open="openPaper" @discuss="emit('discuss', $event)">
-        <template #default="{ block }"><slot :block="block" /></template>
-      </CanvasPaperBody>
-    </section>
   </div>
 </template>
 
@@ -205,30 +231,21 @@ defineExpose({ positions: () => [...positions.value.values()] })
 .canvas-node {
   position: absolute;
   width: min(310px, calc(100% - 40px));
+  pointer-events: none;
+  transition: transform 360ms cubic-bezier(.22,.65,.32,1);
+}
+.canvas-node[data-unfolded] { width: min(390px, calc(100% - 40px)); }
+@media (prefers-reduced-motion: reduce) {
+  .canvas-node { transition: none; }
+}
+.canvas-node > :deep(.canvas-paper-surface > .canvas-paper-face) {
   background: var(--paper-color, #fffef8);
   border: 1px solid #d1cabb;
   color: #27261f;
   cursor: auto;
 }
-.canvas-node[data-paper-kind="sticky"] { width: min(170px, calc(100% - 40px)); border-color: #342c251e; box-shadow: 2px 3px 0 #30291a19; }
-.canvas-node[data-paper-kind="group"] { border-block-start: 3px solid #595445; }
-.canvas-node[data-paper-kind="correspondence"] { border-block-start: 3px solid #4d7480; }
-.canvas-node.canvas-node-figure { width: max-content; max-width: min(310px, calc(100% - 40px)); border: 0; background: transparent; box-shadow: none; }
-.canvas-node-head { display: flex; align-items: center; }
-.canvas-node-head > :deep(.canvas-paper-heading) { flex: 1; }
+.canvas-node[data-paper-kind="sticky"] { width: min(190px, calc(100% - 40px)); }
+.canvas-node[data-paper-kind="sticky"] > :deep(.canvas-paper-surface > .canvas-paper-face) { border-color: #342c251e; box-shadow: 2px 3px 0 #30291a19; }
+.canvas-node-tools { display: flex; align-items: center; width: fit-content; pointer-events: auto; }
 .canvas-move { cursor: move; touch-action: none; }
-.canvas-reading {
-  position: absolute;
-  z-index: 2;
-  right: var(--space-2);
-  bottom: var(--space-2);
-  width: min(340px, calc(100% - 24px));
-  max-height: calc(100% - 24px);
-  overflow: auto;
-  background: var(--paper-color, #fffef8);
-  border: 1px solid #a7a08e;
-  box-shadow: 3px 4px 0 #30291a26;
-}
-.canvas-reading header { display: flex; align-items: center; gap: var(--space-1); padding: var(--space-2); }
-.canvas-reading header strong { flex: 1; font: 700 .8rem/1.25 system-ui, sans-serif; overflow-wrap: anywhere; }
 </style>

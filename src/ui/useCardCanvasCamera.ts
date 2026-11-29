@@ -1,7 +1,7 @@
 import { computed, shallowRef } from "vue"
 
 type Point = { x: number; y: number }
-type Pointer = { point: Point; canPan: boolean }
+type Pointer = { origin: Point; point: Point; canPan: boolean }
 
 export function useCardCanvasCamera() {
   const camera = shallowRef({ x: 0, y: 0, scale: 1 })
@@ -26,7 +26,8 @@ export function useCardCanvasCamera() {
     if (event.button !== 0 || target.closest("[data-canvas-move]")) return
     const interactive = Boolean(target.closest("button, input, textarea, select, a, [contenteditable]"))
     if (event.pointerType === "mouse" && (interactive || target.closest("[data-canvas-block]"))) return
-    pointers.set(event.pointerId, { point: point(event), canPan: !interactive })
+    const origin = point(event)
+    pointers.set(event.pointerId, { origin, point: origin, canPan: !interactive })
     if (event.pointerType === "mouse") (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
   }
 
@@ -37,7 +38,7 @@ export function useCardCanvasCamera() {
     pointer.point = point(event)
     if (!pointer.canPan && pointers.size < 2) return
     const after = gesture()
-    suppressClick ||= pointers.size > 1
+    suppressClick ||= pointers.size > 1 || Math.hypot(pointer.point.x - pointer.origin.x, pointer.point.y - pointer.origin.y) > 4
     moveCamera(before.center, after.center, camera.value.scale * after.distance / before.distance)
   }
 

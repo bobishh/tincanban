@@ -37,6 +37,7 @@ const previewSaving = ref(false)
 const previewStatus = ref("")
 const previewTruncated = ref(false)
 let previewRequest = 0
+const inlinePreview = computed(() => props.mode === "single")
 const visibleDocuments = computed(() => props.mode === "add" ? [] : props.documents.filter(document => !isInlineNarrativeNote({ ...document, content: document.content ?? null, documentKind: document.kind })))
 
 function coverageFor(document: Document) {
@@ -79,6 +80,11 @@ function resetForm() {
   title.value = ""
   file.value = null
   error.value = ""
+}
+
+function togglePreview(document: Document) {
+  if (inlinePreview.value && preview.value?.id === document.id) closePreview()
+  else void openPreview(document)
 }
 
 async function openPreview(document: Document) {
@@ -262,15 +268,17 @@ onBeforeUnmount(closePreview)
         </span>
       </div>
       <div class="document-actions">
-        <button class="button button-small button-quiet" type="button" @click="openPreview(document)">Preview</button>
+        <button class="button button-small button-quiet" type="button" :aria-pressed="inlinePreview ? preview?.id === document.id : undefined" @click="togglePreview(document)">Preview</button>
         <a v-if="downloadUrl && document.file" class="button button-small" :href="downloadUrl(document)" :download="attachmentName(document.file)" :aria-label="`Download ${document.title}`">Download</a>
         <button v-else-if="document.file?.type === 'blob'" class="button button-small" type="button" @click="download(document)">Download</button>
       </div>
     </div>
 
-    <DialogWindow v-if="preview" :window-id="`document-preview:${preview.id}`" :workspace-id="workspaceId ?? 'local'" title="Document preview" @close="closePreview">
-      <section class="dialog dialog-window-content document-preview-dialog">
-        <div class="detail-head">
+    <component v-if="preview" :is="inlinePreview ? 'div' : DialogWindow"
+      v-bind="inlinePreview ? {} : { windowId: `document-preview:${preview.id}`, workspaceId: workspaceId ?? 'local', title: 'Document preview' }" @close="closePreview">
+      <section :class="inlinePreview ? 'document-preview-inline' : 'dialog dialog-window-content document-preview-dialog'"
+        :aria-label="inlinePreview ? `Preview ${preview.title}` : undefined">
+        <div v-if="!inlinePreview" class="detail-head">
           <div>
             <span class="eyebrow">Preview</span>
             <h2>{{ preview.title }}</h2>
@@ -296,11 +304,17 @@ onBeforeUnmount(closePreview)
         />
         <iframe v-else-if="previewUrl" class="document-preview-frame" title="File preview" :src="previewUrl"></iframe>
       </section>
-    </DialogWindow>
+    </component>
   </section>
 </template>
 
 <style scoped>
 .attachment-coverage { display: block; font-size: .82em; opacity: .78; }
 .attachment-coverage small { display: block; }
+.document-preview-inline { min-width: 0; }
+.document-preview-inline .document-preview-text,
+.document-preview-inline .document-preview-frame,
+.document-preview-inline .document-preview-image { margin-block-start: var(--space-2); }
+.document-preview-inline .document-preview-frame { min-height: 210px; }
+.document-preview-inline .document-preview-image { max-height: 260px; }
 </style>
