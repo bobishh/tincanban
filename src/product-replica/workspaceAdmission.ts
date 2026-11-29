@@ -90,14 +90,14 @@ type AdmissionEvaluator = (authority: WorkspaceWriteAuthorityEvidence, input: Pa
 export function computeWorkspaceAdmission(input: WorkspaceAdmissionInput, policy: AdmissionPolicy): WorkspaceAdmissionResult {
   const source = sourceAtFrontier(input)
   return runWorkspaceAdmissionPolicy(source, policy,
-    (authority, raw, document) => evaluateTail(input.history, policy, authority, raw, document), input.history.kind === "admitted")
+    (authority, raw, document) => evaluateTail(input.history, policy, authority, raw, document), input.history.kind === "admitted" ? input.history.base : undefined)
 }
 
 export function computeWorkspaceDocumentAdmission(input: Omit<WorkspaceAdmissionInput, "local" | "remote">,
   policy: AdmissionPolicy, document: Automerge.Doc<WorkspaceDocumentV2>): WorkspaceAdmissionResult {
   const source = sourceAtFrontier(input)
   return admitWorkspaceDocument(source, policy, document,
-    (authority, raw, document) => evaluateTail(input.history, policy, authority, raw, document), input.history.kind === "admitted")
+    (authority, raw, document) => evaluateTail(input.history, policy, authority, raw, document), input.history.kind === "admitted" ? input.history.base : undefined)
 }
 
 function sourceAtFrontier<T extends { history: WorkspaceAdmissionInput["history"]; receivedBasis?: WasmVerifiedReceivedHistoryBaseline }>(input: T) {
@@ -106,7 +106,7 @@ function sourceAtFrontier<T extends { history: WorkspaceAdmissionInput["history"
 
 /** Shared loading and application-transition checks used by the two policy entry points. */
 export function runWorkspaceAdmissionPolicy(input: WorkspaceAdmissionSource, policy: AdmissionPolicy,
-  evaluate: AdmissionEvaluator, retained = false): WorkspaceAdmissionResult {
+  evaluate: AdmissionEvaluator, retained?: WorkspaceAdmissionBase): WorkspaceAdmissionResult {
   const started = performance.now()
   const remote = Automerge.load<WorkspaceDocumentV2>(input.remote)
   let local: Automerge.Doc<WorkspaceDocumentV2> | undefined
@@ -121,7 +121,7 @@ export function runWorkspaceAdmissionPolicy(input: WorkspaceAdmissionSource, pol
 }
 
 function admitWorkspaceDocument(input: Omit<WorkspaceAdmissionSource, "local" | "remote">,
-  policy: AdmissionPolicy, document: Automerge.Doc<WorkspaceDocumentV2>, evaluate: AdmissionEvaluator, retained: boolean): WorkspaceAdmissionResult {
+  policy: AdmissionPolicy, document: Automerge.Doc<WorkspaceDocumentV2>, evaluate: AdmissionEvaluator, retained?: WorkspaceAdmissionBase): WorkspaceAdmissionResult {
   if (document.id !== input.workspaceId) throw new Error("Admission workspace mismatch")
   return admitDocuments(input, policy, undefined, document, evaluate, 0, retained)
 }
@@ -318,15 +318,19 @@ function admissionRecords(bundle: IncomingAuthorizationBundle, policy: Admission
 
 function admitDocuments(input: Omit<WorkspaceAdmissionSource, "local" | "remote">, policy: AdmissionPolicy,
   local: Automerge.Doc<WorkspaceDocumentV2> | undefined, remote: Automerge.Doc<WorkspaceDocumentV2>,
-  evaluate: AdmissionEvaluator, loadMs: number, retained: boolean): WorkspaceAdmissionResult {
+  evaluate: AdmissionEvaluator, loadMs: number, retained?: WorkspaceAdmissionBase): WorkspaceAdmissionResult {
   let phaseStarted = performance.now()
   const bundle = input.authorization
   if (input.receivedBasis && !(input.receivedBasis instanceof WasmVerifiedReceivedHistoryBaseline)) throw new Error("Workspace basis must be Native-verified")
   // This port already has an authenticated local proof journal. Native parses
   // the new or affected records in evaluateTail, after removing retained proofs.
-  const incomingRecords = admissionRecords(bundle, policy, retained)
+  const incomingRecords = admissionRecords(bundle, policy, Boolean(retained))
+  const previousAuthority = retained ? JSON.parse(retained.authorityIdentity) as WorkspaceWriteAuthorityEvidence : undefined
+  const authorityRecords = previousAuthority
+    ? authorityCertificateEvidence(incomingRecords, [previousAuthority.genesisOwner, previousAuthority.currentOwner])
+    : incomingRecords
   const authority = policy.prepareWriteEvidence({ incoming: bundle.authority, known: input.knownAuthority,
-    records: retained ? authorityCertificateEvidence(incomingRecords) : incomingRecords, genesisPersonId: input.receivedBasis ? bundle.authority.genesisOwner.personId : local?.ownerPersonId ?? remote.ownerPersonId,
+    records: authorityRecords, genesisPersonId: input.receivedBasis ? bundle.authority.genesisOwner.personId : local?.ownerPersonId ?? remote.ownerPersonId,
     remoteOwnerPersonId: remote.ownerPersonId }) as WorkspaceWriteAuthorityEvidence
   // The full raw union is the evaluator's evidence source. It includes hashes
   // already known locally so late authority evidence can reclassify them.

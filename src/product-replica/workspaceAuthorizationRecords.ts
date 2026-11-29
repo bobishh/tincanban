@@ -98,8 +98,13 @@ export function admissionProofIdentity(record: WorkspaceChangeAuthorization) {
   return canonicalizeJson({ signed: record.signed, ...proofCredentials(record) })
 }
 
-export function authorityCertificateEvidence(records: unknown[]) {
+export function authorityCertificateEvidence(records: unknown[], admittedOwners: WorkspaceAuthority[]) {
   const issuers = new Map<string, { ownerPublicKey: string; ownerCertificates: WorkspaceChangeAuthorization["ownerCertificates"] }>()
+  // Older snapshots can omit a certificate that the verified frontier already carried.
+  for (const owner of admittedOwners) {
+    const evidence = { ownerPublicKey: owner.publicKey, ownerCertificates: owner.certificates }
+    issuers.set(canonicalizeJson(evidence), evidence)
+  }
   for (const item of records as WorkspaceChangeAuthorization[]) {
     if (!item.ownerPublicKey || !item.ownerCertificates?.length || item.ownerCertificates.length > 32) continue
     const owner = { ownerPublicKey: item.ownerPublicKey, ownerCertificates: item.ownerCertificates }

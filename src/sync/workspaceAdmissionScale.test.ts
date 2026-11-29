@@ -138,7 +138,8 @@ it("Given a signed revocation on an earlier saved frontier, when authority chang
   } finally { Automerge.free(document) }
 })
 
-it.each([false, true])("Given an admitted board, when a same-owner device is added (forged: %s), then only a valid certificate can keep the frontier", async forged => {
+it.each(["added", "omitted", "forged"])("Given an admitted board, when an owner certificate is %s and an edit arrives, then preserve the frontier only with trusted evidence", async scenario => {
+  const forged = scenario === "forged"
   const seed = new Uint8Array(32).fill(130)
   const owner = await profileFromIdentitySeedForDevice(seed, "Owner", new Uint8Array(32).fill(131))
   const newDevice = await profileFromIdentitySeedForDevice(seed, "Owner", new Uint8Array(32).fill(132))
@@ -157,13 +158,15 @@ it.each([false, true])("Given an admitted board, when a same-owner device is add
   let document = Automerge.from(createWorkspaceDoc(workspaceId, "Board", personId, "blank"))
   try {
     const first = await proof(document, owner)
-    const accepted = await runWorkspaceInitialImport({ workspaceId, knownAuthority: authority,
-      remote: Automerge.save(document), authorization: { version: 1, authority, records: [first] }, now: 0 })
-    const author = forged ? owner : newDevice
+    const previousOwner = scenario === "omitted" ? { ...anchor, certificates: [owner.certificate, newDevice.certificate] } : anchor
+    const savedAuthority = { ...authority, genesisOwner: previousOwner, currentOwner: previousOwner }
+    const accepted = await runWorkspaceInitialImport({ workspaceId, knownAuthority: savedAuthority,
+      remote: Automerge.save(document), authorization: { version: 1, authority: savedAuthority, records: [first] }, now: 0 })
+    const author = scenario === "added" ? newDevice : owner
     document = Automerge.change(document, JSON.stringify({ kind: "workspace-change-metadata", version: 1,
       personId, deviceId: author.device.deviceId }), draft => { draft.title = "Edit after enrollment" })
     const certificate = forged ? { ...newDevice.certificate, signature: "A".repeat(86) } : newDevice.certificate
-    const combined = { ...anchor, certificates: [...anchor.certificates, certificate] }
+    const combined = scenario === "omitted" ? anchor : { ...anchor, certificates: [...anchor.certificates, certificate] }
     const nextAuthority = { ...authority, genesisOwner: combined, currentOwner: combined }
     const full = vi.spyOn(WasmStateCore, "evaluateCausalAdmission")
     try {
@@ -175,6 +178,9 @@ it.each([false, true])("Given an admitted board, when a same-owner device is add
       else {
         await expect(result).resolves.toMatchObject({ profile: { reusedChanges: 1, evaluatedChanges: 1 },
           authorizedHeads: Automerge.getHeads(document), quarantinedHashes: [] })
+        const updated = JSON.parse((await result).authorityIdentity!) as WorkspaceWriteAuthorityEvidence
+        expect(updated.currentOwner.certificates.map(item => item.signature)).toEqual(
+          expect.arrayContaining([owner.certificate.signature, newDevice.certificate.signature]))
       }
       expect(full).not.toHaveBeenCalled()
     } finally { full.mockRestore() }
