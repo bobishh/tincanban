@@ -51,13 +51,14 @@ export function useAppMesh(context: MeshContext) {
   onScopeDispose(() => clearTimeout(offlineTimer))
   const devicePresenceLabel = computed(() => sync.isWorkspaceAccessRevoked(activeWorkspace.id) ? "Not in mesh" : presenceLabels[devicePresence.value])
   const meshPresence = computed(() => sync.isWorkspaceAccessRevoked(activeWorkspace.id) ? "empty" : replicationPresence(devicePresence.value, blindReplication.configs.value,
-    blindReplication.statuses.value, activeWorkspace.id, blindReplication.now.value))
+    blindReplication.statuses.value, activeWorkspace.id, blindReplication.now.value, sync.networkOnline.value))
   const meshPresenceLabel = computed(() => {
     if (sync.isWorkspaceAccessRevoked(activeWorkspace.id)) return "Not in mesh"
     const rusty = replicationSummary(blindReplication.configs.value, blindReplication.statuses.value, activeWorkspace.id, blindReplication.now.value)
     if (!rusty) return devicePresenceLabel.value
-    const devices = { connected: "Devices connected", reconnecting: "Devices reconnecting", offline: "Devices offline", empty: "No live devices" }[devicePresence.value]
-    return `${devices} · ${rusty}`
+    if (sync.networkOnline.value === false) return "Offline"
+    if (devicePresence.value === "connected") return `Devices connected · ${rusty}`
+    return meshPresence.value === "connected" ? `Connected via Rusty · ${rusty}` : rusty
   })
   const activeMeshRetryAt = computed(() => sync.meshRetryAt.value[activeWorkspace.id])
   const onlineWorkspaceDevices = computed(() => {

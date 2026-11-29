@@ -4,7 +4,7 @@ import RustyPanel from "./RustyPanel.vue"
 import DeviceSyncProblems from "./DeviceSyncProblems.vue"
 import OwnershipRecoveryPanel from "./OwnershipRecoveryPanel.vue"
 import type { BlindReplicationController } from "../app/blindReplication"
-import { describeUserAgent, deviceDisplayName, isKeeper, type MeshMemberView } from "../ui/deviceInfo"
+import { deviceDisplayName, syncDeviceRoster, type MeshMemberView } from "../ui/deviceInfo"
 import EnrollmentRequest from "./EnrollmentRequest.vue"
 import DeviceRemovalControl from "./DeviceRemovalControl.vue"
 import MyDeviceRemovalControl from "./MyDeviceRemovalControl.vue"
@@ -133,21 +133,12 @@ const keepLocalCopy = ref(true)
 const confirmingReconnect = ref(false)
 const reconnectCancelled = ref(false)
 watch(() => props.step, () => { reconnectCancelled.value = false })
-const peopleMembers = computed(() => (props.meshMembers ?? []).filter(member => !member.deviceList.length || !member.deviceList.every(device => isKeeper(device.userAgent))).map(member => {
-  const deviceList = member.deviceList.filter(device => !isKeeper(device.userAgent))
-  if (member.self) for (const device of props.blindReplication?.registeredDevices.value ?? []) {
-    if (!deviceList.some(known => known.deviceId === device.deviceId)) deviceList.push({ deviceId: device.deviceId, name: device.displayName,
-      online: device.deviceId === props.localDeviceId, reconnecting: false, lastSeen: "", description: describeUserAgent(), tabs: 0 })
-  }
-  const activeDevices = member.self ? deviceList.filter(device => !props.myDeviceRemoval?.jobs.value.some(job => job.deviceId === device.deviceId && myDeviceRemovalComplete(job))) : deviceList
-  return { ...member, deviceList: activeDevices, devices: activeDevices.length,
-    onlineDevices: activeDevices.filter(device => device.online).length,
-    online: activeDevices.some(device => device.online), reconnecting: activeDevices.some(device => device.reconnecting) }
-}))
+const removedDeviceRecords = computed(() => props.myDeviceRemoval?.jobs.value.filter(myDeviceRemovalComplete) ?? [])
+const peopleMembers = computed(() => syncDeviceRoster(props.meshMembers ?? [], props.blindReplication?.registeredDevices.value ?? [],
+  new Set(removedDeviceRecords.value.map(job => job.deviceId)), props.localDeviceId))
 watch(peopleMembers, members => {
   if (confirmingRemoval.value && !members.some(member => member.personId === confirmingRemoval.value)) confirmingRemoval.value = ""
 }, { immediate: true })
-const removedDeviceRecords = computed(() => props.myDeviceRemoval?.jobs.value.filter(myDeviceRemovalComplete) ?? [])
 
 const now = ref(Date.now())
 let clock: ReturnType<typeof setInterval> | undefined
@@ -189,7 +180,7 @@ function selectPairingLink(event: FocusEvent | MouseEvent) {
   ;(event.target as HTMLTextAreaElement).select()
 }
 
-function deviceConnectionLabel(device: { deviceId: string; online: boolean; reconnecting: boolean }) { return device.deviceId === props.localDeviceId ? "Open in this tab" : device.online ? "Connected to this tab" : device.reconnecting ? "Checking connection" : "No connection" }
+function deviceConnectionLabel(device: { deviceId: string; online: boolean; reconnecting: boolean }) { return device.deviceId === props.localDeviceId ? "Open in this tab" : device.online ? "Connected to this tab" : device.reconnecting ? "Checking link to this tab" : "No live link to this tab" }
 function reviewRejectedSource(trigger: EventTarget | null) {
   const personId = rejectedSource.value?.member?.personId
   if (!personId) return
@@ -226,7 +217,7 @@ function reviewRejectedSource(trigger: EventTarget | null) {
         <div class="sync-overview">
         <div class="sync-people">
         <p class="mesh-connection-summary" :class="{ 'is-warning': connectionStatus.warning }" role="status">
-          <strong>{{ connectionStatus.title }}</strong><span> · {{ connectionStatus.message }}</span>
+          <strong>{{ connectionStatus.title }}</strong><span v-if="connectionStatus.message"> · {{ connectionStatus.message }}</span>
         </p>
         <section v-if="networkOnline !== false && rejectedSource" class="sync-error" role="status" aria-label="Changes rejected">
           <p><strong>Changes rejected by this board.</strong>
@@ -249,7 +240,7 @@ function reviewRejectedSource(trigger: EventTarget | null) {
           >
             <div class="mesh-member-summary">
             <ParticipantAvatar :person-id="member.personId" :avatar-data="memberAvatars?.[member.personId]" /><span class="mesh-member-presence" :class="member.online ? 'is-online' : member.reconnecting ? 'is-reconnecting' : 'is-offline'" aria-hidden="true"></span>
-            <span class="mesh-member-name"><strong>{{ member.name }}</strong><small>{{ member.devices }} {{ member.devices === 1 ? 'device' : 'devices' }}{{ member.self ? ' · You' : '' }}</small>
+            <span class="mesh-member-name"><strong>{{ member.name }}</strong><small>{{ member.devices }} {{ member.self ? (member.devices === 1 ? 'device record · You' : 'device records · You') : (member.devices === 1 ? 'device' : 'devices') }}</small>
               <span class="mesh-member-role">{{ member.role }}{{ member.personId === succession?.successorPersonId ? ' · Named successor' : '' }}</span>
             </span>
             </div>
@@ -271,6 +262,7 @@ function reviewRejectedSource(trigger: EventTarget | null) {
               <div class="mesh-device-details">
                 <small>{{ device.description || 'Browser / OS unknown' }}</small>
                 <code>{{ device.deviceId }}</code>
+                <small v-if="device.registeredAt">Registered {{ new Date(device.registeredAt).toLocaleDateString() }}</small>
                 <small v-if="device.tabs">{{ device.tabs }} known {{ device.tabs === 1 ? 'browser session' : 'browser sessions' }}</small><small v-if="device.lastSeen && !device.online && !device.reconnecting">Last seen {{ new Date(device.lastSeen).toLocaleString() }}</small>
                 <small v-if="device.tabs">Session counts may include closed tabs.</small>
               </div>

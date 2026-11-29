@@ -5,14 +5,23 @@ import { itemReferenceChoices, type ReferenceChoice } from "../chat/referenceCho
 import { isItem, type Board, type FieldDefinition, type WorkspaceDocumentV2 } from "../domain/entitySchemas"
 import { isItemArchived } from "../domain/archive"
 import type { useObjectConversations } from "../app/useObjectConversations"
+import type { useAppMesh } from "../app/useAppMesh"
 
 const props = defineProps<{
-  workspaceId: string; workspaceTitle: string; readOnly: boolean; canView: boolean; connected: boolean
+  workspaceId: string; workspaceTitle: string; readOnly: boolean; canView: boolean
+  deviceConnected: boolean; meshPresence: ReturnType<typeof useAppMesh>["meshPresence"]["value"]; networkOnline: boolean
   memberAvatars?: Record<string, string>
   document?: WorkspaceDocumentV2 | null; board?: Board | null; fields: FieldDefinition[]
   chat: ReturnType<typeof useWorkspaceChat>; conversations: ReturnType<typeof useObjectConversations>
 }>()
 const emit = defineEmits<{ workspaces: []; chatClose: []; sourceDismiss: [] }>()
+const connected = computed(() => props.meshPresence === "connected")
+const connectionLabel = computed(() => {
+  if (!props.networkOnline) return "Offline · saved locally"
+  if (props.deviceConnected) return "Connected"
+  if (connected.value) return "Connected via Rusty"
+  return props.meshPresence === "reconnecting" ? "Checking sync · saved locally" : "Saved locally"
+})
 const entities = computed(() => Object.values(props.document?.entities ?? {}))
 const documents = computed(() => entities.value.flatMap(entity => entity.kind === "document" && !entity.archivedAt ? [entity] : []))
 const fieldTitles = computed(() => Object.fromEntries<string>([
@@ -76,13 +85,13 @@ watch(() => props.chat.open.value, open => {
       :read-only="readOnly" :workspace-id="workspaceId" :workspace-scope="conversations.scope.value" :field-titles="fieldTitles"
       :members="chat.members.value" :member-avatars="memberAvatars" :reference-choices="referenceChoices" :send-message="chat.send" :target-id="conversations.linkedMessageId.value" :navigation-state="conversations.navigationState.value"
       :messages="canView ? chat.messages.value : []" :current-person-id="chat.personId.value" :sending="chat.sending.value"
-      :error="chat.error.value" :loading="chat.loading.value" :connected="connected"
+      :error="chat.error.value" :loading="chat.loading.value" :connected="connected" :connection-label="connectionLabel"
       :typing-people="chat.typingPeople.value"
       @close="closeChat" @send="chat.send" @typing="chat.setTyping" @reference="conversations.openReference" @read="chat.markVisible" @thread="conversations.openThread" />
     <DiscussionChat v-for="view in conversations.currentDiscussions.value" :key="`${view.workspaceId}:${view.id}`" :workspace-id="view.workspaceId" :window-id="view.id" :title="view.title"
       :workspace-title="workspaceTitle" :workspace-scope="conversations.scope.value" :initial-context="view.context" :reference-choices="referenceChoices" :field-titles="fieldTitles" :members="chat.members.value" :member-avatars="memberAvatars"
       :messages="canView ? conversations.messages(view) : []" :all-messages="canView ? chat.messages.value : []" :current-person-id="chat.personId.value" :sending="chat.sending.value" :error="chat.error.value" :loading="chat.loading.value"
-      :connected="connected" :typing-people="chat.typingPeople.value" :read-only="readOnly" :send-message="chat.send" :target-id="view.targetId"
+      :connected="connected" :connection-label="connectionLabel" :typing-people="chat.typingPeople.value" :read-only="readOnly" :send-message="chat.send" :target-id="view.targetId"
       @close="conversations.close(view)" @reference="conversations.openReference" @read="chat.markVisible" @typing="chat.setTyping" @thread="conversations.openThread" />
     <button v-if="conversations.selection.value && !readOnly" class="button button-small selection-discuss" type="button" aria-label="Discuss selection"
       :style="{ left: `${conversations.selection.value.x}px`, top: `${conversations.selection.value.y}px` }" @pointerdown.prevent @click="conversations.selectedDiscuss">{{ conversations.openChats.value.length ? "Discuss in…" : "Discuss" }}</button>

@@ -366,7 +366,7 @@ function formatDisplayTime(createdAt: string): string {
 
 <template>
   <SpatialWindow :window-id="windowId ?? 'chat'" :workspace-id="workspaceId ?? ''" :title="title ?? (`Chat${workspaceTitle ? ` · ${workspaceTitle}` : ''}`)" resize-label="Resize chat" :aria-label="title ?? 'Workspace chat'" close-label="Close" :initial-width="680" :initial-height="720" @close="closeChat">
-    <template #header><div class="chat-window-heading"><strong>{{ title ?? (`Chat${workspaceTitle ? ` · ${workspaceTitle}` : ''}`) }}</strong><span class="chat-connection" :class="{ 'is-connected': connected }">{{ connectionLabel ?? (connected ? 'Connected' : 'Offline · saved locally') }}</span></div></template>
+    <template #header><div class="chat-window-heading"><strong>{{ title ?? (`Chat${workspaceTitle ? ` · ${workspaceTitle}` : ''}`) }}</strong><span v-if="connectionLabel || connected" class="chat-connection" :class="{ 'is-connected': connected }">{{ connectionLabel ?? 'Connected' }}</span></div></template>
     <div class="chat-dialog conversation-content">
       <p v-if="navigationState" role="status">{{ navigationState }}</p>
       <div ref="messageListRef" class="chat-messages-log" role="log" aria-label="Messages" @scroll="handleScroll">

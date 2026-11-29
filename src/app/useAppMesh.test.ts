@@ -4,7 +4,7 @@ import { useAppMesh } from "./useAppMesh"
 vi.mock("../sync/workspaceParticipants", () => ({ readWorkspaceParticipants: async () => [
   { personId: "owner", role: "owner" }, { personId: "editor", role: "editor" },
 ] }))
-test("Given a restored board retains participant access but no transport peers, when opening Sync, then show the other participant offline without inventing devices", async () => {
+test("Given a restored board with no live device links, when Rusty confirms sync and internet later drops, then report each state without inventing devices", async () => {
   const scope = effectScope()
   const input = { activeWorkspace: { id: "restored" }, currentRole: ref("owner"), currentWorkspaceOwnerId: ref("owner"),
     chat: { personId: ref("owner"), displayName: ref("Bo"), members: ref([
@@ -21,5 +21,11 @@ test("Given a restored board retains participant access but no transport peers, 
       personId: "editor", name: "Ray", role: "editor", online: false, devices: 0, deviceList: [],
     })))
     expect(model.meshMembers.value.some(person => person.personId === "removed")).toBe(false)
+    const rusty = { workspaceId: "restored", origin: "https://rusty.example", scopeId: "one" } as typeof input.blindReplication.configs.value[number]
+    input.blindReplication.configs.value = [rusty]
+    input.blindReplication.statuses.value = { "https://rusty.example/one": { phase: "synced", lastSyncedAt: input.blindReplication.now.value } }
+    expect(model.meshPresence.value).toBe("connected")
+    input.sync.networkOnline.value = false
+    expect(model.meshPresence.value).toBe("offline")
   } finally { scope.stop() }
 })

@@ -17,9 +17,10 @@ export function replicaStatus(config: Pick<BlindReplicaConfig, "removalPending">
   return health.lastSyncedAt && now - health.lastSyncedAt <= replicaConfirmationLifetime ? "Synced" : "Check overdue"
 }
 
-export function replicationPresence(device: ConnectionPresence, configs: BlindReplicaConfig[], health: Record<string, ReplicaHealth>, workspaceId: string, now: number): ConnectionPresence {
-  if (device === "connected") return device
+export function replicationPresence(device: ConnectionPresence, configs: BlindReplicaConfig[], health: Record<string, ReplicaHealth>, workspaceId: string, now: number, networkOnline = true): ConnectionPresence {
   const active = configs.filter(config => config.workspaceId === workspaceId && !config.removalPending)
+  if (!networkOnline) return active.length || device !== "empty" ? "offline" : "empty"
+  if (device === "connected") return device
   const confirmedPoll = active.some(config => {
     const state = health[replicaKey(config)]
     return state?.phase === "syncing" && !!state.lastSyncedAt && now - state.lastSyncedAt <= replicaConfirmationLifetime

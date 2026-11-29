@@ -144,6 +144,11 @@ test("Given a phone reopens a cached board, when Rusty is delayed or unreachable
   let mobileContext: BrowserContext | undefined
   try {
     await connectFixtureBoard(page, rusty.origin)
+    await expect(page.getByRole("img", { name: /^Connected via Rusty/ })).toBeVisible()
+    await page.getByRole("button", { name: "Workspace chat", exact: true }).click()
+    const chat = page.getByRole("dialog", { name: "Workspace chat", exact: true })
+    await expect(chat.getByText("Connected via Rusty", { exact: true })).toBeVisible()
+    await chat.getByRole("button", { name: "Close", exact: true }).click()
     const boardUrl = page.url()
     const scope = await page.evaluate(async origin => {
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
@@ -179,6 +184,7 @@ test("Given a phone reopens a cached board, when Rusty is delayed or unreachable
     const pendingHeight = (await toolbar.boundingBox())!.height
     gate.resolve()
     await expect(freshness).toHaveText(/^Rusty checked \d{2}:\d{2}$/)
+    await expect(dialog.locator(".mesh-connection-summary")).toContainText("Connected via Rusty")
     expect((await toolbar.boundingBox())!.height).toBe(pendingHeight)
 
     gate = Promise.withResolvers<void>()

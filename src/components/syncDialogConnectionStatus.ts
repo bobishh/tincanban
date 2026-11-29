@@ -1,5 +1,3 @@
-import { isKeeper, type MeshMemberView } from "../ui/deviceInfo"
-
 type SyncDialogConnectionInput = {
   meshPresence?: "connected" | "reconnecting" | "offline" | "empty"
   workspaceConnected?: boolean
@@ -8,35 +6,17 @@ type SyncDialogConnectionInput = {
   retryAt?: number
   now: number
   live?: boolean
-  localDeviceId?: string
-  meshMembers?: MeshMemberView[]
 }
 
 export function syncDialogConnectionStatus(input: SyncDialogConnectionInput) {
-  const otherBrowserOnline = (input.meshMembers ?? []).some(member => member.deviceList.some(device =>
-    device.deviceId !== input.localDeviceId && device.online && !isKeeper(device.userAgent),
-  ))
-  const rustyAvailableWithoutOtherBrowser = input.meshPresence === "connected" && !input.workspaceConnected &&
-    input.networkOnline !== false && !input.workspaceReconnecting && !otherBrowserOnline
-  return {
-    title: connectionTitle(input, rustyAvailableWithoutOtherBrowser),
-    message: connectionMessage(input, rustyAvailableWithoutOtherBrowser),
-    warning: input.live !== false && !input.workspaceConnected && !rustyAvailableWithoutOtherBrowser,
-  }
-}
-
-function connectionTitle(input: SyncDialogConnectionInput, rustyAvailableWithoutOtherBrowser: boolean) {
-  if (input.workspaceConnected) return "Devices connected"
-  if (input.workspaceReconnecting) return "Devices reconnecting"
-  return rustyAvailableWithoutOtherBrowser ? "No other devices online" : "Devices offline"
-}
-
-function connectionMessage(input: SyncDialogConnectionInput, rustyAvailableWithoutOtherBrowser: boolean) {
-  if (input.workspaceConnected) return "Channel open on this device."
-  if (input.networkOnline === false) return "Waiting for internet. Changes stay saved on this device."
-  if (input.workspaceReconnecting) return "Checking live channel. Changes stay saved on this device."
-  if (rustyAvailableWithoutOtherBrowser) return "Rusty sync remains available."
-  if (!input.retryAt) return "No live channel. Reconnecting automatically."
-  const seconds = Math.max(1, Math.ceil((input.retryAt - input.now) / 1_000))
-  return `No live channel. Retrying in ${seconds}s.`
+  if (input.networkOnline === false) return { title: "Offline", message: "Waiting for internet. Changes stay saved on this device.", warning: true }
+  if (input.workspaceConnected) return { title: "Devices connected", message: "Channel open on this device.", warning: false }
+  if (input.meshPresence === "connected") return { title: "Connected via Rusty", message: "", warning: false }
+  if (input.workspaceReconnecting) return { title: "Devices reconnecting", message: "Checking the device connection.", warning: false }
+  if (input.meshPresence === "reconnecting") return { title: "Checking sync", message: "Waiting for Rusty.", warning: false }
+  if (input.meshPresence === "empty") return { title: "Local workspace", message: "Changes are saved on this device.", warning: false }
+  const message = input.retryAt
+    ? `Retrying in ${Math.max(1, Math.ceil((input.retryAt - input.now) / 1_000))}s.`
+    : "Changes stay saved on this device."
+  return { title: "Sync unavailable", message, warning: input.live !== false }
 }

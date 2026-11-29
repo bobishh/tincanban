@@ -86,12 +86,24 @@ test("Given a restored board has signed participant access without saved peer de
     const { useTincanban } = await import("/src/state.ts")
     const { createRecoverableIdentity } = await import("/vendor/meta-mesh/packages/mesh-identity/src/index.ts")
     const { createWorkspaceGrant } = await import("/src/sync/meshRecords.ts")
-    const { defaultProofStore } = await import("/src/domain/proofs.ts")
+    const { certHashDefault, createDelegatedCertificate, defaultProofStore } = await import("/src/domain/proofs.ts")
     const { signEnvelope } = await import("/src/domain/identity.ts")
+    const { registerDeviceInRoot } = await import("/src/domain/personalRoot.ts")
+    const { defaultStorage } = await import("/src/storage.ts")
     const { receiveChat } = await import("/src/chat/service.ts")
     const { workspaceChatRoomId } = await import("/src/domain/workspaceChatRoom.ts")
     const app = useTincanban(), doc = app.getActiveDoc()!, owner = app.getCurrentProfile()!
     const editor = (await createRecoverableIdentity("better", "Ray")).profile
+    const previousBrowser = (await createRecoverableIdentity("better", "Previous browser")).profile.device
+    const certificate = await createDelegatedCertificate(owner.privateKeys.devicePrivateKey, owner.device.deviceId,
+      owner.identity.personId, previousBrowser.deviceId, previousBrowser.publicKey, await certHashDefault(owner.certificate))
+    const certificateHash = await certHashDefault(certificate)
+    await defaultProofStore.putCertificate(certificateHash, certificate)
+    await defaultStorage.updatePersonalRootForIdentity(owner.identity.personId, root => {
+      if (!root) throw new Error("Missing personal root")
+      registerDeviceInRoot(root, { ...previousBrowser, displayName: "Previous browser", certificateHash, addedAt: "2025-01-01T12:00:00.000Z" })
+      return root
+    })
     const grant = await createWorkspaceGrant(owner, doc.id, editor.identity.personId, "editor")
     await defaultProofStore.putGrant(grant.payload.grantId, grant)
     const signed = await signEnvelope(editor.privateKeys.devicePrivateKey, { kind: "chat-profile", version: 1,
@@ -107,6 +119,11 @@ test("Given a restored board has signed participant access without saved peer de
   await page.getByRole("button", { name: "Menu", exact: true }).click()
   await page.getByRole("button", { name: "Sync", exact: true }).click()
   const dialog = page.getByRole("dialog", { name: "Device sync" })
+  const ownRecords = dialog.locator(".mesh-member").filter({ hasText: "· You" })
+  await expect(ownRecords).toContainText("2 device records")
+  const previousBrowser = ownRecords.getByRole("listitem").filter({ hasText: "Previous browser" })
+  await expect(previousBrowser).toContainText("No live link to this tab")
+  await expect(previousBrowser.getByText(/^Registered .*2025/)).toBeVisible()
   const participant = dialog.locator(".mesh-member").filter({ hasText: "Ray" })
   await expect(participant).toContainText("0 devices")
   await expect(participant).toContainText("editor")
