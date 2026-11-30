@@ -84,7 +84,7 @@ test("Given an expired Reflux participant, when the owner upgrades access, then 
     await expect(consent.getByLabel("Board", { exact: true })).toContainText("Existing bridge board")
     const legacy = await page.evaluate(async () => {
       const { useTincanban } = await import("/src/test/stateFixture.ts")
-      const { readLocal } = await import("/src/localDb.ts")
+      const { readLocal, writeLocal } = await import("/src/localDb.ts")
       const { createAutomationConnection } = await import("/src/app/automationConnection.ts")
       const { createOwnerRequest } = await import("/src/app/automationClient.ts")
       const { prepareAutomationActivation, automationBoardDescription } = await import("/src/app/automation.ts")
@@ -123,6 +123,10 @@ test("Given an expired Reflux participant, when the owner upgrades access, then 
       const resolved = await connection.resolve()
       const description = automationBoardDescription(doc, resolved.configuration)
       const returnTo = await connection.approve(profile.identity.personId, doc.id, description.fingerprint)
+      await writeLocal(`tincanban.automation-service-approval.v1.${profile.identity.personId}.${resolved.integrationId}`,
+        JSON.stringify({ workspaceId: doc.id, packet: JSON.stringify({ grant: { payload: {
+          automation: { service: { version: 1, definitionId: resolved.integrationId } },
+        } } }) }))
       return { executor, grantId, expiry, returnTo, integrationId: resolved.integrationId }
     })
     await page.goto(legacy.returnTo)

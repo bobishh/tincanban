@@ -54,7 +54,8 @@ function client(approval?: { profile: LocalProfile; fingerprint: string }) {
     ensureCurrent,
     registerServiceAccess: (identity, packet) => props.registerServiceAccess(identity, packet, ensureCurrent),
     existing: {
-      store: target => store(`tincanban.automation-service-approval.v1.${captured.owner_person_id}.${target.integrationId}`),
+      // Resuming an older issuer-bound packet would skip the workspace membership approval.
+      store: target => store(`tincanban.automation-participant-approval.v1.${captured.owner_person_id}.${target.integrationId}`),
       prepare: (target, relay) => {
         if (!approval) throw new Error("Approve access before exporting")
         return props.prepareServiceAccess(target, relay, approval.fingerprint, ensureCurrent)
