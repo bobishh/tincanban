@@ -150,6 +150,8 @@ export async function withAutomationMeshPeer<T>(
     clearTimeout(timer);
     await live.close().catch(() => {});
     await peer.close().catch(() => {});
+    // Closing disconnects first. Wait for already accepted replica updates before authoring the next command.
+    await live.done.catch(() => {});
   }
 }
 
