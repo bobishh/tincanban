@@ -1,7 +1,7 @@
 import { defineConfig } from "@playwright/test"
 import bootstrap from "./playwright.identity-bootstrap.config"
 
-const catalogOrigin = process.env.IDENTITY_CATALOG_E2E_ORIGIN ?? "http://127.0.0.1:42784"
+const catalogOrigin = process.env.IDENTITY_CATALOG_E2E_ORIGIN ?? "http://127.0.0.1:21484"
 process.env.IDENTITY_CATALOG_E2E_ORIGIN = catalogOrigin
 
 export default defineConfig({

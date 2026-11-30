@@ -137,6 +137,11 @@ test("Given an expired Reflux participant, when the owner upgrades access, then 
     const upgradeDialog = page.getByRole("dialog", { name: "Authorize automation", exact: true })
     await expect(upgradeDialog.getByLabel("Board", { exact: true })).toBeDisabled()
     await expect(upgradeDialog).toContainText("Access continues until withdrawn")
+    const storageDiscovery = `${rusty.origin}/.well-known/mesh-lighthouse`
+    if (directRelay && !membershipStorage) {
+      await page.route(storageDiscovery, route => route.fulfill({ status: 503,
+        headers: { "access-control-allow-origin": baseURL! } }))
+    }
     let retainedGrant: string | undefined
     let attempts = 0
     await page.route("**/api/automation-connections/*/instance", async route => {
@@ -173,6 +178,7 @@ test("Given an expired Reflux participant, when the owner upgrades access, then 
     await page.waitForURL(url => url.origin === reflux && url.pathname === "/workflows/job-search-automation/edit" &&
       url.searchParams.has("automation_connection"), { timeout: 90_000 })
     expect(attempts).toBe(2)
+    if (directRelay && !membershipStorage) await page.unroute(storageDiscovery)
     await expect(page.getByRole("status").filter({ hasText: "Board access verified." })).toBeVisible()
     const after = runFixture("check_automation_access_e2e.exs")
     expect(after).toMatchObject({ reaction_id: before.reaction_id, integration_id: before.integration_id, access_state: "ready",

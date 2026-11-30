@@ -57,7 +57,7 @@ async function captureAutomationMeshConnection(workspaceId: string, profile: Loc
 
 export async function exportApprovedAutomation(tincanban: ReturnType<typeof useTincanban>, target: BlindReplicaConfig | { workspaceId: string }, workerIdentity: string, configuration?: AutomationConfiguration, renewal?: RenewalBinding, standing = false, mesh?: AutomationMeshConnection) {
   const workspaceId = target.workspaceId
-  let config = "readToken" in target ? structuredClone(target) : undefined
+  let config = "readToken" in target ? JSON.parse(canonicalizeJson(target)) as BlindReplicaConfig : undefined
   configuration = configuration === undefined ? undefined : JSON.parse(canonicalizeJson(configuration)) as AutomationConfiguration
   if (config) assertWorkspaceReplicaPurpose(config)
   if (!config && !mesh) throw new Error("No workspace synchronization route is available for this board.")
