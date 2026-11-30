@@ -5,6 +5,14 @@ test("Given several boards, when searching discovery, then title, owner, filters
   await page.goto("/")
   await ensureJobSearchWorkspace(page)
   await expect(page.locator(".active-board-owner")).toHaveCount(0)
+  await page.evaluate(() => {
+    const observer = new MutationObserver(() => {
+      if (document.querySelector(".board-directory")?.textContent?.includes("Owner unavailable")) {
+        document.documentElement.dataset.ownerUnavailableShown = "true"
+      }
+    })
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true })
+  })
   await page.getByRole("button", { name: "Open workspaces" }).click()
   const dialog = page.getByRole("dialog", { name: "Workspaces" })
   await expect(dialog.getByRole("heading", { name: "Recent" })).toHaveCount(0)
@@ -14,6 +22,7 @@ test("Given several boards, when searching discovery, then title, owner, filters
   await expect(dialog.locator(".workspace-item")).toHaveCount(1)
   await expect(dialog.locator(".workspace-item").first()).toContainText("Owner:")
   await expect.poll(async () => dialog.locator(".workspace-item small").first().textContent()).not.toContain("Owner unavailable")
+  expect(await page.locator("html").getAttribute("data-owner-unavailable-shown")).toBeNull()
   const ownerName = (await dialog.locator(".workspace-item small").first().textContent())?.replace("Owner:", "").trim() ?? ""
   await dialog.getByRole("searchbox", { name: "Search boards" }).fill(ownerName)
   await expect(dialog.locator(".workspace-item")).toHaveCount(2)

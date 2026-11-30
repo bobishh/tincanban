@@ -18,7 +18,8 @@ const props = defineProps<{
   restoreWorkspace: (id: string) => Promise<void>
   canRenameWorkspace: (id: string) => boolean
   createWorkspace: (payload: { title: string; preset: Preset; config?: WorkspaceCreationDraft }) => Promise<void>
-  readOwner: (id: string) => Promise<string>
+  readOwner: (id: string) => Promise<string | undefined>
+  ownerRevision: number
   currentPersonId: string
   currentIdentityName: string
   knownPeople: { personId: string; name: string }[]
@@ -51,7 +52,7 @@ const scopes = [
 ] as const
 const scope = ref<typeof scopes[number]["key"]>("all")
 const normalizedQuery = computed(() => query.value.trim().toLocaleLowerCase())
-const ownerIds = ref<Record<string, string>>({})
+const ownerIds = ref<Partial<Record<string, string>>>({})
 const pinnedIds = ref<string[]>([])
 const recentIds = ref<string[]>([])
 watch(() => Boolean(props.importing || creatingWorkspace.value), busy => emit("busy", busy), { immediate: true })
@@ -59,11 +60,11 @@ onBeforeUnmount(() => emit("busy", false))
 const preferenceKey = computed(() => `tincanban:board-directory:${props.currentPersonId || "local"}`)
 function ownerLabel(id: string) {
   const ownerId = ownerIds.value[id]
-  if (!ownerId) return "Owner unavailable"
+  if (!ownerId) return ""
   if (ownerId === props.currentPersonId) return props.currentIdentityName || "You"
   const knownName = props.knownPeople.find(person => person.personId === ownerId)?.name
   if (knownName) return knownName
-  const ids = [...new Set(Object.values(ownerIds.value).filter(Boolean))]
+  const ids = [...new Set(Object.values(ownerIds.value).filter((value): value is string => Boolean(value)))]
   let length = Math.min(6, ownerId.length)
   while (length < ownerId.length && ids.filter(candidate => candidate.slice(0, length) === ownerId.slice(0, length)).length > 1) length++
   return `Participant · ${ownerId.slice(0, length)}`
@@ -94,17 +95,28 @@ const directoryGroups = computed(() => {
   ].filter(group => group.rows.length)
 })
 
-let ownerLoad = 0
-watch(() => props.workspaces.map(ws => ws.id).join("|"), async () => {
-  const load = ++ownerLoad
+watch(preferenceKey, () => {
+  ownerIds.value = {}
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(preferenceKey.value) || "{}")
     const preferences = readDirectoryPreferences(saved)
     pinnedIds.value = preferences.pinned
     recentIds.value = preferences.recent
   } catch { pinnedIds.value = []; recentIds.value = [] }
-  const owners = await Promise.all(props.workspaces.map(async ws => [ws.id, await props.readOwner(ws.id).catch(() => "")] as const))
-  if (load === ownerLoad) ownerIds.value = { ...ownerIds.value, ...Object.fromEntries(owners) }
+}, { immediate: true })
+
+watch([() => props.workspaces.map(ws => `${ws.id}/${ws.updatedAt}`).join("|"), () => props.ownerRevision, preferenceKey], (_, __, onCleanup) => {
+  let cancelled = false
+  onCleanup(() => { cancelled = true })
+  const current = new Set(props.workspaces.map(ws => ws.id))
+  for (const id of Object.keys(ownerIds.value)) if (!current.has(id)) delete ownerIds.value[id]
+  for (const { id } of props.workspaces) {
+    void props.readOwner(id).catch(() => undefined).then(ownerId => {
+      if (cancelled) return
+      if (ownerId) ownerIds.value[id] = ownerId
+      else delete ownerIds.value[id]
+    })
+  }
 }, { immediate: true })
 
 function persistDirectory() {
@@ -225,7 +237,7 @@ function readDirectoryPreferences(value: unknown): { pinned: string[]; recent: s
         >
           <button class="workspace-switch" type="button" @click="handleSwitch(ws.id)">
             <span class="workspace-identity"><strong>{{ displayTitle(ws.title) }}</strong><span v-if="ws.id === activeWorkspaceId" class="workspace-active-badge">Active</span></span>
-            <small>Owner: {{ ownerLabel(ws.id) }}</small>
+            <small :aria-hidden="!ownerIds[ws.id]">{{ ownerIds[ws.id] ? `Owner: ${ownerLabel(ws.id)}` : "\u00a0" }}</small>
           </button>
           <div class="workspace-item-actions">
             <button v-if="group.key === 'pinned'" class="button button-quiet button-small" type="button" :aria-label="`Move ${ws.title} up`" :disabled="index === 0" @click="movePin(ws.id, -1)">↑</button>

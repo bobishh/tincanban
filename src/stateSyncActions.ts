@@ -7,10 +7,12 @@ import { publishCommittedWorkspace, refreshCausalReview, refreshAvailableWorkspa
 import { addWorkspaceToPersonalRoot, requireProfile, switchWorkspace } from "./stateWorkspaceActions"
 import { defaultStorage, type WorkspaceStorage } from "./storage"
 import { WorkspaceUnavailableError } from "./workspaceAvailability"
+import { effectiveWorkspaceOwner } from "./sync/changeAuthorization"
 
 export function createSyncActions() {
   return {
     readWorkspaceDoc,
+    readWorkspaceOwner,
     withWorkspaceDoc,
     readWorkspaceHeads,
     readWorkspaceBytes,
@@ -68,6 +70,13 @@ async function readWorkspaceDoc(
   storage = defaultStorage,
 ): Promise<Automerge.Doc<WorkspaceDocumentV2>> {
   return (await readWorkspaceDocLease(id, storage)).doc;
+}
+
+async function readWorkspaceOwner(id: string, storage = defaultStorage): Promise<string | undefined> {
+  const owner = await effectiveWorkspaceOwner(id, "")
+  if (owner) return owner
+  const active = stateRuntime.activeDoc
+  return active?.id === id ? active.ownerPersonId : storage.readWorkspaceOwner(id)
 }
 
 async function readWorkspaceDocLease(id: string, storage: WorkspaceStorage = defaultStorage): Promise<{
