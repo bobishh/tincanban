@@ -13,4 +13,4 @@
 
 - [x] 3.1 Publish the Tincanban participant contract and update the Reflux consumer to use it for connection, commands, and verified status.
 - [x] 3.2 Prove the existing connection can switch atomically while preserving the workspace, participant, cards, and pending work. Verify recovery with both grant readers available.
-- [ ] 3.3 Release compatible readers and the participant flow. Migrate the existing job, run it once, and verify command acceptance and the configured summary deliveries.
+- [x] 3.3 Release compatible readers and the participant flow. Migrate the existing job, run it once, and verify command acceptance and the configured summary deliveries.
