@@ -24,12 +24,13 @@ const selected = ref<string[]>([])
 const groupName = ref("")
 const saving = ref(false)
 const error = ref("")
-const pendingMove = shallowRef<Layout>()
+const pendingPositions = shallowRef<CanvasPosition[]>([])
+const moving = ref(false)
 const moveError = ref("")
 const settingsPages = [["paper", "Paper"], ["groups", "Groups"]] as const
 const settingsPage = ref<(typeof settingsPages)[number][0]>("paper")
 const paperId = ref("")
-const layout = computed(() => draft.value ?? pendingMove.value ?? props.layout)
+const layout = computed(() => draft.value ?? (pendingPositions.value.length ? withPositions(props.layout, pendingPositions.value) : props.layout))
 const canvasBlocks = computed(() => props.blocks.filter(block => block.kind !== "files"))
 const nodes = computed(() => groupCardBlocks(canvasBlocks.value, layout.value?.groups ?? []))
 const listNodes = computed(() => {
@@ -65,7 +66,7 @@ onMounted(() => { if (props.focusNotes) void revealNotes() })
 watch(() => props.focusNotes, visible => { if (visible) void revealNotes() })
 
 function begin() {
-  if (!props.save || !canvas.value || saving.value) return
+  if (!props.save || !canvas.value || saving.value || moving.value) return
   expected.value = props.layout ?? null
   const saved = props.layout
   const positions = new Map(saved?.positions.map(position => [position.id, position]))
@@ -94,26 +95,46 @@ async function saveLayout() {
   finally { saving.value = false }
 }
 
-function withPosition(layout: Layout, position: CanvasPosition): Layout {
-  return { ...layout, positions: [...layout.positions.filter(entry => entry.id !== position.id), position] }
+function withPositions(saved: Layout | undefined, changes: CanvasPosition[]): Layout {
+  const layout = saved ?? { positions: [], groups: [], preview: null }
+  const positions = new Map(layout.positions.map(position => [position.id, position]))
+  for (const position of changes) positions.set(position.id, position)
+  return { ...layout, positions: [...positions.values()] }
 }
 
 async function move(position: CanvasPosition) {
-  if (saving.value || !props.save) return
+  const save = props.save
+  if (saving.value || !save) return
+  const current = layout.value?.positions.find(entry => entry.id === position.id)
+  if (current?.x === position.x && current.y === position.y) return
   if (draft.value) {
-    draft.value = withPosition(draft.value, position)
+    draft.value = withPositions(draft.value, [position])
     return
   }
-  const saved = props.layout
-  const next = withPosition(saved ?? { positions: [], groups: [], preview: null }, position)
   moveError.value = ""
-  pendingMove.value = next
-  saving.value = true
+  pendingPositions.value = [...pendingPositions.value.filter(entry => entry.id !== position.id), position]
+  if (moving.value) return
+
+  moving.value = true
+  let observed = props.layout
+  let saved = observed
   try {
-    await props.save(next, saved ?? null)
-    await nextTick()
-  } catch { moveError.value = "Could not move the block. Try dragging it again." }
-  finally { pendingMove.value = undefined; saving.value = false }
+    while (pendingPositions.value.length) {
+      if (props.layout !== observed) saved = observed = props.layout
+      const batch = pendingPositions.value
+      const next = withPositions(saved, batch)
+      try {
+        await save(next, saved ?? null)
+        saved = next
+      } catch {
+        moveError.value = "Could not move the block. Try dragging it again."
+      }
+      await nextTick()
+      // Keep newer destinations for blocks moved again during this write.
+      const processed = new Set(batch)
+      pendingPositions.value = pendingPositions.value.filter(entry => !processed.has(entry))
+    }
+  } finally { moving.value = false }
 }
 
 function group() {
@@ -124,7 +145,7 @@ function group() {
   const id = `group:${crypto.randomUUID()}`
   const firstPosition = draft.value.positions.find(position => position.id === blocks[0]) ?? canvas.value?.positions().find(position => position.id === blocks[0])
   draft.value = { ...draft.value, groups: [...draft.value.groups, { id, title, blocks }] }
-  if (firstPosition) draft.value = withPosition(draft.value, { ...firstPosition, id })
+  if (firstPosition) draft.value = withPositions(draft.value, [{ ...firstPosition, id }])
   selected.value = []
   groupName.value = ""
 }
@@ -173,7 +194,7 @@ function setFigure(shape: (typeof paperStyles.value)[number][0]) {
       <template #default="{ block }"><slot :block="block" :compact="true" /></template>
       <template #controls>
         <button v-if="save" class="paper-text-button paper-toolbar-button layout-trigger" type="button" :aria-expanded="Boolean(draft)"
-          :disabled="saving" @click="draft ? cancel() : begin()">Edit layout</button>
+          :disabled="saving || moving" @click="draft ? cancel() : begin()">Edit layout</button>
         <slot name="actions" :in-canvas="true" />
       </template>
     </CardCanvas>

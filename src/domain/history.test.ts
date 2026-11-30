@@ -7,8 +7,13 @@ import {
   resetIdentityStorageForTest,
 } from "./identity"
 import { createWorkspaceDoc } from "../test/boardFixture"
-import { projectDocumentHistory, projectEntityHistory } from "./history"
+import { createEntityHistoryProjection, projectDocumentHistory, projectEntityHistory } from "./history"
 import type { WorkspaceDocumentV2 } from "./model"
+
+vi.mock("@automerge/automerge/slim", async importOriginal => {
+  const actual = await importOriginal<typeof Automerge>()
+  return { ...actual, getChangesMetaSince: vi.fn(actual.getChangesMetaSince) }
+})
 
 beforeAll(async () => {
   const wasm = await readFile("node_modules/@automerge/automerge/dist/automerge.wasm")
@@ -100,6 +105,29 @@ describe("Native history projection and attribution (Requirement 2.4)", () => {
     expect(item2History[0].entityIds).toContain("item_2")
   })
 })
+
+  it("projects only the new change after a canvas layout save and resets on a replaced history", async () => {
+    const profile = await bootstrapIdentity("Alice")
+    const initial = Automerge.from<WorkspaceDocumentV2>(createWorkspaceDoc("ws_projection", "History", profile.identity.personId, "blank"))
+    const initialHeads = Automerge.getHeads(initial)
+    const peer = Automerge.clone(initial)
+    const project = createEntityHistoryProjection()
+    expect(project(initial, "card")).toEqual([])
+    vi.mocked(Automerge.getChangesMetaSince).mockClear()
+
+    const message = JSON.stringify({ version: 1, action: "setCardLayout", entityIds: ["card"] })
+    const next = Automerge.change(initial, { message }, draft => { draft.title = "Updated" })
+    expect(project(next, "card")).toMatchObject([{ action: "setCardLayout" }])
+    expect(Automerge.getChangesMetaSince).toHaveBeenCalledExactlyOnceWith(next, initialHeads)
+
+    const remote = Automerge.change(peer, { message }, draft => { draft.title = "Peer update" })
+    const merged = Automerge.merge(Automerge.clone(next), remote)
+    expect(project(merged, "card")).toEqual(projectEntityHistory(merged, "card"))
+
+    const replaced = Automerge.from<WorkspaceDocumentV2>(createWorkspaceDoc("ws_projection", "Recovered", profile.identity.personId, "blank"))
+    expect(project(replaced, "card")).toEqual([])
+    expect(Automerge.getChangesMetaSince).toHaveBeenLastCalledWith(replaced, [])
+  })
 
   it("preserves A/J author attribution when changes are relayed through peer K", async () => {
     const profileA = await bootstrapIdentity("Alice")

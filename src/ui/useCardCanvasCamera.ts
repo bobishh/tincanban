@@ -8,10 +8,7 @@ export function useCardCanvasCamera() {
   const pointers = new Map<number, Pointer>()
   let suppressClick = false
   const transform = computed(() => `translate(${camera.value.x}px, ${camera.value.y}px) scale(${camera.value.scale})`)
-  const point = (event: PointerEvent | WheelEvent) => {
-    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
-    return { x: event.clientX - rect.left, y: event.clientY - rect.top }
-  }
+  const point = (event: PointerEvent | WheelEvent) => ({ x: event.clientX, y: event.clientY })
 
   function moveCamera(from: Point, to: Point, scale: number) {
     const previous = camera.value
@@ -34,12 +31,17 @@ export function useCardCanvasCamera() {
   function move(event: PointerEvent) {
     const pointer = pointers.get(event.pointerId)
     if (!pointer) return
+    if (!pointer.canPan && pointers.size < 2) {
+      pointer.point = point(event)
+      return
+    }
     const before = gesture()
     pointer.point = point(event)
-    if (!pointer.canPan && pointers.size < 2) return
     const after = gesture()
     suppressClick ||= pointers.size > 1 || Math.hypot(pointer.point.x - pointer.origin.x, pointer.point.y - pointer.origin.y) > 4
-    moveCamera(before.center, after.center, camera.value.scale * after.distance / before.distance)
+    const { left, top } = (event.currentTarget as HTMLElement).getBoundingClientRect()
+    moveCamera({ x: before.center.x - left, y: before.center.y - top },
+      { x: after.center.x - left, y: after.center.y - top }, camera.value.scale * after.distance / before.distance)
   }
 
   function gesture() {
@@ -63,7 +65,8 @@ export function useCardCanvasCamera() {
   function wheel(event: WheelEvent) {
     if (!event.ctrlKey && !event.metaKey) return
     event.preventDefault()
-    const anchor = point(event)
+    const { left, top } = (event.currentTarget as HTMLElement).getBoundingClientRect()
+    const anchor = { x: event.clientX - left, y: event.clientY - top }
     moveCamera(anchor, anchor, camera.value.scale * Math.exp(-event.deltaY * 0.01))
   }
 

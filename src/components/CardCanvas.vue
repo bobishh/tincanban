@@ -23,8 +23,8 @@ const sizes = ref<Record<string, PaperSize>>({})
 const openSize = shallowRef<PaperSize>()
 const frontBlock = ref("")
 const motionDuration = ref(360)
-const draftPosition = shallowRef<CanvasPosition>()
-let drag: { pointerId: number; x: number; y: number; position: CanvasPosition } | undefined
+let drag: { pointerId: number; x: number; y: number; position: CanvasPosition; element: HTMLElement; preview?: CanvasPosition } | undefined
+let dragFrame = 0
 
 const positions = computed(() => {
   const saved = new Map(props.layout?.positions.map(position => [position.id, position]))
@@ -40,22 +40,18 @@ const positions = computed(() => {
   return locations
 })
 
-function visiblePosition(id: string) {
-  return draftPosition.value?.id === id ? draftPosition.value : positions.value.get(id)!
-}
-
 const spacing = computed(() => {
   const root = unfolded.value?.root
   if (!root || !positions.value.has(root) || !openSize.value) return
-  return makeRoomForPaper({ ...visiblePosition(root), ...openSize.value }, props.nodes.flatMap(node => {
+  return makeRoomForPaper({ ...positions.value.get(root)!, ...openSize.value }, props.nodes.flatMap(node => {
     const size = sizes.value[node.id]
-    return node.id === root || !size ? [] : [{ ...visiblePosition(node.id), ...size }]
+    return node.id === root || !size ? [] : [{ ...positions.value.get(node.id)!, ...size }]
   }))
 })
 
 function nodeStyle(id: string) {
-  const { x, y } = visiblePosition(id)
-  const shift = draftPosition.value?.id === id ? undefined : spacing.value?.get(id)
+  const { x, y } = positions.value.get(id)!
+  const shift = spacing.value?.get(id)
   return { left: `${x}px`, top: `${y}px`, transform: shift ? `translate(${shift.x}px, ${shift.y}px)` : undefined,
     zIndex: unfolded.value?.root === id ? 2 : frontBlock.value === id ? 1 : undefined }
 }
@@ -118,7 +114,7 @@ function observe(id: string, element: unknown) {
   measure(paper)
   observer.observe(paper)
 }
-onBeforeUnmount(() => observer?.disconnect())
+onBeforeUnmount(() => { observer?.disconnect(); cancelMove() })
 
 function zoom(factor: number) { if (viewport.value) navigation.zoom(factor, viewport.value) }
 
@@ -130,38 +126,55 @@ function pointerStart(event: PointerEvent) {
   navigation.start(event, canGrab)
   if (navigation.pinching()) cancelMove()
   if (!canGrab || !event.isPrimary || event.button !== 0 || props.busy || !props.movable) return
-  const id = handle!.closest<HTMLElement>("[data-canvas-block]")!.dataset.canvasBlock!
-  const position = visiblePosition(id)
+  const element = handle!.closest<HTMLElement>("[data-canvas-block]")!
+  const id = element.dataset.canvasBlock!
+  const position = positions.value.get(id)!
   const offset = spacing.value?.get(id)
-  drag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY,
+  drag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, element,
     position: offset ? shifted(position, offset.x, offset.y) : position }
+}
+
+function movedPosition(event: PointerEvent, active: NonNullable<typeof drag>) {
+  const scale = navigation.camera.value.scale
+  return shifted(active.position, (event.clientX - active.x) / scale, (event.clientY - active.y) / scale)
 }
 
 function pointerMove(event: PointerEvent) {
   navigation.move(event)
-  if (drag?.pointerId !== event.pointerId) return
-  const dx = event.clientX - drag.x
-  const dy = event.clientY - drag.y
-  if (!draftPosition.value) {
-    if (Math.hypot(dx, dy) < 5) return
+  const active = drag
+  if (active?.pointerId !== event.pointerId) return
+  if (!active.preview) {
+    if (Math.hypot(event.clientX - active.x, event.clientY - active.y) < 5) return
     viewport.value?.setPointerCapture(event.pointerId)
     navigation.suppressTap()
+    active.element.dataset.dragging = "true"
   }
-  const scale = navigation.camera.value.scale
-  draftPosition.value = shifted(drag.position, dx / scale, dy / scale)
+  active.preview = movedPosition(event, active)
+  if (dragFrame) return
+  dragFrame = requestAnimationFrame(() => {
+    dragFrame = 0
+    const { x, y } = active.preview!
+    active.element.style.translate = `${x - active.position.x}px ${y - active.position.y}px`
+  })
 }
 
 function pointerEnd(event: PointerEvent) {
   if (event.type === "lostpointercapture" && event.target !== viewport.value) return
   navigation.end(event)
   if (drag?.pointerId !== event.pointerId) return
-  if (event.type === "pointerup" && draftPosition.value) emit("move", draftPosition.value)
+  const position = event.type === "pointerup" && drag.preview ? movedPosition(event, drag) : undefined
   cancelMove()
+  if (position) emit("move", position)
 }
 
 function cancelMove() {
+  cancelAnimationFrame(dragFrame)
+  dragFrame = 0
+  if (drag?.preview) {
+    drag.element.style.removeProperty("translate")
+    delete drag.element.dataset.dragging
+  }
   drag = undefined
-  draftPosition.value = undefined
 }
 
 function shifted(position: CanvasPosition, dx: number, dy: number): CanvasPosition {
@@ -175,7 +188,7 @@ function moveKey(event: KeyboardEvent, id: string) {
   if (!x && !y) return
   event.preventDefault()
   frontBlock.value = id
-  emit("move", shifted(visiblePosition(id), x, y))
+  emit("move", shifted(positions.value.get(id)!, x, y))
 }
 
 function findBlock(event: Event) {
@@ -216,7 +229,7 @@ defineExpose({ positions: () => [...positions.value.values()] })
       @keydown.esc="escapePaper" @wheel="navigation.wheel">
       <div class="canvas-world" :style="{ transform: navigation.transform.value, '--paper-motion-duration': `${motionDuration}ms` }">
         <article v-for="{ node, figure } in canvasBlocks" :key="node.id" :ref="element => observe(node.id, element)"
-          class="canvas-node" :style="nodeStyle(node.id)" :data-unfolded="unfolded?.root === node.id || undefined" :data-dragging="draftPosition?.id === node.id || undefined"
+          class="canvas-node" :style="nodeStyle(node.id)" :data-unfolded="unfolded?.root === node.id || undefined"
           :data-paper-kind="node.kind" :data-paper-color="paperColor(node)" :data-canvas-block="node.id"
           @pointerdown="frontBlock = node.id" @focusin="frontBlock = node.id">
           <button v-if="movable" class="paper-text-button canvas-move" type="button" :aria-label="`Move ${node.title}`"
@@ -264,7 +277,7 @@ defineExpose({ positions: () => [...positions.value.values()] })
   transition: transform var(--paper-motion-duration) cubic-bezier(.22,.65,.32,1);
 }
 .canvas-node[data-unfolded] { width: min(390px, calc(100% - 40px)); }
-.canvas-node[data-dragging] { transition: none; }
+.canvas-node[data-dragging] { transition: none; will-change: translate; }
 @media (prefers-reduced-motion: reduce) {
   .canvas-node { transition: none; }
 }

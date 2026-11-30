@@ -49,18 +49,37 @@ test("Given an existing card, when its layout and board preview are saved, then 
   const description = detail.getByRole("heading", { name: "Description", exact: true })
   await description.click({ trial: true })
   const before = (await description.boundingBox())!
-  const dragDescription = async () => {
-    await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2)
+  const moveBlock = async (heading: typeof description, dx: number, dy: number) => {
+    const box = (await heading.boundingBox())!
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
     await page.mouse.down()
-    await page.mouse.move(before.x + before.width / 2 + 40, before.y + before.height / 2 + 32, { steps: 4 })
-    await page.mouse.up()
+    try {
+      await page.mouse.move(box.x + box.width / 2 + dx, box.y + box.height / 2 + dy, { steps: 4 })
+      await expect.poll(async () => Math.round((await heading.boundingBox())!.x - box.x)).toBe(dx)
+    } finally { await page.mouse.up() }
   }
   await page.evaluate(async () => (await import("/src/storage.ts")).setStorageFailureHookForTest(true))
-  await dragDescription()
+  await moveBlock(description, 40, 32)
   await expect(detail.getByRole("status").filter({ hasText: "Could not move" })).toBeVisible()
   await expect.poll(async () => Math.round((await description.boundingBox())!.x - before.x)).toBe(0)
   await page.evaluate(async () => (await import("/src/storage.ts")).setStorageFailureHookForTest(false))
-  await dragDescription()
+
+  const fields = detail.getByRole("heading", { name: "Details", exact: true })
+  const fieldsBefore = (await fields.boundingBox())!
+  const releaseWrite = await page.evaluateHandle(async () => {
+    const { useTincanban } = await import("/src/test/stateFixture.ts")
+    const workspaceId = useTincanban().activeWorkspace.id
+    return new Promise<() => void>(acquired => {
+      void navigator.locks.request(`tincanban-workspace-command:${workspaceId}`, () => new Promise<void>(acquired))
+    })
+  })
+  try {
+    await moveBlock(description, 40, 32)
+    await expect(detail.getByRole("button", { name: "Edit layout" })).toBeDisabled()
+    await moveBlock(fields, 54, 18)
+    await expect.poll(async () => Math.round((await fields.boundingBox())!.x - fieldsBefore.x)).toBe(54)
+  } finally { await releaseWrite.evaluate(release => release()) }
+  await expect(detail.getByRole("button", { name: "Edit layout" })).toBeEnabled()
   await expect.poll(async () => Math.round((await description.boundingBox())!.x - before.x)).toBe(40)
   await detail.getByRole("button", { name: "Edit layout" }).click()
   const settings = detail.getByRole("region", { name: "Layout settings" })
@@ -122,6 +141,7 @@ test("Given an existing card, when its layout and board preview are saved, then 
   await settings.getByRole("button", { name: "Groups", exact: true }).click()
   await detail.getByRole("button", { name: "Ungroup Review material" }).click()
   await expect(detail.getByRole("button", { name: "Move Details" })).toBeAttached()
+  await expect.poll(async () => Math.round((await fields.boundingBox())!.x - fieldsBefore.x)).toBe(54)
   await settings.getByRole("button", { name: "Paper", exact: true }).click()
   await detail.getByLabel("Paper block", { exact: true }).selectOption({ label: "Details" })
   await detail.getByRole("button", { name: "Dot", exact: true }).click()

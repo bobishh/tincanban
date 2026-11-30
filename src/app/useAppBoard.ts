@@ -4,7 +4,7 @@ import type { useAppCore } from "./useAppCore"
 import { useBoardDragController } from "./useBoardDrag"
 import { activeFilterCount, defaultBoardFilters, matchesItemFilters } from "../filters"
 import { isArchiveColumn, isItemArchived } from "../domain/archive"
-import { projectEntityHistory } from "../domain/history"
+import { createEntityHistoryProjection } from "../domain/history"
 import { isItem, type AttachedDocument, type Item } from "../domain/model"
 import { noteColors, readStickyNote, sheetKind, stickyColor, type NoteColor } from "../domain/cardPaper"
 import { cardCanvasValueKey } from "../domain/cardCanvasPreferences"
@@ -255,10 +255,12 @@ function useBoardSelection(core: AppBoardContext) {
   const archiveHistory = useArchivedItemHistory(core)
   const selectedItem = computed(() => readSelectedItem(core))
   const subitemsForSelectedItem = computed(() => selectedItem.value ? readSubitems(core, selectedItem.value.id) : [])
+  const projectHistory = createEntityHistoryProjection()
   const selectedItemHistory = computed(() => {
     void core.tincanban.docVersion.value
     const doc = core.tincanban.getActiveDoc()
-    const active = doc && archiveHistory.selectedHistoryItemId.value ? projectEntityHistory(doc, archiveHistory.selectedHistoryItemId.value) : []
+    const active = doc && archiveHistory.selectedHistoryItemId.value ? projectHistory(doc, archiveHistory.selectedHistoryItemId.value) : []
+    if (!archiveHistory.archivedItemHistory.value.length) return active
     const activeHashes = new Set(active.map(entry => entry.hash))
     return [...archiveHistory.archivedItemHistory.value.filter(entry => !activeHashes.has(entry.hash))
       .sort((left, right) => left.time - right.time || left.hash.localeCompare(right.hash)), ...active]

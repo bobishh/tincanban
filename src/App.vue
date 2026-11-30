@@ -82,6 +82,11 @@ function openConnections() {
 }
 const editingFoldSnapshot = ref<NarrativeFoldSources | undefined>()
 const { workspace, ready, saveState, availableWorkspaces, archivedWorkspaces, causalReview, causalReviewError, activeWorkspace, activeBoard, genericColumns, boardFields, getActiveDoc, documentsFor } = app.workspace
+const executeItemCommand = computed(() => {
+  const workspaceId = activeWorkspace.id
+  return (command: Parameters<typeof app.workspace.executeCommandAsync>[0]) =>
+    app.workspace.executeCommandAsync(command, undefined, workspaceId)
+})
 onBeforeUnmount(startOfflineDetailPreload(() => ready.value))
 const { state: ui, controls: uiControls } = app.ui
 const { isCollapsed: isColumnCollapsed, toggle: toggleColumnCollapse } = useColumnCollapse(() => activeWorkspace.id, () => hasFilters.value)
@@ -431,7 +436,7 @@ function saveProfile(draft: { name?: string; avatarData?: string | null; revisio
       :title-field-ids="activeBoard?.cardPresentation?.titleFieldIds"
       :read-only="!canEditItems"
       :item-saving="savingItem"
-      :execute="app.workspace.executeCommandAsync"
+      :execute="executeItemCommand"
       :documents="documentsFor(selectedItem.id)" :workspace-document="getActiveDoc()" :focus-notes="conversations.notesItemId.value === selectedItem.id"
       :discuss-block="chatCanView && canEditItems ? conversations.discuss : undefined"
       :subitems="subitemsForSelectedItem"

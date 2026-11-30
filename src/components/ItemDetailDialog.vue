@@ -148,9 +148,12 @@ function discussionField(block: CardContentBlock) {
   return block.id
 }
 
-async function saveContentLayout(value: CardCanvas, expected: CardCanvas | null) {
-  await props.execute?.({ kind: "setCardLayout", entityId: props.item.id, value, expected })
-}
+const saveContentLayout = computed(() => {
+  const { execute, item, readOnly } = props
+  if (readOnly || !execute) return
+  const entityId = item.id
+  return (value: CardCanvas, expected: CardCanvas | null) => execute({ kind: "setCardLayout", entityId, value, expected })
+})
 
 function editPaper(document: Document) {
   const color = stickyColor(document.kind)
@@ -196,7 +199,7 @@ function discuss(block: CardContentBlock) { props.discussBlock?.(props.item.id, 
       <div class="detail-layout" data-detail-layout>
         <div class="detail-primary" data-detail-primary role="region" aria-label="Item content">
           <CardContentLayout :key="item.id" :canvas-open="canvasOpen" :blocks="blocks" :layout="canvasLayout" :focus-notes="focusNotes"
-            :save="!readOnly && execute ? saveContentLayout : undefined"
+            :save="saveContentLayout"
             :can-discuss="Boolean(discussBlock)" @discuss="discuss" @reveal-list="revealList">
             <template v-if="!readOnly && execute" #actions="{ inCanvas }">
               <div>
