@@ -7,7 +7,7 @@ const groupId = z.string().max(64).regex(/^group:[a-z0-9-]+$/)
 const nodeId = z.union([blockId, groupId])
 const coordinate = z.number().int().min(-1_000_000).max(1_000_000)
 export const paperFolds = ["crane", "boat", "diamond"] as const
-export const canvasAppearances = ["full", "strip", "dot", ...paperFolds] as const
+const canvasAppearances = ["full", "strip", "dot", ...paperFolds] as const
 const position = z.strictObject({ id: nodeId, x: coordinate, y: coordinate })
 const group = z.strictObject({ id: groupId, title: z.string().trim().min(1).max(120), blocks: z.array(blockId).min(2).max(512) })
 
