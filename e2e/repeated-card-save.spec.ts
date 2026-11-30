@@ -1,5 +1,5 @@
 import { expect, test } from "./support/coverage"
-import { populatedBoard } from "./support/detailedBoard"
+import { moveFirst, populatedBoard } from "./support/detailedBoard"
 import type { Page } from "@playwright/test"
 
 async function savedJournal(page: Page) {
@@ -60,20 +60,18 @@ test("Given a detailed board, two enrolled certificates and ten idle minutes, wh
   })
   expect(idleAccess).toEqual({ role: "owner", requests: 0 })
   const before = await savedJournal(page)
-  await page.getByRole("button", { name: "Open Performance card 0", exact: true }).click()
-  const detail = page.getByRole("dialog", { name: "Item overview", exact: true })
   const timings: Array<{ stage: string; elapsedMs: number }> = []
   for (const stage of ["Applied", "Lead", "Applied", "Lead", "Applied", "Lead"]) {
     const start = performance.now()
-    await detail.getByRole("button", { name: stage, exact: true }).click()
-    await expect(detail.getByRole("button", { name: stage, exact: true })).toHaveAttribute("aria-pressed", "true")
-    await expect(detail.getByRole("status")).toHaveCount(0)
-    await expect(detail.getByRole("alert")).toHaveCount(0)
+    await moveFirst(page, stage)
+    await expect(page.getByRole("region", { name: stage, exact: true }).getByRole("button", { name: "Open Performance card 0", exact: true })).toBeVisible()
+    await expect(page.getByRole("status").filter({ hasText: "Move failed" })).toHaveCount(0)
     timings.push({ stage, elapsedMs: Math.round(performance.now() - start) })
   }
   const historyReplays = await page.evaluate(async () => (await import("/src/sync/meshTrace.ts")).meshTraceSnapshot()
     .filter(event => event.event === "workspace.admission.started"))
   expect(historyReplays).toEqual([])
+  await expect.poll(async () => (await savedJournal(page)).revision).toBe(before.revision + 6)
   const after = await savedJournal(page)
   expect(after.savedAt).toBe(before.savedAt)
   expect(after.snapshotHash).toBe(before.snapshotHash)

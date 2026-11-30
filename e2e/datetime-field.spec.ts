@@ -101,7 +101,7 @@ test.describe("Datetime field type", () => {
     await schemaDialog.getByLabel("Type").selectOption("datetime")
     await schemaDialog.getByRole("button", { name: "Save field" }).click()
 
-    await expect(schemaDialog.getByText("Scheduled At")).toBeVisible()
+    await expect(schemaDialog.locator(".schema-field-item").getByText("Scheduled At", { exact: true })).toBeVisible()
     await expect(schemaDialog.locator(".field-type", { hasText: "datetime" })).toBeVisible()
 
     await schemaDialog.getByRole("button", { name: "Review changes" }).click()

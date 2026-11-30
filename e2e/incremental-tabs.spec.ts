@@ -1,5 +1,5 @@
 import { expect, test } from "./support/coverage"
-import { populatedBoard } from "./support/detailedBoard"
+import { moveFirst, populatedBoard } from "./support/detailedBoard"
 
 test("Given two warm tabs on a detailed board, When Applied and Lead alternate between tabs, Then both catch up without rereading the history and reload keeps the final stage", async ({ page, context }, info) => {
   test.setTimeout(120_000)
@@ -17,7 +17,7 @@ test("Given two warm tabs on a detailed board, When Applied and Lead alternate b
       const app = (await import("/src/test/stateFixture.ts")).useTincanban()
       await app.reclassifyWorkspace(app.activeWorkspace.id)
     })
-    await tab.getByRole("button", { name: "Open Performance card 0", exact: true }).click()
+    await expect(tab.getByRole("button", { name: "Open Performance card 0", exact: true })).toBeVisible()
   }
   for (const tab of pages) await tab.evaluate(async () => {
     const app = (await import("/src/test/stateFixture.ts")).useTincanban()
@@ -53,12 +53,10 @@ test("Given two warm tabs on a detailed board, When Applied and Lead alternate b
   await context.setOffline(true)
   for (const [index, stage] of ["Applied", "Lead", "Applied", "Lead", "Applied", "Lead"].entries()) {
     const writer = pages[index % 2]!
-    await writer.getByRole("dialog", { name: "Item overview", exact: true }).getByRole("button", { name: stage, exact: true }).click()
+    await moveFirst(writer, stage)
     for (const tab of pages) {
-      const detail = tab.getByRole("dialog", { name: "Item overview", exact: true })
-      await expect(detail.getByRole("button", { name: stage, exact: true })).toHaveAttribute("aria-pressed", "true")
-      await expect(detail.getByRole("status")).toHaveCount(0)
-      await expect(detail.getByRole("alert")).toHaveCount(0)
+      await expect(tab.getByRole("region", { name: stage, exact: true }).getByRole("button", { name: "Open Performance card 0", exact: true })).toBeVisible()
+      await expect(tab.getByRole("status").filter({ hasText: "Move failed" })).toHaveCount(0)
     }
   }
   for (const tab of pages) {

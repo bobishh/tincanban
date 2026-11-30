@@ -50,9 +50,9 @@ export async function populatedBoard(page: Page, jobSearch = false) {
   await expect(page.getByRole("button", { name: "Open Performance card 0", exact: true })).toBeVisible()
 }
 
-export async function moveFirst(page: Page) {
+export async function moveFirst(page: Page, stage = "Doing") {
   const source = (await page.locator('[data-item-id="performance-card-0"]').boundingBox())!
-  const destination = page.getByRole("region", { name: "Doing", exact: true })
+  const destination = page.getByRole("region", { name: stage, exact: true })
   const target = (await destination.locator(".card-stack").boundingBox())!
   const sourceX = source.x + 4
   const sourceY = source.y + 4
