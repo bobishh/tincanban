@@ -5,7 +5,7 @@ import CanvasPaperHeading from "./CanvasPaperHeading.vue"
 import CanvasPaperSurface from "./CanvasPaperSurface.vue"
 
 defineProps<{ node: CardCanvasNode; canDiscuss?: boolean; unfoldedMember?: string; figureFor: (block: CardContentBlock) => PaperFigure | undefined }>()
-const emit = defineEmits<{ open: [id: string]; discuss: [block: CardContentBlock] }>()
+const emit = defineEmits<{ open: [id: string]; discuss: [block: CardContentBlock]; motion: [duration: number] }>()
 defineSlots<{ default(props: { block: CardContentBlock }): unknown }>()
 </script>
 
@@ -15,7 +15,7 @@ defineSlots<{ default(props: { block: CardContentBlock }): unknown }>()
       <section v-for="block in node.blocks" :key="block.id" class="canvas-member"
         :data-paper-color="block.kind === 'sticky' ? block.color : undefined">
         <CanvasPaperSurface :title="block.title" :figure="figureFor(block)" :unfolded="block.id === unfoldedMember"
-          :count="block.kind === 'correspondence' ? block.count : undefined" @unfold="emit('open', block.id)">
+          :count="block.kind === 'correspondence' ? block.count : undefined" @unfold="emit('open', block.id)" @motion="emit('motion', $event)">
           <CanvasPaperHeading :title="block.title" :can-discuss="canDiscuss && block.kind !== 'history'" member @discuss="emit('discuss', block)" />
           <div class="canvas-member-content"><slot :block="block" /></div>
         </CanvasPaperSurface>

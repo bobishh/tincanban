@@ -1,4 +1,4 @@
-import type { CardCanvas } from "../domain/cardCanvas"
+import type { CardCanvas, PaperFigure } from "../domain/cardCanvas"
 import type { NoteColor } from "../domain/cardPaper"
 import type { Document } from "../types"
 import type { FieldDefinition } from "../domain/entitySchemas"
@@ -10,6 +10,12 @@ export type CardContentBlock = { id: string; title: string; count?: number } & (
 )
 
 export type CardCanvasNode = CardContentBlock | { id: string; title: string; kind: "group"; blocks: CardContentBlock[] }
+
+export function defaultPaperFigure(node: CardCanvasNode): PaperFigure | undefined {
+  if (node.kind === "sheet" || node.kind === "field" || node.kind === "history") return "strip"
+  if (node.kind === "correspondence") return "envelope"
+  if (node.kind === "group" && node.blocks.every(block => block.kind === "file" || block.kind === "sheet")) return "folder"
+}
 
 export type CanvasBox = { x: number; y: number; width: number; height: number }
 

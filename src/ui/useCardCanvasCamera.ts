@@ -20,14 +20,14 @@ export function useCardCanvasCamera() {
     camera.value = { x: to.x - (from.x - previous.x) * ratio, y: to.y - (from.y - previous.y) * ratio, scale: nextScale }
   }
 
-  function start(event: PointerEvent) {
+  function start(event: PointerEvent, paperGrab = false) {
     if (!pointers.size) suppressClick = false
     const target = event.target as Element
-    if (event.button !== 0 || target.closest("[data-canvas-move]")) return
+    if (event.button !== 0) return
     const interactive = Boolean(target.closest("button, input, textarea, select, a, [contenteditable]"))
     if (event.pointerType === "mouse" && (interactive || target.closest("[data-canvas-block]"))) return
     const origin = point(event)
-    pointers.set(event.pointerId, { origin, point: origin, canPan: !interactive })
+    pointers.set(event.pointerId, { origin, point: origin, canPan: !interactive && !paperGrab })
     if (event.pointerType === "mouse") (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
   }
 
@@ -77,7 +77,16 @@ export function useCardCanvasCamera() {
     camera.value = { x: 20 - position.x * scale, y: 20 - position.y * scale, scale }
   }
 
-  function reset() { camera.value = { x: 0, y: 0, scale: 1 } }
+  function fit(boxes: Array<Point & { width: number; height: number }>, viewport: HTMLElement) {
+    if (!boxes.length) return
+    const left = Math.min(...boxes.map(box => box.x))
+    const top = Math.min(...boxes.map(box => box.y))
+    const right = Math.max(...boxes.map(box => box.x + box.width))
+    const bottom = Math.max(...boxes.map(box => box.y + box.height))
+    const scale = Math.max(0.25, Math.min(1, (viewport.clientWidth - 40) / (right - left), (viewport.clientHeight - 40) / (bottom - top)))
+    camera.value = { scale, x: 20 - left * scale, y: 20 - top * scale }
+  }
 
-  return { camera, transform, start, move, end, click, wheel, zoom, focus, reset }
+  return { camera, transform, start, move, end, click, wheel, zoom, focus, fit,
+    pinching: () => pointers.size > 1, suppressTap: () => { suppressClick = true } }
 }

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, shallowRef, useTemplateRef, watch } from "vue"
-import { canvasAppearances, paperFolds, type CardCanvas as Layout, type CanvasPosition } from "../domain/cardCanvas"
-import { groupCardBlocks, type CardContentBlock } from "../ui/cardCanvasBlocks"
+import { paperFolds, type CardCanvas as Layout, type CanvasPosition } from "../domain/cardCanvas"
+import { defaultPaperFigure, groupCardBlocks, type CardContentBlock } from "../ui/cardCanvasBlocks"
 import CardCanvas from "./CardCanvas.vue"
+import CanvasPaperFigure from "./CanvasPaperFigure.vue"
 
 const props = defineProps<{
   canvasOpen: boolean
@@ -25,7 +26,12 @@ const selected = ref<string[]>([])
 const groupName = ref("")
 const saving = ref(false)
 const error = ref("")
-const layout = computed(() => draft.value ?? props.layout)
+const pendingMove = shallowRef<Layout>()
+const moveError = ref("")
+const settingsPages = [["paper", "Paper"], ["groups", "Groups"], ["preview", "Board card"]] as const
+const settingsPage = ref<(typeof settingsPages)[number][0]>("paper")
+const paperId = ref("")
+const layout = computed(() => draft.value ?? pendingMove.value ?? props.layout)
 const canvasBlocks = computed(() => props.blocks.filter(block => block.kind !== "files" && (block.kind !== "subitems" || block.count)))
 const nodes = computed(() => groupCardBlocks(canvasBlocks.value, layout.value?.groups ?? []))
 const listNodes = computed(() => {
@@ -39,6 +45,14 @@ const previewOptions = computed(() => [
   ...props.previewFields,
 ])
 const appearanceOptions = computed(() => nodes.value.flatMap(node => node.kind === "group" ? [node, ...node.blocks] : [node]))
+const paper = computed(() => appearanceOptions.value.find(node => node.id === paperId.value) ?? appearanceOptions.value[0])
+const defaultShape = computed(() => paper.value && defaultPaperFigure(paper.value))
+const paperStyles = computed(() => {
+  const styles = [["", "Default"], ["full", "Full paper"], ["strip", "Folded strip"], ["dot", "Dot"]] as const
+  const figureNames = { crane: "Crane", boat: "Boat", diamond: "Diamond" }
+  return paper.value?.kind === "sticky" || paper.value?.kind === "sheet"
+    ? [...styles, ...paperFolds.map(shape => [shape, figureNames[shape]] as const)] : styles
+})
 
 async function revealNotes() {
   emit("revealList")
@@ -51,12 +65,15 @@ onMounted(() => { if (props.focusNotes) void revealNotes() })
 watch(() => props.focusNotes, visible => { if (visible) void revealNotes() })
 
 function begin() {
-  if (!props.save || !canvas.value) return
+  if (!props.save || !canvas.value || saving.value) return
   expected.value = props.layout ?? null
   const saved = props.layout
   const positions = new Map(saved?.positions.map(position => [position.id, position]))
   for (const position of canvas.value.positions()) positions.set(position.id, position)
   draft.value = { ...saved, positions: [...positions.values()], groups: saved?.groups ?? [], preview: saved?.preview ?? null }
+  settingsPage.value = "paper"
+  paperId.value = ""
+  moveError.value = ""
 }
 
 function cancel() {
@@ -77,9 +94,26 @@ async function saveLayout() {
   finally { saving.value = false }
 }
 
-function move(position: CanvasPosition) {
-  if (!draft.value) return
-  draft.value = { ...draft.value, positions: [...draft.value.positions.filter(entry => entry.id !== position.id), position] }
+function withPosition(layout: Layout, position: CanvasPosition): Layout {
+  return { ...layout, positions: [...layout.positions.filter(entry => entry.id !== position.id), position] }
+}
+
+async function move(position: CanvasPosition) {
+  if (saving.value || !props.save) return
+  if (draft.value) {
+    draft.value = withPosition(draft.value, position)
+    return
+  }
+  const saved = props.layout
+  const next = withPosition(saved ?? { positions: [], groups: [], preview: null }, position)
+  moveError.value = ""
+  pendingMove.value = next
+  saving.value = true
+  try {
+    await props.save(next, saved ?? null)
+    await nextTick()
+  } catch { moveError.value = "Could not move the block. Try dragging it again." }
+  finally { pendingMove.value = undefined; saving.value = false }
 }
 
 function group() {
@@ -90,7 +124,7 @@ function group() {
   const id = `group:${crypto.randomUUID()}`
   const firstPosition = draft.value.positions.find(position => position.id === blocks[0]) ?? canvas.value?.positions().find(position => position.id === blocks[0])
   draft.value = { ...draft.value, groups: [...draft.value.groups, { id, title, blocks }] }
-  if (firstPosition) move({ ...firstPosition, id })
+  if (firstPosition) draft.value = withPosition(draft.value, { ...firstPosition, id })
   selected.value = []
   groupName.value = ""
 }
@@ -115,10 +149,9 @@ function setPreview(id: string, event: Event) {
   draft.value = { ...draft.value, preview: [...choices] }
 }
 
-function setFigure(id: string, event: Event) {
-  if (!draft.value) return
-  const value = (event.target as HTMLSelectElement).value
-  const shape = canvasAppearances.find(candidate => candidate === value)
+function setFigure(shape: (typeof paperStyles.value)[number][0]) {
+  if (!draft.value || !paper.value) return
+  const id = paper.value.id
   const folds = { ...draft.value.folds }
   if (shape) folds[id] = shape
   else delete folds[id]
@@ -150,73 +183,97 @@ function useBoardDefaults() {
       <slot name="actions" :in-canvas="false" />
     </section>
 
-    <CardCanvas v-else ref="canvas" :nodes="nodes" :layout="layout" :editing="Boolean(draft)" :busy="saving" :can-discuss="canDiscuss"
-      @move="move" @ungroup="ungroup" @discuss="emit('discuss', $event)">
+    <CardCanvas v-else ref="canvas" :nodes="nodes" :layout="layout" :movable="Boolean(save)" :busy="saving" :can-discuss="canDiscuss"
+      @move="move" @discuss="emit('discuss', $event)">
       <template #default="{ block }"><slot :block="block" :compact="true" /></template>
       <template #controls>
-        <template v-if="draft">
-          <button class="paper-text-button" type="button" :disabled="saving" @click="cancel">Cancel layout</button>
-          <button class="paper-text-button" type="button" :disabled="saving" @click="saveLayout">Save layout</button>
-        </template>
-        <button v-else-if="save" class="paper-text-button paper-toolbar-button" type="button" @click="begin">Edit layout</button>
+        <button v-if="save" class="paper-text-button paper-toolbar-button layout-trigger" type="button" :aria-expanded="Boolean(draft)"
+          :disabled="saving" @click="draft ? cancel() : begin()">Edit layout</button>
         <slot name="actions" :in-canvas="true" />
       </template>
     </CardCanvas>
 
-    <div v-if="draft && canvasOpen" class="card-layout-settings">
-      <p class="canvas-save-status" role="status">{{ saving ? "Saving layout…" : error }}</p>
-      <fieldset :disabled="saving">
-        <legend>On the board card</legend>
-        <label v-for="block in previewOptions" :key="block.id" class="card-layout-choice">
-          <input type="checkbox" :checked="preview.includes(block.id)" :aria-label="`Show ${block.title} on board`"
-            @change="setPreview(block.id, $event)" />
-          {{ block.title }}
-        </label>
-        <label v-if="blocks.some(block => block.kind === 'sticky')" class="card-layout-choice">
-          <input type="checkbox" :checked="draft.noteColorsOnBoard" @change="toggleNoteColors" /> Show note colors on board
-        </label>
-        <button class="button button-small button-quiet" type="button" :disabled="draft.preview === null" @click="useBoardDefaults">Use board defaults</button>
-      </fieldset>
-      <fieldset v-if="appearanceOptions.length" :disabled="saving">
-        <legend>Canvas appearance</legend>
-        <label v-for="block in appearanceOptions" :key="block.id" class="card-layout-choice">
-          {{ block.title }}
-          <select :aria-label="`Show ${block.title} as`" :value="draft.folds?.[block.id] ?? ''" @change="setFigure(block.id, $event)">
-            <option value="">Default</option>
-            <option value="full">Full paper</option>
-            <option value="strip">Folded strip</option>
-            <option value="dot">Dot</option>
-            <template v-if="block.kind === 'sticky' || block.kind === 'sheet'">
-              <option v-for="shape in paperFolds" :key="shape" :value="shape">{{ shape }}</option>
-            </template>
+    <p v-if="canvasOpen && moveError" class="canvas-move-error" role="status">{{ moveError }}</p>
+    <section v-if="draft && canvasOpen" class="card-layout-settings" aria-label="Layout settings">
+      <div class="layout-sections" role="group" aria-label="Settings sections">
+        <button v-for="[id, title] in settingsPages" :key="id" class="paper-text-button" type="button"
+          :aria-pressed="id === settingsPage" @click="settingsPage = id">{{ title }}</button>
+      </div>
+      <div class="layout-settings-scroll" :key="settingsPage">
+        <fieldset v-if="settingsPage === 'paper' && paper" :disabled="saving" aria-label="Paper appearance">
+          <select class="layout-block-picker" aria-label="Paper block" :value="paper.id" @change="paperId = ($event.target as HTMLSelectElement).value">
+            <option v-for="block in appearanceOptions" :key="block.id" :value="block.id">{{ block.title }}</option>
           </select>
-        </label>
-      </fieldset>
-      <fieldset :disabled="saving">
-        <legend>Group blocks</legend>
-        <label v-for="block in ungrouped" :key="block.id" class="card-layout-choice">
-          <input v-model="selected" type="checkbox" :value="block.id" :aria-label="`Select ${block.title} for grouping`" />
-          {{ block.title }}
-        </label>
-        <label class="card-layout-group-name">Group name <input v-model="groupName" maxlength="120" /></label>
-        <button class="button button-small" type="button" :disabled="selected.length < 2 || !groupName.trim()" @click="group">Group selected</button>
-      </fieldset>
-    </div>
+          <div class="layout-paper-styles" :data-paper-color="paper.kind === 'sticky' ? paper.color : undefined">
+            <button v-for="[style, title] in paperStyles" :key="style" class="layout-paper-choice paper-text-button" type="button"
+              :aria-pressed="(draft.folds?.[paper.id] ?? '') === style" @click="setFigure(style)">
+              <CanvasPaperFigure v-if="style && style !== 'full'" :shape="style" title="Aa" preview />
+              <CanvasPaperFigure v-else-if="!style && defaultShape" :shape="defaultShape" title="Aa" preview />
+              <span v-else class="layout-paper-sample" aria-hidden="true"></span>
+              {{ title }}
+            </button>
+          </div>
+        </fieldset>
+        <fieldset v-else-if="settingsPage === 'groups'" :disabled="saving" aria-label="Groups">
+          <div v-for="entry in draft.groups" :key="entry.id" class="layout-existing-group">
+            <span>{{ entry.title }}</span>
+            <button class="paper-text-button" type="button" :aria-label="`Ungroup ${entry.title}`" @click="ungroup(entry.id)">Ungroup</button>
+          </div>
+          <label v-for="block in ungrouped" :key="block.id" class="card-layout-choice">
+            <input v-model="selected" type="checkbox" :value="block.id" :aria-label="`Select ${block.title} for grouping`" />{{ block.title }}
+          </label>
+          <label class="card-layout-group-name" v-if="ungrouped.length > 1">Group name <input v-model="groupName" maxlength="120" /></label>
+          <button v-if="ungrouped.length > 1" class="button button-small" type="button" :disabled="selected.length < 2 || !groupName.trim()" @click="group">Group selected</button>
+        </fieldset>
+        <fieldset v-else-if="settingsPage === 'preview'" :disabled="saving" aria-label="On the board card">
+          <label v-for="block in previewOptions" :key="block.id" class="card-layout-choice">
+            <input type="checkbox" :checked="preview.includes(block.id)" :aria-label="`Show ${block.title} on board`" @change="setPreview(block.id, $event)" />{{ block.title }}
+          </label>
+          <label v-if="blocks.some(block => block.kind === 'sticky')" class="card-layout-choice">
+            <input type="checkbox" :checked="draft.noteColorsOnBoard" @change="toggleNoteColors" /> Show note colors on board
+          </label>
+          <button class="paper-text-button" type="button" :disabled="draft.preview === null" @click="useBoardDefaults">Use board defaults</button>
+        </fieldset>
+      </div>
+      <footer class="layout-settings-footer">
+        <p v-if="saving || error" class="canvas-save-status" role="status">{{ saving ? "Saving layout…" : error }}</p>
+        <button class="paper-text-button" type="button" :disabled="saving" @click="cancel">Cancel layout</button>
+        <button class="button button-small" type="button" :disabled="saving" @click="saveLayout">Save layout</button>
+      </footer>
+    </section>
   </div>
 </template>
 
 <style scoped>
 .card-content-layout, .card-content-list { display: grid; gap: var(--space-2); min-width: 0; }
-.card-content-full { display: flex; flex: 1; flex-direction: column; min-height: 0; gap: 0; }
-.canvas-save-status { grid-column: 1 / -1; font-size: var(--text-sm, 0.875rem); margin: 0; }
-.canvas-save-status:empty { display: none; }
+.card-content-full { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; gap: 0; }
+.canvas-save-status, .canvas-move-error { color: #852f25; font-size: .75rem; margin: 0; }
+.canvas-save-status { flex-basis: 100%; }
+.canvas-move-error { position: absolute; z-index: 2; inset-inline-start: var(--space-3); inset-block-end: var(--space-3); background: var(--panel); padding: var(--space-2); border: 1px solid #852f25; }
 .card-list-group { border-inline-start: 1px solid var(--line); padding-inline-start: var(--space-3); }
 .card-list-group h3 { margin: 0; }
 .card-list-member { padding-block: var(--space-2); }
-.card-layout-settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: var(--space-3); max-height: 36dvh; overflow: auto; padding: var(--space-2); }
-.card-layout-settings fieldset { min-width: 0; }
-.card-layout-settings button { margin-block-start: var(--space-2); }
-.card-layout-choice, .card-layout-group-name { display: flex; align-items: center; gap: var(--space-2); padding-block: var(--space-1); }
+.layout-trigger[aria-expanded="true"] { background: var(--soft); }
+.card-layout-settings { position: absolute; z-index: 2; inset-inline-end: var(--space-3); inset-block-end: var(--space-3); width: min(350px, calc(100% - var(--space-6))); max-height: 65%; display: flex; flex-direction: column; border: 1px solid #817b67; background: var(--panel); color: var(--ink); box-shadow: 3px 4px #30291a24; font: 400 .75rem/1.4 system-ui, sans-serif; }
+.layout-sections, .layout-settings-footer { display: flex; gap: var(--space-1); flex: none; padding: var(--space-1) var(--space-2); }
+.layout-sections { border-block-end: 1px solid #d0cab9; }
+.layout-sections button { flex: 1; }
+.layout-sections button[aria-pressed="true"], .layout-paper-choice[aria-pressed="true"] { background: #f0e6c8; }
+.layout-settings-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: var(--space-3); }
+.layout-settings-scroll fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.layout-settings-footer { justify-content: flex-end; flex-wrap: wrap; align-items: center; border-block-start: 1px solid #d0cab9; }
+.layout-block-picker { width: 100%; }
+.layout-paper-styles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-1); margin-block-start: var(--space-2); }
+.layout-paper-choice { display: grid; grid-template-rows: var(--control-size-compact) auto; place-items: center; min-width: 0; border: 1px solid #d0cab9; padding: var(--space-1); font-size: .66rem; -webkit-tap-highlight-color: transparent; }
+.layout-paper-choice[aria-pressed="true"] { border-color: #817b67; box-shadow: inset 0 -2px #817b67; }
+.layout-paper-choice:focus-visible, .layout-sections button:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+.layout-paper-sample { width: 27px; height: 34px; border: 1px solid #877859; background: var(--paper-color, #f3e4bb); }
+.layout-paper-stacked { box-shadow: 3px 3px #c1b293; }
+.layout-existing-group, .card-layout-choice, .card-layout-group-name { display: flex; align-items: center; gap: var(--space-2); padding-block: var(--space-1); }
+.layout-existing-group { justify-content: space-between; border-block-end: 1px solid #d0cab9; }
 .card-layout-choice input { width: auto; flex: none; }
-.card-layout-group-name input { min-width: 0; }
+.card-layout-group-name input { min-width: 0; flex: 1; }
+@media (max-width: 600px) {
+  .card-layout-settings { inset-inline: var(--space-1); inset-block-end: var(--space-1); width: auto; max-height: 48%; }
+}
 </style>

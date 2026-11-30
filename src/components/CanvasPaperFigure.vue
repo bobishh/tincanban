@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import type { PaperFigure } from "../domain/cardCanvas"
 
-defineProps<{ title: string; shape: PaperFigure; count?: number }>()
+defineProps<{ title: string; shape: PaperFigure; count?: number; preview?: boolean }>()
 const emit = defineEmits<{ open: [] }>()
 </script>
 
 <template>
-  <button class="canvas-paper-figure" :class="{ 'canvas-paper-strip': shape === 'strip' }" type="button" :title="title" :aria-label="`Open ${title}`" @click="emit('open')">
+  <component :is="preview ? 'span' : 'button'" class="canvas-paper-figure" :class="{ 'canvas-paper-strip': shape === 'strip', 'canvas-paper-preview': preview }"
+    :type="preview ? undefined : 'button'" :title="preview ? undefined : title" :aria-label="preview ? undefined : `Open ${title}`"
+    :aria-hidden="preview || undefined" @click="!preview && emit('open')">
     <span v-if="shape === 'strip'" class="paper-strip" data-fold="strip" aria-hidden="true">{{ title }}</span>
     <span v-else class="paper-shape" :data-fold="shape" aria-hidden="true"></span>
     <span v-if="count && shape !== 'dot'" class="paper-figure-count">{{ count }}</span>
-  </button>
+  </component>
 </template>
 
 <style scoped>
@@ -29,6 +31,7 @@ const emit = defineEmits<{ open: [] }>()
   color: var(--ink);
 }
 .canvas-paper-figure:hover .paper-shape { transform: translateY(-1px); }
+.canvas-paper-preview { min-width: 0; min-height: 0; padding: 0; }
 .canvas-paper-strip { display: inline-flex; align-items: flex-start; max-width: 100%; padding: 0; }
 .paper-strip {
   display: block;

@@ -1,10 +1,10 @@
 <script setup lang="ts">
-defineProps<{ title: string; canDiscuss?: boolean; member?: boolean }>()
+defineProps<{ title: string; canDiscuss?: boolean; member?: boolean; grabbable?: boolean }>()
 const emit = defineEmits<{ discuss: [] }>()
 </script>
 
 <template>
-  <div class="canvas-paper-heading">
+  <div class="canvas-paper-heading" :data-paper-grab="grabbable || undefined">
     <component :is="member ? 'h4' : 'h3'">{{ title }}</component>
     <button v-if="canDiscuss" class="canvas-paper-discuss" type="button"
       :aria-label="`Discuss ${title}`" :title="`Discuss ${title}`" @click="emit('discuss')"><span aria-hidden="true"></span></button>
@@ -13,6 +13,7 @@ const emit = defineEmits<{ discuss: [] }>()
 
 <style scoped>
 .canvas-paper-heading { display: flex; align-items: center; min-width: 0; padding: var(--space-1) var(--space-2); gap: var(--space-1); }
+.canvas-paper-heading[data-paper-grab] { cursor: grab; user-select: none; }
 .canvas-paper-heading h3, .canvas-paper-heading h4 {
   flex: 1;
   min-width: 0;
