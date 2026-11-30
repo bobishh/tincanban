@@ -79,7 +79,7 @@ async function fixture() {
   vi.spyOn(hooks, "publishAll").mockResolvedValue(undefined)
   await writeLocal("tincanban.local_profile.v1", ownerRaw)
   clearInMemoryProfileForReloadTest()
-  return { mesh, owner, visitor, bundle, store, bytes, heads: Automerge.getHeads(doc), credential: () => credential, peer: () => peer,
+  return { mesh, owner, visitor, grant, bundle, store, bytes, heads: Automerge.getHeads(doc), credential: () => credential, peer: () => peer,
     activateVisitor: async () => { await writeLocal("tincanban.local_profile.v1", visitorRaw); clearInMemoryProfileForReloadTest() } }
 }
 
@@ -244,8 +244,7 @@ describe("member access", () => {
   })
   it("rechecks an approved signed workspace grant and stops a live reader after person access is revoked", async () => {
     const f = await fixture()
-    const grant = structuredClone(f.bundle.grant)
-    if (!grant) throw new Error("Fixture did not create a signed workspace grant")
+    const grant = structuredClone(f.grant)
     await f.mesh.revokePerson("board", f.visitor.identity.personId)
 
     await expect(f.mesh.checkGuestDevices(["board"], f.visitor.identity.personId, [f.bundle], [grant]))

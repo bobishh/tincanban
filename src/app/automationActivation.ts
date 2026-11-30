@@ -15,11 +15,12 @@ import { assertWorkspaceReplicaPurpose } from "../sync/replicaPurpose"
 import { withLocalStateWriteLock } from "../localStateLock"
 import { assertReplicaCredentialsUnfrozen, replicaCredentialFreezeKey } from "../sync/replicaCredentialFreeze"
 import { privateReplicaBinding } from "../sync/privateReplicaBinding"
+import { parseAutomationMeshConnection, type AutomationMeshConnection } from "../domain/automationMeshConnection"
 
 type ApprovedGrant = LegacyAutomationGrant
 type RenewalBinding = {
   grant: ReturnType<typeof parseAutomationApproval>["grant"]
-  storage: Pick<BlindReplicaConfig, "origin" | "scopeId" | "keyEpoch" | "servicePublicKey">
+  storage?: Pick<BlindReplicaConfig, "origin" | "scopeId" | "keyEpoch" | "servicePublicKey">
 }
 
 /** Use one configured writer for this board; no keys or bootstrap enter the navigation handoff. */
@@ -34,37 +35,51 @@ export async function exportAutomationConnectionPacket(tincanban: ReturnType<typ
   if (automationBoardDescription(doc, configuration).fingerprint !== expectedFingerprint) throw new Error("Board automation settings changed. Review the updated access before approving.")
   const configs = (await getReplicaConfigurations(profile.identity.personId))
     .filter(config => config.workspaceId === workspaceId && !config.removalPending && Boolean(config.writeToken))
-    .filter(config => !renewal || sameRenewalStorage(config, renewal.storage))
+    .filter(config => !renewal?.storage || sameRenewalStorage(config, renewal.storage))
     .sort((left, right) => left.origin.localeCompare(right.origin))
-  if (!configs[0]) throw new Error("Connect Rusty for this board in Sync, then retry this connection.")
-  return exportApprovedAutomation(tincanban, configs[0], JSON.stringify(identity), configuration, renewal, true)
+  const mesh = await captureAutomationMeshConnection(workspaceId, profile)
+  if (!configs[0] && !mesh) throw new Error("No workspace synchronization route is available for this board.")
+  return exportApprovedAutomation(tincanban, configs[0] ?? { workspaceId }, JSON.stringify(identity), configuration, renewal, true, mesh)
 }
 
-export async function exportApprovedAutomation(tincanban: ReturnType<typeof useTincanban>, config: BlindReplicaConfig, workerIdentity: string, configuration?: AutomationConfiguration, renewal?: RenewalBinding, standing = false) {
-  config = JSON.parse(canonicalizeJson(config)) as BlindReplicaConfig
+async function captureAutomationMeshConnection(workspaceId: string, profile: LocalProfile): Promise<AutomationMeshConnection | undefined> {
+  const [{ peerStore }, { browserRelayUrls }] = await Promise.all([import("../sync/peerStore"), import("../browserRelaySettings")])
+  const relays = browserRelayUrls()
+  if (!relays?.length) return
+  const credential = await peerStore.getWorkspaceCredential(workspaceId)
+  if (credential?.ownerPersonId !== profile.identity.personId) return
+  const peers = (await peerStore.listPeers(workspaceId)).filter(peer => !peer.revokedAt && peer.advertisement)
+    .sort((left, right) => Number(left.deviceId === profile.device.deviceId) - Number(right.deviceId === profile.device.deviceId) ||
+      right.lastSeen.localeCompare(left.lastSeen))
+  const routes = peers.flatMap(peer => relays.map(relayUrl => ({ relayUrl, peer: peer.advertisement }))).slice(0, 16)
+  if (routes.length) return parseAutomationMeshConnection({ version: 1, secret: credential.transportSecret, routes })
+}
+
+export async function exportApprovedAutomation(tincanban: ReturnType<typeof useTincanban>, target: BlindReplicaConfig | { workspaceId: string }, workerIdentity: string, configuration?: AutomationConfiguration, renewal?: RenewalBinding, standing = false, mesh?: AutomationMeshConnection) {
+  const workspaceId = target.workspaceId
+  let config = "readToken" in target ? structuredClone(target) : undefined
   configuration = configuration === undefined ? undefined : JSON.parse(canonicalizeJson(configuration)) as AutomationConfiguration
-  assertWorkspaceReplicaPurpose(config)
+  if (config) assertWorkspaceReplicaPurpose(config)
+  if (!config && !mesh) throw new Error("No workspace synchronization route is available for this board.")
   const { prepareAutomationActivation } = await import("../app/automation")
   const profile = tincanban.getCurrentProfile()
   if (!profile) throw new Error("Identity unavailable")
-  const transitionKey = await replicaCredentialFreezeKey(profile.identity.personId, config.origin)
-  return withLocalStateWriteLock(transitionKey, async () => {
+  const prepare = async () => {
   const verifyOwnerDevice = () => {
     const current = tincanban.getCurrentProfile()
     if (!current || current.identity.personId !== profile.identity.personId || current.device.deviceId !== profile.device.deviceId ||
-      current.certificate.signature !== profile.certificate.signature || tincanban.getActiveDoc()?.id !== config.workspaceId) {
+      current.certificate.signature !== profile.certificate.signature || tincanban.getActiveDoc()?.id !== workspaceId) {
       throw new Error("Owner device or workspace changed during automation approval")
     }
   }
   const ensureCurrent = async () => {
     verifyOwnerDevice()
-    await assertReplicaCredentialsUnfrozen(profile.identity.personId, config)
+    if (config) await assertReplicaCredentialsUnfrozen(profile.identity.personId, config)
     verifyOwnerDevice()
   }
-  const writerConfig = await readCurrentWriterConfig(tincanban, config, profile, ensureCurrent)
-  config = writerConfig
+  if (config && !mesh) config = await readCurrentWriterConfig(tincanban, config, profile, ensureCurrent)
   await ensureCurrent()
-  const doc = await tincanban.readWorkspaceDoc(config.workspaceId)
+  const doc = await tincanban.readWorkspaceDoc(workspaceId)
   const worker = JSON.parse(workerIdentity) as AutomationWorkerIdentity
   if (renewal) requireRenewalBinding(doc, worker.definitionId, config, renewal)
   const capturedHeads = Automerge.getHeads(doc).sort().join(",")
@@ -86,13 +101,13 @@ export async function exportApprovedAutomation(tincanban: ReturnType<typeof useT
     return canonicalizeJson([evidence.fingerprint, evidence.authority.currentEpoch])
   }
   await currentAuthority()
-  const bytes = await tincanban.readWorkspaceBytes(config.workspaceId)
+  const bytes = await tincanban.readWorkspaceBytes(workspaceId)
   const authorization = await exportAuthorizationBundle(bytes, profile)
-  const service = standing ? await import("./automationServiceAccess") : undefined
-  const serviceIssuerKeyId = await service?.automationCredentialIssuer(config)
-  if (service) assertNoOtherLegacyAutomation(doc, worker)
-  const packet = await prepareAutomationActivation({ profile, doc, bytes, authorization, blind: config,
-    worker, configuration, serviceIssuerKeyId, expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
+  const storage = await captureApprovalStorage(standing, config, mesh)
+  if (storage) assertNoOtherLegacyAutomation(doc, worker)
+  const packet = await prepareAutomationActivation({ profile, doc, bytes, authorization, blind: config ?? { workspaceId },
+    worker, configuration, mesh, membership: storage?.membership, serviceIssuerKeyId: storage?.issuerKeyId,
+    expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
     signingContext: async (purpose, binding) => {
       const stored = await defaultProofStore.listCertificates()
       const certificates = [...authorization.authority.currentOwner.certificates,
@@ -103,18 +118,37 @@ export async function exportApprovedAutomation(tincanban: ReturnType<typeof useT
     } })
   await ensureCurrent()
   if (renewal && !standing) requireLegacyRenewal(renewal, packet.grant)
-  if (config.historicalContentKeyVariants || packet.blind.historicalContentKeyVariants) {
+  if (config?.historicalContentKeyVariants) {
     const { assertAutomationKeyHistorySupported } = await import("./automationInstanceClient")
     await assertAutomationKeyHistorySupported(worker.origin)
     await ensureCurrent()
   }
   packet.initial = await recordBoardApproval(tincanban, doc, packet, profile, worker, Boolean(configuration || standing), ensureCurrent)
   await ensureCurrent()
-  if (!service) return JSON.stringify(packet, null, 2)
-  const scopeAuthoritySnapshot = await service.readServiceScopeAuthority(profile, config, ensureCurrent)
+  return serializeApprovedConnection(packet, profile, storage, mesh, ensureCurrent)
+  }
+  return config ? withLocalStateWriteLock(await replicaCredentialFreezeKey(profile.identity.personId, config.origin), prepare) : prepare()
+}
+
+async function captureApprovalStorage(standing: boolean, config: BlindReplicaConfig | undefined, mesh?: AutomationMeshConnection) {
+  if (!standing || !config) return
+  const { automationStorageCapabilities, readServiceScopeAuthority } = await import("./automationServiceAccess")
+  try {
+    const { issuerKeyId, membership } = await automationStorageCapabilities(config)
+    if (mesh && !membership) return
+    return { config, readServiceScopeAuthority, membership, issuerKeyId: membership ? undefined : issuerKeyId }
+  } catch (error) {
+    if (!mesh) throw error
+  }
+}
+
+async function serializeApprovedConnection(packet: ActivationPacket, profile: LocalProfile,
+  storage: Awaited<ReturnType<typeof captureApprovalStorage>>, mesh: AutomationMeshConnection | undefined,
+  ensureCurrent: () => Promise<void>): Promise<string> {
+  if (!storage) return JSON.stringify(mesh ? { ...packet, blind: undefined } : packet, null, 2)
+  const scopeAuthoritySnapshot = await storage.readServiceScopeAuthority(profile, storage.config, ensureCurrent)
   return JSON.stringify({ ...packet, blind: { ...packet.blind, readToken: "", writeToken: "" },
     initial: { ...packet.initial, scopeAuthoritySnapshot } }, null, 2)
-  })
 }
 
 function assertNoOtherLegacyAutomation(doc: WorkspaceDocumentV2, worker: AutomationWorkerIdentity) {
@@ -125,7 +159,7 @@ function assertNoOtherLegacyAutomation(doc: WorkspaceDocumentV2, worker: Automat
   }
 }
 
-type ActivationPacket = Awaited<ReturnType<typeof prepareActivation<Awaited<ReturnType<typeof exportAuthorizationBundle>>, BlindReplicaConfig>>>
+type ActivationPacket = Awaited<ReturnType<typeof prepareActivation<Awaited<ReturnType<typeof exportAuthorizationBundle>>, { workspaceId: string }>>>
 
 async function recordBoardApproval(tincanban: ReturnType<typeof useTincanban>, doc: WorkspaceDocumentV2,
   packet: ActivationPacket, profile: LocalProfile, worker: AutomationWorkerIdentity, replaceExisting: boolean, ensureCurrent: () => Promise<void>) {
@@ -169,13 +203,13 @@ function requireLegacyRenewal(renewal: RenewalBinding, grant: ActivationPacket["
 
 export async function registerConnectionServiceAccess(tincanban: ReturnType<typeof useTincanban>,
   identity: AutomationWorkerIdentity, value: unknown, ensureIdentity: () => void) {
-  const packet = value as { workspaceId: string; definition: unknown; grant: unknown; blind: BlindReplicaConfig;
-    initial: { scopeAuthoritySnapshot: unknown } }
+  const packet = value as { workspaceId: string; definition: unknown; grant: unknown; blind?: BlindReplicaConfig;
+    mesh?: unknown; initial: { scopeAuthoritySnapshot: unknown } }
   const { definition, grant } = parseAutomationApproval(JSON.stringify({ definition: packet.definition, grant: packet.grant }))
   const profile = tincanban.getCurrentProfile()
-  if (!profile || isLegacyAutomationGrant(grant) || grant.payload.personId !== identity.personId ||
-    packet.workspaceId !== grant.payload.workspaceId || packet.blind.workspaceId !== packet.workspaceId ||
-    packet.blind.readToken !== "" || packet.blind.writeToken !== "") throw new Error("Retained service approval is invalid")
+  if (!profile || grant.payload.personId !== identity.personId || packet.workspaceId !== grant.payload.workspaceId) {
+    throw new Error("Retained workspace approval is invalid")
+  }
   const ensureCurrent = async () => {
     ensureIdentity()
     const doc = await tincanban.readWorkspaceDoc(packet.workspaceId)
@@ -186,6 +220,15 @@ export async function registerConnectionServiceAccess(tincanban: ReturnType<type
       await workspaceRole(doc, profile) !== "owner") throw new Error("Workspace approval changed before registering service access")
     ensureIdentity()
   }
+  const membership = "membership" in grant.payload.automation
+  if (membership && packet.mesh) parseAutomationMeshConnection(packet.mesh)
+  if (membership && !packet.blind) {
+    if (!packet.mesh) throw new Error("Retained workspace connection is invalid")
+    await ensureCurrent()
+    return
+  }
+  if (isLegacyAutomationGrant(grant) || !packet.blind || packet.blind.workspaceId !== packet.workspaceId ||
+    packet.blind.readToken !== "" || packet.blind.writeToken !== "") throw new Error("Retained service approval is invalid")
   const { registerAutomationServiceAccess } = await import("./automationServiceAccess")
   await registerAutomationServiceAccess(profile, packet.blind, identity, grant, packet.initial.scopeAuthoritySnapshot, ensureCurrent)
 }
@@ -224,14 +267,14 @@ async function readCurrentWriterConfig(tincanban: ReturnType<typeof useTincanban
   return refreshed
 }
 
-function sameRenewalStorage(config: BlindReplicaConfig, expected: RenewalBinding["storage"]): boolean {
+function sameRenewalStorage(config: BlindReplicaConfig, expected: NonNullable<RenewalBinding["storage"]>): boolean {
   return config.origin === expected.origin && config.scopeId === expected.scopeId &&
     config.keyEpoch === expected.keyEpoch && config.servicePublicKey === expected.servicePublicKey
 }
 
-function requireRenewalBinding(doc: WorkspaceDocumentV2, definitionId: string | undefined, config: BlindReplicaConfig, renewal: RenewalBinding) {
+function requireRenewalBinding(doc: WorkspaceDocumentV2, definitionId: string | undefined, config: BlindReplicaConfig | undefined, renewal: RenewalBinding) {
   const current = doc.entities[automationEntityId(definitionId ?? "")]
-  if (!hasEntityKind(current, "automation") || !sameRenewalStorage(config, renewal.storage) ||
+  if (!hasEntityKind(current, "automation") || config && renewal.storage && !sameRenewalStorage(config, renewal.storage) ||
       canonicalizeJson(parseAutomationApproval(current.approval).grant) !== canonicalizeJson(renewal.grant)) {
     throw new Error("The existing automation or its storage changed. Review the access again.")
   }

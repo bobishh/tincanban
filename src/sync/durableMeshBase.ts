@@ -1,5 +1,4 @@
 import { type LocalProfile} from "../domain/identity"
-import type { WorkspaceGrant } from "../domain/model"
 import { BrowserMeshGossip, MeshReconnectPolicy, MeshDialCancelled, MeshNodeRestart, isMeshDialNetworkFailure } from "@meta-uber/mesh-runtime"
 import type { BrowserMeshLifecycle } from "@meta-uber/mesh-runtime"
 import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
@@ -7,14 +6,15 @@ import { createMeshRuntime, type MeshRuntimeState } from "@meta-uber/mesh-runtim
 import type { defaultProofStore } from "../domain/proofs"
 import {
   type WorkspaceDeparture, type WorkspaceDeviceRevocation, type WorkspaceAuthority, type WorkspaceMemberBundle, type WorkspaceOwnershipTransfer, type WorkspaceRevocation,
-  type WorkspaceSuccessionPolicy, type WorkspaceSuccessionVote, type WorkspaceSuccessionClaim } from "./meshRecords"
+  type WorkspaceSuccessionPolicy, type WorkspaceSuccessionVote, type WorkspaceSuccessionClaim, type WorkspaceMemberGrant } from "./meshRecords"
 import { acquireMeshInstanceLease } from "./meshInstanceLease"
 import { meshTrace, type MeshTraceLevel } from "./meshTrace"
-import { peerStore, type PeerStore, type WorkspaceMeshCredential} from "./peerStore"
+import { peerStore, type PeerStore, type WorkspaceMeshCredential, type WorkspacePeerRecord } from "./peerStore"
 import { startPersistentNode } from "./persistentNode"
 import type { SyncAcceptor, SyncConnection, SyncNode, SyncTransport} from "./transport"
 import { publishGossipPacket, type LiveWorkspaceSync, type WorkspaceReplica, type WorkspaceSetStore } from "./workspaceSet"
 import { revocations } from "./workspaceCredentialCatalog"
+export { assertRequiredMeshCapabilities, CAUSAL_WRITE_ADMISSION_CAPABILITY } from "../iroh"
 export { departures, deviceRevocations, meshCatalog, ownerAuthorities, ownershipTransfers, revocations,
   successionClaims, successionPolicy, successionVotes } from "./workspaceCredentialCatalog"
 type ScopeSuccessionTransfer = {
@@ -70,7 +70,7 @@ export type MeshPeerView = {
   personId: string
   deviceId: string
   instances?: number
-  role: "owner" | "editor" | "visitor"
+  role: WorkspacePeerRecord["role"]
   endpoint: string
   online: boolean
   lastSeen: string
@@ -138,13 +138,6 @@ export function uniqueCertificates(profile: LocalProfile, certificates: Awaited<
 
 export function isEnvelope(value: unknown): value is MeshWorkspaceEnvelope {
   return meshRustRuntime().state.isWorkspaceEnvelope(value, Date.now())
-}
-
-export const CAUSAL_WRITE_ADMISSION_CAPABILITY = "causal-write-admission-v1"
-export function assertRequiredMeshCapabilities(capabilities: unknown): asserts capabilities is string[] {
-  meshRustRuntime().state.validateMeshCapabilities(capabilities)
-  if (!Array.isArray(capabilities) || !capabilities.includes(CAUSAL_WRITE_ADMISSION_CAPABILITY))
-    throw new Error("Peer needs causal write admission support. Upgrade the peer and reconnect.")
 }
 
 export function revokedPersonIds(credential: WorkspaceMeshCredential) {
@@ -380,6 +373,6 @@ export function isDeviceRevoked(credential: Pick<WorkspaceMeshCredential, "catal
   return meshRustRuntime().state.isDeviceRevoked(credential, personId, deviceId)
 }
 
-export function hasLeftWorkspace(credential: WorkspaceMeshCredential, personId: string, grant?: WorkspaceGrant): boolean {
+export function hasLeftWorkspace(credential: WorkspaceMeshCredential, personId: string, grant?: WorkspaceMemberGrant): boolean {
   return meshRustRuntime().state.hasLeftWorkspace(credential, personId, grant ?? null)
 }

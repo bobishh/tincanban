@@ -1,5 +1,6 @@
 import type { AutomationGrantScope, WorkspaceGrant } from "../domain/model"
-import { createStandingAutomationWorkspaceGrant, type StandingAutomationWorkspaceGrant } from "@meta-uber/mesh-workspace"
+import { createAutomationMembershipGrant, createStandingAutomationWorkspaceGrant,
+  type AutomationMembershipGrant, type StandingAutomationWorkspaceGrant } from "@meta-uber/mesh-workspace"
 import type { SignedEnvelope } from "../domain/identityCrypto"
 import { canonicalizeJson, publicKeyId, verifyEnvelope, type LocalProfile } from "../domain/identity"
 import { automationTypes, parseAutomationDefinition, type AutomationDefinition } from "../domain/automationContract"
@@ -7,10 +8,11 @@ import { hasEntityKind, type DeviceCertificate, type WorkspaceDocumentV2 } from 
 import { createAutomationWorkspaceGrant, validateCertificateChain, verifyWorkspaceGrant } from "../domain/proofs"
 import { encodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
 import { automationEntityId, automationLifecycle, isAutomationOrigin } from "../domain/automationLifecycle"
-import { isLegacyAutomationGrant, parseAutomationApproval, type LegacyAutomationGrant } from "../domain/automationApproval"
+import { isLegacyAutomationGrant, isServiceAutomationGrant, parseAutomationApproval } from "../domain/automationApproval"
 import { verifyAutomationDefinition } from "../domain/automationDefinitionProof"
 import { resolveSigningContext, signWithContext, signingEvidence, type VerifiedSigningContext } from "../domain/signingContext"
 import { assertWorkspaceReplicaPurpose } from "../sync/replicaPurpose"
+import type { AutomationMeshConnection } from "../domain/automationMeshConnection"
 
 export type AutomationConfiguration = Pick<AutomationDefinition, "name" | "type" | "typeVersion" | "parameters">
 
@@ -31,30 +33,33 @@ type AutomationAuthorization = { version: 1; records: unknown[]; authority: {
 
 type AutomationActivationInput<A extends AutomationAuthorization, B extends { workspaceId: string }> = {
   profile: LocalProfile; doc: WorkspaceDocumentV2; bytes: Uint8Array; authorization: A;
-  blind: B; worker: AutomationWorkerIdentity; expiresAt: number; configuration?: AutomationConfiguration; serviceIssuerKeyId?: string;
+  blind: B; worker: AutomationWorkerIdentity; expiresAt: number; configuration?: AutomationConfiguration;
+  mesh?: AutomationMeshConnection; membership?: boolean; serviceIssuerKeyId?: string;
   signingContext?: (purpose: string, binding: Record<string, string | number>) => Promise<VerifiedSigningContext>
 }
 
 type AutomationActivation<A, B, G> = {
   version: 2; workspaceId: string; blind: B; grant: G; bindings: ReturnType<typeof selectAutomationBindings>;
+  mesh?: AutomationMeshConnection;
   initial: { document: string; authorization: A; chat: null }; definition: SignedEnvelope<AutomationDefinition>
 }
 
 export function prepareAutomationActivation<A extends AutomationAuthorization, B extends { workspaceId: string }>(
-  input: AutomationActivationInput<A, B> & { serviceIssuerKeyId: string },
+  input: AutomationActivationInput<A, B> & { serviceIssuerKeyId: string; mesh?: undefined; membership?: undefined },
 ): Promise<AutomationActivation<A, B, StandingAutomationWorkspaceGrant>>
 export function prepareAutomationActivation<A extends AutomationAuthorization, B extends { workspaceId: string }>(
-  input: AutomationActivationInput<A, B> & { serviceIssuerKeyId?: undefined },
+  input: AutomationActivationInput<A, B> & { serviceIssuerKeyId?: undefined; mesh?: undefined; membership?: undefined },
 ): Promise<AutomationActivation<A, B, WorkspaceGrant>>
 export function prepareAutomationActivation<A extends AutomationAuthorization, B extends { workspaceId: string }>(
   input: AutomationActivationInput<A, B>,
-): Promise<AutomationActivation<A, B, WorkspaceGrant | StandingAutomationWorkspaceGrant>>
+): Promise<AutomationActivation<A, B, WorkspaceGrant | StandingAutomationWorkspaceGrant | AutomationMembershipGrant>>
 
 /** Produces private activation data only after local owner approval. */
 export async function prepareAutomationActivation<
   A extends AutomationAuthorization,
   B extends { workspaceId: string },
->(input: AutomationActivationInput<A, B>) {
+>(input: AutomationActivationInput<A, B>): Promise<AutomationActivation<A, B,
+    WorkspaceGrant | StandingAutomationWorkspaceGrant | AutomationMembershipGrant>> {
   assertWorkspaceReplicaPurpose(input.blind)
   const live = input
   input = captureActivationInput(input)
@@ -66,12 +71,14 @@ export async function prepareAutomationActivation<
   let bindings = selectAutomationBindings(doc)
   const definitionId = worker.definitionId ?? worker.integrationId ?? worker.personId
   const existing = doc.entities[automationEntityId(definitionId)]
-  const { expiresAt, serviceIssuerKeyId } = input
+  const { expiresAt, serviceIssuerKeyId, mesh } = input
+  const membership = Boolean(mesh || input.membership)
+  if (membership && serviceIssuerKeyId) throw new Error("Conflicting automation access modes")
   let configuration = input.configuration
   const initial = { document: encodeBlindBytes(input.bytes), authorization, chat: null }
   if (existing) {
     const prior = await resolveExistingActivation({ existing, bindings, input })
-    if (prior.approval) return { version: 2 as const, workspaceId: doc.id, blind, ...prior.approval, bindings: prior.bindings, initial }
+    if (prior.approval) return { version: 2 as const, workspaceId: doc.id, blind, ...prior.approval, mesh, bindings: prior.bindings, initial }
     configuration = prior.configuration
     bindings = prior.bindings
   }
@@ -85,11 +92,14 @@ export async function prepareAutomationActivation<
   initial.authorization = carryActivationSignerEvidence(profile, authorization, grantContext)
   const scope = { version: typeVersion, boardId: bindings.boardId, columns: bindings.columns, fieldIds: Object.values(bindings.fieldIds) }
   const issuer = signingEvidence(grantContext)
-  const grant = serviceIssuerKeyId ? await createStandingAutomationWorkspaceGrant(profile, {
-    workspaceId: doc.id, personId: worker.personId, accessEpoch: authorization.authority.currentEpoch,
-    scope: { ...scope, service: { version: 1, definitionId, issuerKeyId: serviceIssuerKeyId } },
-  }, { personId: grantContext.personId, deviceId: grantContext.deviceId, publicKey: issuer.identity.publicKey,
-    certificates: issuer.certificates, sign: payload => signWithContext(grantContext, payload) })
+  const intent = { workspaceId: doc.id, personId: worker.personId, accessEpoch: authorization.authority.currentEpoch }
+  const signer = { personId: grantContext.personId, deviceId: grantContext.deviceId, publicKey: issuer.identity.publicKey,
+    certificates: issuer.certificates, sign: <T extends { kind: string }>(payload: T) => signWithContext(grantContext, payload) }
+  const grant = membership ? await createAutomationMembershipGrant(profile, {
+    ...intent, scope: { ...scope, membership: { version: 1, definitionId } },
+  }, signer) : serviceIssuerKeyId ? await createStandingAutomationWorkspaceGrant(profile, {
+    ...intent, scope: { ...scope, service: { version: 1, definitionId, issuerKeyId: serviceIssuerKeyId } },
+  }, signer)
     : await createAutomationWorkspaceGrant(profile, doc.id, worker.personId, { ...scope, expiresAt },
       authorization.authority.currentEpoch, grantContext)
   const definition: AutomationDefinition = parseAutomationDefinition({
@@ -100,7 +110,7 @@ export async function prepareAutomationActivation<
   })
   const definitionContext = await contextFor("automation-definition", { id: definitionId })
   assertActivationSigner(profile, definitionContext)
-  return { version: 2 as const, workspaceId: doc.id, blind, grant, bindings, initial,
+  return { version: 2 as const, workspaceId: doc.id, blind, mesh, grant, bindings, initial,
     definition: await signWithContext(definitionContext, definition) }
 }
 
@@ -109,14 +119,16 @@ async function resolveExistingActivation({ existing, bindings, input }: {
   input: AutomationActivationInput<AutomationAuthorization, { workspaceId: string }>
 }) {
   if (!hasEntityKind(existing, "automation")) throw new Error("Automation instance ID is occupied")
-  const { profile, worker, authorization, doc, bytes, configuration, serviceIssuerKeyId } = input
+  const { profile, worker, authorization, doc, bytes, configuration, serviceIssuerKeyId, mesh } = input
+  const membership = Boolean(mesh || input.membership)
   const previous = parseAutomationApproval(existing.approval)
   const priorBindings = { ...bindings, columns: { ...bindings.columns } }
   if (!previous.grant.payload.automation.columns.applied) delete priorBindings.columns.applied
   const approval = await existingAutomationApproval(existing, profile, worker, authorization, doc.id, priorBindings, bytes,
-    Boolean(configuration || serviceIssuerKeyId), serviceIssuerKeyId)
-  if (!serviceIssuerKeyId) return configuration ? { bindings, configuration } : { bindings: priorBindings, approval }
-  if (!isLegacyAutomationGrant(approval.grant)) return { bindings: priorBindings, approval }
+    Boolean(configuration || serviceIssuerKeyId || membership), serviceIssuerKeyId, membership)
+  const existingMembership = "membership" in approval.grant.payload.automation
+  if (!serviceIssuerKeyId && !membership) return configuration ? { bindings, configuration } : { bindings: priorBindings, approval }
+  if (existingMembership || serviceIssuerKeyId && !isLegacyAutomationGrant(approval.grant)) return { bindings: priorBindings, approval }
   const { name, type, typeVersion, parameters } = approval.definition.payload
   const existingConfiguration = { name, type, typeVersion, parameters }
   if (configuration && canonicalizeJson(configuration) !== canonicalizeJson(existingConfiguration)) {
@@ -190,16 +202,14 @@ function selectAutomationBindings(doc: WorkspaceDocumentV2) {
 
 async function existingAutomationApproval(existing: WorkspaceDocumentV2["entities"][string], profile: LocalProfile,
   worker: AutomationWorkerIdentity, authorization: AutomationAuthorization, workspaceId: string,
-  bindings: ReturnType<typeof selectAutomationBindings>, bytes: Uint8Array, renewal = false, serviceIssuerKeyId?: string) {
+  bindings: ReturnType<typeof selectAutomationBindings>, bytes: Uint8Array, renewal = false, serviceIssuerKeyId?: string, membership = false) {
     if (!hasEntityKind(existing, "automation") || existing.executor.personId !== worker.personId || existing.executor.origin !== worker.origin) {
       throw new Error("Automation instance is already bound to another executor")
     }
     if (automationLifecycle(existing).state === "deleted") throw new Error("Deleted automation cannot be reactivated")
     const approval = parseAutomationApproval(existing.approval)
     const grant = approval.grant
-    if (!isLegacyAutomationGrant(grant) && serviceIssuerKeyId !== grant.payload.automation.service.issuerKeyId) {
-      throw new Error("Standing service approval belongs to another Rusty issuer")
-    }
+    if (!membership) assertTransportCompatibleApproval(grant, serviceIssuerKeyId)
     const epochChanged = approval.grant.payload.accessEpoch !== authorization.authority.currentEpoch
     if (epochChanged && (!renewal || !isLegacyAutomationGrant(grant))) throw new Error("Workspace owner authority changed; review and renew this automation approval")
     const owner = await existingApprovalIssuer(profile, authorization, workspaceId, bytes,
@@ -215,6 +225,14 @@ async function existingAutomationApproval(existing: WorkspaceDocumentV2["entitie
     return approval
 }
 
+function assertTransportCompatibleApproval(grant: ReturnType<typeof parseAutomationApproval>["grant"], issuerKeyId?: string) {
+  if (isLegacyAutomationGrant(grant)) return
+  if (!isServiceAutomationGrant(grant)) throw new Error("This automation is approved through Mesh membership")
+  if (issuerKeyId !== grant.payload.automation.service.issuerKeyId) {
+    throw new Error("Standing service approval belongs to another Rusty issuer")
+  }
+}
+
 async function existingApprovalIssuer(profile: LocalProfile, authorization: AutomationAuthorization,
   workspaceId: string, bytes: Uint8Array, epoch: number, renewal: boolean) {
   if (!renewal || epoch === authorization.authority.currentEpoch && !("genesisOwner" in authorization.authority)) {
@@ -226,14 +244,14 @@ async function existingApprovalIssuer(profile: LocalProfile, authorization: Auto
     identity: { personId: profile.identity.personId, publicKey: profile.identity.publicKey, certificates: [profile.certificate] } })
 }
 
-async function verifyExistingGrant(grant: LegacyAutomationGrant | StandingAutomationWorkspaceGrant,
+async function verifyExistingGrant(grant: ReturnType<typeof parseAutomationApproval>["grant"],
   owner: { personId: string; publicKey: string; certificates: DeviceCertificate[] }, renewal: boolean): Promise<boolean> {
   const key = grant.signerKeyId === owner.personId ? owner.publicKey
     : owner.certificates.find(value => value.payload.deviceId === grant.signerKeyId)?.payload.devicePublicKey
   if (!key) return false
   // Expired proof establishes the previous contract, never present execution rights.
   if (renewal || !isLegacyAutomationGrant(grant)) {
-    return verifyEnvelope<WorkspaceGrant["payload"] | StandingAutomationWorkspaceGrant["payload"]>(grant, key)
+    return verifyEnvelope<typeof grant.payload>(grant, key)
   }
   return verifyWorkspaceGrant(grant, key)
 }
@@ -243,6 +261,7 @@ function captureActivationInput<A extends AutomationAuthorization, B extends { w
     device: structuredClone(input.profile.device), certificate: structuredClone(input.profile.certificate), privateKeys: { ...input.profile.privateKeys } },
     doc: JSON.parse(JSON.stringify(input.doc)) as WorkspaceDocumentV2, bytes: input.bytes.slice(),
     authorization: structuredClone(input.authorization), blind: structuredClone(input.blind), worker: structuredClone(input.worker),
+    ...(input.mesh ? { mesh: structuredClone(input.mesh) } : {}),
     ...(input.configuration ? { configuration: structuredClone(input.configuration) } : {}) }
 }
 

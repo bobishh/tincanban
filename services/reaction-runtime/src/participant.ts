@@ -23,8 +23,9 @@ export function createParticipant(integrationId: string, epoch: number, storage:
     OTEL_EXPORTER_OTLP_HEADERS: process.env.OTEL_EXPORTER_OTLP_HEADERS,
     TELEMETRY_TOKEN: process.env.TELEMETRY_TOKEN,
   };
-  const coordinator: ExecutionCoordinator = new ExecutionCoordinator({ storage, id: { name: integrationId }, waitUntil: promise => { void promise.catch(() => {}); } }, env, {
-    replicaTransport: observeReplicaReceipts(async (receipt, _object, requestId, applied) => {
+  const recordDelivery: NonNullable<ReturnType<typeof observeReplicaReceipts>["receiptVerified"]> =
+    async (receipt, _object, requestId, applied) => recordReceipt(receipt, requestId, applied);
+  async function recordReceipt(receipt: unknown, requestId: string, applied: Readonly<Record<string, { changeHash?: string }>>) {
       storage.transactionSync(() => {
         const processing = storage.sql.exec<{ event_id: string }>("SELECT event_id FROM events WHERE status = 'processing'").toArray();
         for (const { event_id: eventId } of processing) {
@@ -34,7 +35,12 @@ export function createParticipant(integrationId: string, epoch: number, storage:
             VALUES (?, ?, ?, ?) ON CONFLICT(event_id) DO NOTHING`, eventId, changeHash, requestId, JSON.stringify(receipt));
         }
       });
-    }),
+  }
+  const coordinator: ExecutionCoordinator = new ExecutionCoordinator({ storage, id: { name: integrationId }, waitUntil: promise => { void promise.catch(() => {}); } }, env, {
+    replicaTransport: { ...observeReplicaReceipts(recordDelivery),
+      async mesh(...args) { return (await import("./meshTransport")).syncAutomationMesh(...args); },
+      async meshReceiptVerified(receipt, applied) { await recordReceipt(receipt, receipt.snapshotHash, applied); },
+    },
     classify: async () => { throw new Error("Classification belongs to the Reflux reaction"); },
   });
 

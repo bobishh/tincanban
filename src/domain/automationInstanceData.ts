@@ -10,7 +10,7 @@ const identifier = z.string().min(1).max(256).refine(value => Boolean(value.trim
 const routeId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
 const scopeFields = { workspaceId: identifier, definitionId: routeId, executorPersonId: identifier }
 const discoverBodySchema = z.strictObject(scopeFields)
-const identityBodySchema = z.strictObject({ ...scopeFields, integrationId: routeId })
+const identityBodySchema = z.strictObject({ ...scopeFields, integrationId: routeId, approvalBoardId: identifier.optional() })
 const activateBodySchema = z.strictObject({ ...scopeFields, integrationId: routeId,
   packet: z.unknown().refine(value => value !== undefined, "Activation packet is required"), adoptLegacy: z.boolean() })
 const servicePublicKey = z.string().regex(/^[A-Za-z0-9_-]{43}$/).refine(value => {

@@ -213,7 +213,6 @@ function readDirectoryPreferences(value: unknown): { pinned: string[]; recent: s
           <button v-for="filter in scopes" :key="filter.key" type="button" :aria-pressed="scope === filter.key" :disabled="archiveBusy" @click="scope = filter.key; archiveError = ''">{{ filter.label }}</button>
         </div>
       <template v-if="scope !== 'archived'">
-      <slot name="recovery" />
       <div class="workspace-list">
         <section v-for="group in directoryGroups" :key="group.key" :aria-label="group.label ? `${group.label} boards` : 'Matching boards'">
         <h3 v-if="group.label">{{ group.label }}</h3>

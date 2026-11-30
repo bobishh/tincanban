@@ -19,7 +19,10 @@ const actionSchema = z.enum(["discover", "identity", "activate", "refresh-access
 const actionsSchema = z.array(actionSchema).max(32).refine(values => new Set(values).size === values.length)
 const instanceManagementSchema = z.strictObject({ version: z.number().int().positive().optional(), actions: actionsSchema.optional() })
 const receiptSchema = z.strictObject({ status: z.enum(["active", "paused", "deleted"]), synced: z.literal(true),
-  access: z.strictObject({ state: z.literal("ready"), mode: z.literal("service"), credentialExpiresAt: z.number().int().positive() }).optional() })
+  access: z.union([
+    z.strictObject({ state: z.literal("ready"), mode: z.literal("service"), credentialExpiresAt: z.number().int().positive() }),
+    z.strictObject({ state: z.literal("ready"), mode: z.literal("mesh") }),
+  ]).optional() })
 
 export class UnsupportedAutomationInstanceManagementError extends Error {
   constructor() {
@@ -36,6 +39,7 @@ export type AutomationInstanceClientGuards = {
 }
 export type AutomationInstanceDiscoveryInput = { origin: string; workspaceId: string; definitionId: string; executorPersonId: string }
 export type AutomationInstanceReadInput = AutomationInstanceDiscoveryInput & { integrationId: string }
+export type AutomationInstanceIdentityInput = AutomationInstanceReadInput & { approvalBoardId?: string }
 export type AutomationInstanceActivationInput = AutomationInstanceReadInput & { packet: unknown; adoptLegacy: boolean }
 export type AutomationInstanceStorageRefreshInput = AutomationInstanceReadInput & Pick<AutomationInstanceRefreshBody, "storage" | "receipt">
 export type AutomationInstancePrepareRotationInput = AutomationInstanceReadInput & Pick<AutomationInstancePrepareRotationBody, "storage" | "transitionId">
@@ -61,13 +65,14 @@ export async function discoverAutomationInstance(profile: LocalProfile, inputVal
 }
 
 /** Read and authenticate one current instance description from its pinned executor device. */
-export async function readAutomationInstance(profile: LocalProfile, inputValue: AutomationInstanceReadInput,
+export async function readAutomationInstance(profile: LocalProfile, inputValue: AutomationInstanceIdentityInput,
   guards?: AutomationInstanceClientGuards): Promise<{ proof: AutomationInstanceIdentityProof; identity: AutomationInstanceIdentityPayload }> {
   const profileSnapshot = structuredClone(profile)
   const input = structuredClone(inputValue)
   const options = guards ? { ...guards } : undefined
   assertOrigin(input.origin)
-  const body = parseAutomationInstanceBody("identity", { ...scopeBody(input), integrationId: input.integrationId })
+  const body = parseAutomationInstanceBody("identity", { ...scopeBody(input), integrationId: input.integrationId,
+    ...(input.approvalBoardId === undefined ? {} : { approvalBoardId: input.approvalBoardId }) })
   const { value, request } = await send(profileSnapshot, input, "identity", body, options)
   const proof = value as AutomationInstanceIdentityProof
   const identity = await verifyManagementIdentity(proof, { origin: input.origin, workspaceId: input.workspaceId,

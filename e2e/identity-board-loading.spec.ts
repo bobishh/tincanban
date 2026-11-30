@@ -2,7 +2,7 @@ import { expect, test } from "./support/coverage"
 
 for (const width of [320, 1280]) for (const startingBoard of ["only the starter", "an edited local board", "the starter with another local board"]) {
   const available = startingBoard !== "only the starter"
-  test(`Given interrupted sign-in board loading at ${width}px and ${startingBoard}, when loading waits or fails, then ${available ? 'keep saved boards usable' : 'cover the starter until retry succeeds'}`, async ({ page }, info) => {
+  test(`Given interrupted sign-in board loading at ${width}px and ${startingBoard}, when loading waits or fails, then ${available ? 'show saved boards immediately' : 'restore the board automatically'}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 })
     await page.goto("/")
     await expect(page.getByRole("button", { name: "Open workspaces", exact: true })).toBeEnabled()
@@ -49,16 +49,17 @@ for (const width of [320, 1280]) for (const startingBoard of ["only the starter"
       await expect(page.locator('.notice-overlay').filter({ hasText: /loading.*boards/i })).toHaveCount(0)
       await page.getByRole("button", { name: "Open workspaces", exact: true }).click()
     }
-    const pendingStatus = available ? page.getByRole("status").filter({ hasText: "Loading the rest of your boards" }) : cover.getByRole("status")
-    await expect(pendingStatus).toBeVisible()
+    const loadingNotice = page.locator(".identity-board-recovery")
+    const retry = page.getByRole("button", { name: "Retry loading boards", exact: true })
+    await expect(retry).toHaveCount(0)
     if (startingBoard === "the starter with another local board") {
       await page.getByRole("button", { name: /^Saved local board/ }).click()
       await expect(page.getByRole("button", { name: "Open Retained card", exact: true })).toBeVisible()
       await page.getByRole("button", { name: "Open workspaces", exact: true }).click()
-      await expect(pendingStatus).toBeVisible()
     }
     if (available) {
       await expect(cover).toHaveCount(0)
+      await expect(loadingNotice).toHaveCount(0)
       await expect(page.locator("main.shell")).not.toHaveAttribute("inert")
       await expect(page.getByRole("button", { name: "Open Retained card", exact: true })).toBeVisible()
       await expect(page.locator("main.shell")).toHaveCSS("opacity", "1")
@@ -68,30 +69,19 @@ for (const width of [320, 1280]) for (const startingBoard of ["only the starter"
       await expect(page.locator(".board").first()).toBeHidden()
       expect(await cover.boundingBox()).toEqual({ x: 0, y: 0, width, height: 844 })
     }
-    const pendingButton = await page.getByRole("button", { name: "Retry loading boards", exact: true }).boundingBox()
-    await page.screenshot({ path: info.outputPath("loading.png") })
     await finish(true)
-    const alert = page.getByRole("alert").filter({ hasText: "available peer or stored copy" })
-    await expect(alert).toBeVisible()
     if (available) {
       await expect(cover).toHaveCount(0)
+      await expect(loadingNotice).toHaveCount(0)
       await expect(page.locator("main.shell")).not.toHaveAttribute("inert")
       await expect(page.getByRole("button", { name: "Open Retained card", exact: true })).toBeVisible()
     } else {
       await expect(cover).toHaveAttribute("aria-busy", "false")
-      await expect(cover.getByText("Signed in. Your boards are waiting for an available peer or stored copy.", { exact: true })).toBeVisible()
+      await expect(cover.getByRole("alert")).toContainText("available peer or stored copy")
     }
-    const retry = page.getByRole("button", { name: "Retry loading boards", exact: true })
-    await expect(retry).toBeVisible()
-    await expect(retry).toHaveCSS("color", "rgb(23, 23, 23)")
-    if (!available) expect(await retry.boundingBox()).toEqual(pendingButton)
-    await page.screenshot({ path: info.outputPath("retry.png") })
-    await retry.focus()
-    await expect(retry).toBeFocused()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
-    await retry.press("Enter")
-    await expect(retry).toBeDisabled()
-    await expect(pendingStatus).toBeVisible()
+    await page.waitForFunction(() => typeof (window as unknown as { __finishBoardLoading?: unknown }).__finishBoardLoading === "function")
+    await expect(retry).toHaveCount(0)
     if (available) {
       await expect(cover).toHaveCount(0)
       await expect(page.getByRole("button", { name: "Open Retained card", exact: true })).toBeVisible()
@@ -99,7 +89,6 @@ for (const width of [320, 1280]) for (const startingBoard of ["only the starter"
       await expect(cover).toHaveAttribute("aria-busy", "true")
       await expect(page.locator("main.shell")).toHaveAttribute("inert", "")
     }
-    await page.waitForFunction(() => typeof (window as unknown as { __finishBoardLoading?: unknown }).__finishBoardLoading === "function")
     await finish(false)
     await expect(cover).toHaveCount(0)
     await expect(page.locator("main.shell")).not.toHaveAttribute("inert")

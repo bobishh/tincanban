@@ -683,10 +683,19 @@ export class ExecutionCoordinator {
       if (frozen && !rotationAction && action !== "identity" && action !== "discover") throw new Error("Storage credential transition is frozen; resume that transition first");
       const activation = action === "activate" && "packet" in body ? body.packet as AutomationActivationPacket : undefined;
       const incomingScope = activation?.grant?.payload?.automation;
-      const standingActivation = incomingScope && "service" in incomingScope;
-      // Standing activation synchronizes the merged replica with its new proof. Rusty has
-      // already retired the legacy bearer by the time this signed packet can be delivered.
-      if (!frozen && !historyFrozen && !historyAction && !standingActivation) await inspector.pull(guard);
+      const standingActivation = incomingScope && ("membership" in incomingScope || "service" in incomingScope);
+      const approvalBoardId = action === "identity" && "approvalBoardId" in body ? body.approvalBoardId : undefined;
+      if (approvalBoardId !== undefined) {
+        const retained = inspector.describe(origin, body.workspaceId, body.definitionId);
+        if (retained.boardId !== approvalBoardId || retained.adoptionRequired || retained.state === "deleted") {
+          throw new Error("The approval board does not match the retained automation");
+        }
+      }
+      // Issuing a binding proof lets the owner prepare the replacement without a usable old transport.
+      // Activation checks the new signed workspace authority and admits the merged replica.
+      if (!frozen && !historyFrozen && !historyAction && !standingActivation && approvalBoardId === undefined) {
+        await inspector.pull(guard);
+      }
       await guard();
       inspector.describe(origin, body.workspaceId, body.definitionId);
       if (action === "discover") return { integrationId: this.ctx.id.name! };
@@ -1023,7 +1032,7 @@ export class ExecutionCoordinator {
     await this.scheduleEarlierAlarm(Date.now() + controlPollMs);
     try { await replica.sync(); }
     catch {
-      return { ok: false, status: 503, error: "Approval saved; Rusty has not confirmed synchronization. Retry this instance." };
+      return { ok: false, status: 503, error: "Approval saved. Workspace synchronization is pending." };
     }
     await guard();
     return { ok: true, status: replica.controlForRuntime().state, workspaceId: body.workspaceId, synced: true,

@@ -4,7 +4,7 @@ import { defaultProofStore, createWorkspaceGrant } from "../domain/proofs"
 import { adaptVerifiedWorkspaceAdvertisement } from "@meta-uber/mesh-replication/protocol"
 import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
 import { isDeviceRevoked, isGrantRevoked, ownerAuthorities } from "./durableMeshBase"
-import { verifyWorkspaceMemberBundle, type WorkspaceMemberBundle } from "./meshRecords"
+import { verifyWorkspaceMemberBundle, type WorkspaceMemberBundle, type WorkspaceMemberGrant } from "./meshRecords"
 import { type PeerStore, type WorkspaceMeshCredential, type WorkspacePeerRecord } from "./peerStore"
 import { defaultStorage, isWorkspaceAuthorityMutation, type WorkspaceAuthorityMutationContext } from "../storage"
 import { readWorkspaceParticipantRenewal, nextWorkspaceAccessEpoch } from "./workspaceParticipants"
@@ -20,8 +20,8 @@ type PeerAdmissionContext = {
 }
 
 function peerAuthorizationChanged(previous: Awaited<ReturnType<PeerStore["getPeer"]>>,
-  record: { role: string; revokedAt: string | null }, incomingGrant: WorkspaceGrant | undefined): boolean {
-  const previousGrant = (previous?.advertisement as { grant?: WorkspaceGrant } | undefined)?.grant
+  record: { role: string; revokedAt: string | null }, incomingGrant: WorkspaceMemberGrant | undefined): boolean {
+  const previousGrant = (previous?.advertisement as WorkspaceMemberBundle | undefined)?.grant
   // Both missing and null mean active; SDK route normalization can omit that marker.
   return !previous || previous.role !== record.role || (previous.revokedAt ?? null) !== record.revokedAt ||
     canonicalizeJson(previousGrant ?? null) !== canonicalizeJson(incomingGrant ?? null)

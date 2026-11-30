@@ -4,7 +4,7 @@ import type { AutomationInstanceIdentityPayload } from "../domain/automationInst
 import type { LocalProfile } from "../domain/identity"
 import type { AutomationWorkerIdentity } from "./automation"
 import { activateExistingAutomation, discoverAutomationInstance, readAutomationInstance,
-  type AutomationInstanceClientGuards, type AutomationInstanceReadInput } from "./automationInstanceClient"
+  type AutomationInstanceClientGuards, type AutomationInstanceIdentityInput } from "./automationInstanceClient"
 
 export type InspectedAutomationInstance = {
   identity: AutomationWorkerIdentity
@@ -34,7 +34,7 @@ export async function inspectExistingAutomation(profileValue: LocalProfile, inpu
   return inspectKnownAutomation(profile, { ...input, integrationId }, guards)
 }
 
-export async function inspectKnownAutomation(profile: LocalProfile, target: AutomationInstanceReadInput,
+export async function inspectKnownAutomation(profile: LocalProfile, target: AutomationInstanceIdentityInput,
   guards?: AutomationInstanceClientGuards): Promise<InspectedAutomationInstance> {
   const { integrationId } = target
   const { proof, identity } = await readAutomationInstance(profile, target, guards)

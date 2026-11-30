@@ -8,7 +8,7 @@ import { readWorkspaceSigningAuthority, authorityValidationFingerprint } from ".
 import { records } from "./workspaceChangeProofStore"
 import { verifyWorkspaceGrant, type WorkspaceAuthority } from "./meshRecords"
 import type { PeerStore } from "./peerStore"
-import type { WorkspaceMemberBundle } from "./meshRecords"
+import type { WorkspaceMemberBundle, WorkspaceMemberGrant } from "./meshRecords"
 
 export type WorkspaceParticipant = { personId: string; role: Exclude<WorkspaceRole, "automation"> }
 
@@ -27,12 +27,12 @@ export async function readWorkspaceParticipantRenewal(workspaceId: string, perso
 
 /** Issuance observes all retained, signed generations, including restored history and obsolete access. */
 async function readRetainedWorkspaceGrants(workspaceId: string,
-  authority: VerifiedWorkspaceGrantState["authority"], candidates: WorkspaceGrant[] = []): Promise<WorkspaceGrant[]> {
+  authority: VerifiedWorkspaceGrantState["authority"], candidates: WorkspaceMemberGrant[] = []): Promise<WorkspaceMemberGrant[]> {
   const owners = workspaceOwners(authority)
   const grants = [...await participantGrants(workspaceId, authority.localGrant), ...candidates]
-  const unique = new Map<string, WorkspaceGrant>()
+  const unique = new Map<string, WorkspaceMemberGrant>()
   for (const grant of grants) if (grant?.payload?.workspaceId === workspaceId) unique.set(canonicalizeJson(grant), grant)
-  const verified: WorkspaceGrant[] = []
+  const verified: WorkspaceMemberGrant[] = []
   for (const grant of unique.values()) if (await verifiedGrantRole(grant, workspaceId, owners)) verified.push(grant)
   return verified
 }
@@ -52,7 +52,7 @@ export async function nextWorkspaceAccessEpoch(workspaceId: string, store: PeerS
 
 /** Return the latest verified active grant, admitting a verified peer grant only as candidate evidence. */
 export async function readWorkspaceParticipantGrant(workspaceId: string, personId: string,
-  candidate?: WorkspaceGrant): Promise<WorkspaceGrant | undefined> {
+  candidate?: WorkspaceMemberGrant): Promise<WorkspaceGrant | undefined> {
   const state = await readVerifiedWorkspaceGrants(workspaceId, candidate)
   const entries = "grants" in state ? state.grants.filter(entry => entry.personId === personId) : []
   const selected = latestActiveGrant(entries)?.grant
@@ -88,7 +88,7 @@ export async function readWorkspaceParticipants(workspaceId: string): Promise<Wo
 type VerifiedGrant = { grant: WorkspaceGrant; personId: string; role: WorkspaceParticipant["role"] }
 type VerifiedWorkspaceGrantState = { authority: NonNullable<Awaited<ReturnType<typeof readWorkspaceSigningAuthority>>["authority"]>; grants: VerifiedGrant[] }
 
-async function readVerifiedWorkspaceGrants(workspaceId: string, candidate?: WorkspaceGrant): Promise<VerifiedWorkspaceGrantState | {
+async function readVerifiedWorkspaceGrants(workspaceId: string, candidate?: WorkspaceMemberGrant): Promise<VerifiedWorkspaceGrantState | {
   reason: "invalid-authority" | "missing-authority" | "changed-authority"
 }> {
   const { authority, invalid } = await readWorkspaceSigningAuthority(workspaceId)
@@ -115,7 +115,7 @@ function workspaceOwners(authority: VerifiedWorkspaceGrantState["authority"]): W
     ...(authority.ownerHistory ?? []).map(owner => ({ ...owner, certificates: owner.certificates as DeviceCertificate[] }))]
 }
 
-async function verifyActiveGrant(grant: WorkspaceGrant | undefined, workspaceId: string,
+async function verifyActiveGrant(grant: WorkspaceMemberGrant | undefined, workspaceId: string,
   authority: VerifiedWorkspaceGrantState["authority"], owners: WorkspaceAuthority[]): Promise<VerifiedGrant | undefined> {
   if (!grant?.payload) return undefined
   const { personId, role } = grant.payload
@@ -123,7 +123,7 @@ async function verifyActiveGrant(grant: WorkspaceGrant | undefined, workspaceId:
     meshRustRuntime().state.isGrantRevoked(authority, personId, grant) ||
     meshRustRuntime().state.hasLeftWorkspace(authority, personId, grant)) return undefined
   const verifiedRole = await verifiedGrantRole(grant, workspaceId, owners)
-  return verifiedRole && verifiedRole !== "automation" ? { grant, personId, role: verifiedRole } : undefined
+  return verifiedRole && verifiedRole !== "automation" ? { grant: grant as WorkspaceGrant, personId, role: verifiedRole } : undefined
 }
 
 function latestActiveGrant(entries: VerifiedGrant[]): VerifiedGrant | undefined {
@@ -137,7 +137,7 @@ function latestActiveGrant(entries: VerifiedGrant[]): VerifiedGrant | undefined 
   return entries[0]
 }
 
-async function verifiedGrantRole(grant: WorkspaceGrant, workspaceId: string,
+async function verifiedGrantRole(grant: WorkspaceMemberGrant, workspaceId: string,
   owners: WorkspaceAuthority[]): Promise<WorkspaceRole | undefined> {
   for (const owner of owners) {
     try {
@@ -148,8 +148,8 @@ async function verifiedGrantRole(grant: WorkspaceGrant, workspaceId: string,
   }
 }
 
-async function participantGrants(workspaceId: string, localGrant: unknown, candidate?: WorkspaceGrant): Promise<WorkspaceGrant[]> {
+async function participantGrants(workspaceId: string, localGrant: unknown, candidate?: WorkspaceMemberGrant): Promise<WorkspaceMemberGrant[]> {
   const [proofs, history] = await Promise.all([defaultProofStore.listGrants(workspaceId), records(workspaceId)])
   return [...proofs, ...history.flatMap(record => record.grant ? [record.grant] : []),
-    ...(localGrant ? [localGrant] : []), ...(candidate ? [candidate] : [])] as WorkspaceGrant[]
+    ...(localGrant ? [localGrant] : []), ...(candidate ? [candidate] : [])] as WorkspaceMemberGrant[]
 }

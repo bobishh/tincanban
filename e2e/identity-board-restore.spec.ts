@@ -189,26 +189,27 @@ test(`Given remotely saved boards and the source device closed${coldProfile ? " 
         throw new Error(`${cause}; ${JSON.stringify({ pageErrors, page: await fresh.locator("body").innerText() })}`)
       })
       await approve(fresh)
+      const boardLoadingAlert = fresh.getByRole("region", { name: "Loading your boards", exact: true }).getByRole("alert")
+      const approvalMessage = "Identity approval is needed to load boards on this device."
       if (coldProfile) {
-        await expect(fresh.getByRole("alert").filter({ hasText: /signed in.*catalog could not be received/i })).toBeVisible({ timeout: 30_000 })
+        await expect(boardLoadingAlert).toContainText(approvalMessage, { timeout: 30_000 })
         await expect(fresh.getByRole("dialog", { name: "Identity profile", exact: true })).toBeHidden()
         await fresh.reload()
-        await expect(fresh.getByRole("alert").filter({ hasText: /signed in.*catalog could not be received/i })).toBeVisible({ timeout: 30_000 })
+        await expect(boardLoadingAlert).toContainText(approvalMessage, { timeout: 30_000 })
         expect(await fresh.evaluate(async () => (await import("/src/state.ts")).useTincanban().getCurrentProfile()!.certificate.payload.canEnrollDevices)).toBe(false)
         await target.unroute(`${rusty.origin}/v2/identity/catalog-access/request`)
-        await fresh.getByRole("button", { name: "Retry loading boards", exact: true }).click()
+        await fresh.getByRole("button", { name: "Connect board access", exact: true }).click()
         await approve(fresh)
       }
-      await expect(fresh.getByRole("alert").filter({ hasText: /signed in\./i })).toBeVisible({ timeout: 30_000 })
-      if (!coldProfile) await expect(fresh.getByRole("alert").filter({ hasText: /signed in\./i })).toContainText("Durable storage commit failed")
+      await expect(boardLoadingAlert).toBeVisible({ timeout: 30_000 })
+      if (!coldProfile) await expect(boardLoadingAlert).toContainText("Durable storage commit failed")
       await expect(fresh.getByRole("dialog", { name: "Identity profile", exact: true })).toBeHidden()
       await expect(fresh.getByRole("button", { name: "Sign in", exact: true })).toHaveCount(0)
       await fresh.reload()
-      await expect(fresh.getByRole("alert").filter({ hasText: /signed in\./i })).toBeVisible({ timeout: 30_000 })
+      await expect(boardLoadingAlert).toBeVisible({ timeout: 30_000 })
       expect(selectedKinds).toEqual([])
       await target.unroute(`${rusty.origin}/v2/scopes/**`)
       await fresh.setViewportSize({ width: 390, height: 844 })
-      await fresh.getByRole("button", { name: "Retry loading boards", exact: true }).click()
       await expect(fresh.getByRole("region", { name: "Original restored board", exact: true })).toBeVisible({ timeout: 30_000 }).catch(async cause => {
         const snapshot = await fresh.evaluate(async () => {
           const storage = (await import("/src/storage.ts")).defaultStorage
@@ -232,10 +233,12 @@ test(`Given remotely saved boards and the source device closed${coldProfile ? " 
       await expect(fresh.locator('.notice-overlay').filter({ hasText: /signed in/i })).toHaveCount(0)
       await fresh.getByRole("button", { name: "Menu", exact: true }).click()
       await fresh.getByRole("button", { name: "Workspaces", exact: true }).click()
-      // The available board opens before recovery of the remaining offline peer settles.
-      await expect(fresh.getByRole("dialog", { name: "Workspaces", exact: true }))
-        .toContainText("1 board is not saved on this device", { timeout: 30_000 })
-      await fresh.getByRole("dialog", { name: "Workspaces", exact: true }).getByRole("button", { name: "Close", exact: true }).click()
+      // The available board stays listed while the other peer is offline.
+      const directory = fresh.getByRole("dialog", { name: "Workspaces", exact: true })
+      await expect(directory.getByRole("button", { name: /^Original restored board/ })).toBeVisible()
+      await expect(directory.getByText("1 board is not saved on this device", { exact: false })).toHaveCount(0)
+      await expect(directory.getByRole("button", { name: "Retry loading boards", exact: true })).toHaveCount(0)
+      await directory.getByRole("button", { name: "Close", exact: true }).click()
       await fresh.evaluate(async () => (await import("/src/sync/telemetry.ts")).retryTelemetry())
       await expect.poll(() => selectedKinds).toContain("saved")
       await fresh.reload()

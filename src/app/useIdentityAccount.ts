@@ -1,4 +1,4 @@
-import { computed, nextTick, ref, watch, type Ref } from "vue"
+import { computed, nextTick, onBeforeUnmount, ref, watch, type Ref } from "vue"
 import type { useAppController } from "./useAppController"
 import { configuredIdentityPortalOrigin } from "./identityPortalConfig"
 import { identityEnrollmentConfirmed } from "./identityEnrollmentReceipt"
@@ -60,18 +60,15 @@ export function useIdentityAccount(app: ReturnType<typeof useAppController>, sho
     reportRustyConnectionFailure: (origin, cause) => {
       app.ui.state.notice.value = `Identity linked ${origin}, but Rusty setup is pending. Retry Add Rusty to finish. ${cause instanceof Error ? cause.message : ""}`.trim()
     } })
-  watch(() => [app.workspace.ready.value, currentIdentityProfile.value?.identity.personId, browserSignInReturn.returning.value],
-    async ([ready, , returning]) => {
+  onBeforeUnmount(browserSignInReturn.disposeBoardLoading)
+  watch(() => [app.workspace.ready.value, currentIdentityProfile.value?.identity.personId, browserSignInReturn.returning.value, showIdentityPortal.value],
+    async ([ready, , returning, portalOpen]) => {
       const profile = currentIdentityProfile.value
-      if (!ready || returning || !profile || browserSignInReturn.boardLoading.value) return
+      if (!ready || returning || portalOpen || !profile || browserSignInReturn.boardLoading.value) return
       const loader = await import("./identityBoardLoading")
       if (await loader.hasPendingIdentityBoardLoading(profile) && currentIdentityProfile.value === profile &&
-          !browserSignInReturn.returning.value && !browserSignInReturn.boardLoading.value) void browserSignInReturn.retryBoards()
+          !browserSignInReturn.returning.value && !showIdentityPortal.value && !browserSignInReturn.boardLoading.value) void browserSignInReturn.retryBoards()
     }, { immediate: true })
-  function retryIdentityBoards() {
-    if (browserSignInReturn.boardCatalogApprovalRequired.value) beginHeaderSignIn()
-    else void browserSignInReturn.retryBoards()
-  }
   return { showIdentityPortal, identityPortalOrigin, currentIdentityProfile, identitySignedIn, identityPortalMode,
-    identitySignInPersonId, beginEnrollmentSignIn, beginHeaderSignIn, beginDeviceEnrollment, identityPortalFlow, browserSignInReturn, retryIdentityBoards }
+    identitySignInPersonId, beginEnrollmentSignIn, beginHeaderSignIn, beginDeviceEnrollment, identityPortalFlow, browserSignInReturn }
 }

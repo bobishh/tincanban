@@ -342,3 +342,23 @@ it("Given a stored board arrives while another board's P2P recovery stays pendin
     expect(state.switchWorkspace).toHaveBeenCalledWith("job-search")
   } finally { release(); await loading }
 })
+
+it("Given independent saved boards, when the first copy stalls, then open the next board as soon as its own copy is available", async () => {
+  const state = app()
+  state.availableWorkspaces.value = []
+  f.roots.mockResolvedValue({ identity: { personId: "bo" }, workspaces: {
+    slow: { workspaceId: "slow", forgotten: false },
+    "job-search": { workspaceId: "job-search", forgotten: false },
+  } })
+  f.workspaceConfigs.mockResolvedValue([{ workspaceId: "slow" }, { workspaceId: "job-search" }])
+  let finish!: (success: boolean) => void
+  f.workspacePull.mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = resolve }))
+    .mockImplementationOnce(async () => { state.availableWorkspaces.value = [{ id: "job-search" }]; return true })
+  const loading = loadIdentityBoards(state as never)
+  try {
+    await vi.waitFor(() => expect(state.switchWorkspace).toHaveBeenCalledWith("job-search"), { timeout: 300 })
+  } finally {
+    finish(true)
+    await loading
+  }
+})

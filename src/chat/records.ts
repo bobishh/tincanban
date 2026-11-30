@@ -5,10 +5,11 @@ import { validateDisplayName, normalizeDisplayName } from "./names"
 import { peerStore } from "../sync/peerStore"
 import { keyId, verifyDeviceChain, type WorkspaceAuthority } from "../sync/meshRecords"
 import { canWorkspace } from "../domain/permissions"
-import { parseAutomationGrantScope, type StandingAutomationWorkspaceGrant } from "@meta-uber/mesh-workspace"
+import { parseAutomationGrantScope, parseAutomationMembershipScope,
+  type AutomationMembershipGrant, type StandingAutomationWorkspaceGrant } from "@meta-uber/mesh-workspace"
 import type { RustyAutomationOperationEvidence } from "@meta-uber/mesh-replication/rusty-automation-credentials"
 
-type ChatGrant = WorkspaceGrant | StandingAutomationWorkspaceGrant
+type ChatGrant = WorkspaceGrant | StandingAutomationWorkspaceGrant | AutomationMembershipGrant
 
 export type ChatPayload = {
   kind: "chat-message" | "chat-profile" | "chat-typing"
@@ -163,7 +164,14 @@ function assertChatGrantScope(grant: ChatGrant, payload: ChatPayload) {
   const scope = grant.payload.automation
   const standing = grant.payload.role === "automation" && scope && "service" in scope
   if (!standing && grant.payload.role === "automation") {
-    try { parseAutomationGrantScope(scope, Date.parse(payload.createdAt)) }
+    try {
+      if (scope && "membership" in scope) {
+        parseAutomationMembershipScope(scope)
+        if (payload.kind !== "chat-message" || !Number.isSafeInteger(grant.payload.accessEpoch) || grant.payload.accessEpoch! < 1) {
+          throw new Error("Invalid automation chat membership")
+        }
+      } else parseAutomationGrantScope(scope, Date.parse(payload.createdAt))
+    }
     catch { invalidRecord("Invalid automation chat grant") }
   }
   const capability = payload.kind === "chat-profile" ? "chat.profile" : "chat.write"

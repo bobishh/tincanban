@@ -77,6 +77,9 @@ export function createIdentityBrowserSignInReturn(options: {
   const boardLoadError = ref("")
   const boardCatalogApprovalRequired = ref(false)
   let boardLoad: Promise<void> | undefined
+  let boardRetry: ReturnType<typeof setTimeout> | undefined
+  let boardRetryDelay = 1_500
+  let disposed = false
 
   function restoreReturnPath(returnPath: string) {
     window.history.replaceState(window.history.state, "", options.resolveReturnPath?.(returnPath) ?? returnPath)
@@ -84,20 +87,30 @@ export function createIdentityBrowserSignInReturn(options: {
   }
 
   function retryBoards(returnPath = `${window.location.pathname}${window.location.search}`, restoreRoute = true): Promise<void> {
+    if (disposed) return Promise.resolve()
     if (boardLoad) return boardLoad
+    clearTimeout(boardRetry)
     boardLoading.value = true
-    boardLoadError.value = ""
-    boardCatalogApprovalRequired.value = false
     boardLoad = (async () => {
       try {
-        if (await options.loadBoards?.(returnPath) === "approval_required") {
-          boardCatalogApprovalRequired.value = true
-          throw new Error("Your board catalog could not be received from Identity.")
+        const status = await options.loadBoards?.(returnPath)
+        if (disposed) return
+        boardCatalogApprovalRequired.value = status === "approval_required"
+        if (boardCatalogApprovalRequired.value) {
+          boardLoadError.value = "Identity approval is needed to load boards on this device."
+          return
         }
         if (restoreRoute) restoreReturnPath(returnPath)
+        boardLoadError.value = ""
+        boardRetryDelay = 1_500
         recordIdentityBrowserSignIn("restore", "completed")
       } catch (cause) {
-        boardLoadError.value = `Signed in. ${cause instanceof Error ? cause.message : "Board recovery paused."}`
+        if (disposed) return
+        boardLoadError.value = cause instanceof Error ? cause.message : "Waiting for your boards."
+        boardRetry = setTimeout(() => {
+          if (!options.showPortal.value) void retryBoards(undefined, restoreRoute)
+        }, boardRetryDelay)
+        boardRetryDelay = Math.min(30_000, boardRetryDelay * 2)
       } finally {
         contextReady.value = true
         boardLoading.value = false
@@ -114,8 +127,13 @@ export function createIdentityBrowserSignInReturn(options: {
     boardLoadError,
     boardCatalogApprovalRequired,
     retryBoards,
+    disposeBoardLoading() { disposed = true; clearTimeout(boardRetry) },
     close() { returning.value = false; options.closePortal(); options.resumePairing?.() },
     async complete(returnPath: string, request?: DeviceAuthorizationRequest) {
+      clearTimeout(boardRetry)
+      boardRetryDelay = 1_500
+      boardLoadError.value = ""
+      boardCatalogApprovalRequired.value = false
       contextReady.value = false
       const refreshStarted = performance.now()
       recordIdentityBrowserSignIn("refresh", "started")

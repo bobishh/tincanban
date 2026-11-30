@@ -26,7 +26,7 @@ export async function confirmIdentityCatalogInstalled(profile: LocalProfile, pen
 
 export class IdentityCatalogApprovalRequired extends Error {
   constructor() {
-    super("Your board catalog could not be received. Retry loading boards to request it from Identity.")
+    super("Identity approval is needed to load boards on this device.")
     this.name = "IdentityCatalogApprovalRequired"
   }
 }

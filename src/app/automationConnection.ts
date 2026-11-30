@@ -111,17 +111,30 @@ export function createAutomationConnection(options: ConnectionOptions) {
     return result as ResolvedAutomationConnection
   }
   async function approve(personId: string, workspaceId: string, fingerprint: string): Promise<string> {
+    const returnTo = await submitApproval(personId, workspaceId, fingerprint, false)
+    if (!returnTo) throw new Error("Automation approval could not be submitted")
+    return returnTo
+  }
+
+  function resume(personId: string, workspaceId: string, fingerprint: string) {
+    return submitApproval(personId, workspaceId, fingerprint, true)
+  }
+
+  async function submitApproval(personId: string, workspaceId: string, fingerprint: string, resumeOnly: boolean) {
     if (personId !== request.owner_person_id) throw new Error("Sign in with the workflow owner’s Identity before approving")
     if (!workspaceId) throw new Error("Select an existing board")
     return withLocalStateWriteLock(`automation-connection:${request.intent_id}`, async () => {
       check()
       const resolved = await resolve()
       const target = existingConnectionTarget(resolved, workspaceId)
+      if (resumeOnly && !target) return
       const retained = target && options.existing?.store?.(target)
       const store = retained || options.store
       const approvalBinding = retained ? canonicalizeJson([request.reflux_origin, request.owner_person_id, target]) : binding
-      const state = await readApproval(store, approvalBinding, workspaceId, fingerprint)
+      const state = await readApproval(store, approvalBinding, workspaceId, fingerprint, resumeOnly)
+      if (!state) return
       if (state.active && (!retained || state.completedIntent === request.intent_id)) return resolved.returnTo
+      if (resumeOnly && !state.packet) return
       if (target) await activateApprovedExisting(state, target, store)
       else await activateApprovedNew(state, resolved, workspaceId)
       state.active = true
@@ -176,9 +189,14 @@ export function createAutomationConnection(options: ConnectionOptions) {
     await options.registerServiceAccess(state.identity, packet)
     check()
   }
-  async function readApproval(store: ConnectionStore, binding: string, workspaceId: string, fingerprint: string): Promise<RetainedApproval> {
+  async function readApproval(store: ConnectionStore, binding: string, workspaceId: string, fingerprint: string,
+    resumeOnly: boolean): Promise<RetainedApproval | undefined> {
     const raw = await store.load()
     const previous = raw === null ? null : JSON.parse(raw) as RetainedApproval
+    if (resumeOnly) {
+      return fingerprint && previous?.binding === binding && previous.workspaceId === workspaceId &&
+        previous.fingerprint === fingerprint ? previous : undefined
+    }
     if (previous && (previous.binding !== binding || previous.workspaceId !== workspaceId)) {
       throw new Error("This connection was already approved for a different board. Start a new request in Reflux.")
     }
@@ -188,5 +206,5 @@ export function createAutomationConnection(options: ConnectionOptions) {
     return previous ?? { binding, workspaceId, fingerprint }
   }
   async function decline() { await send("denial"); return request.return_to }
-  return { resolve, approve, decline }
+  return { resolve, approve, resume, decline }
 }

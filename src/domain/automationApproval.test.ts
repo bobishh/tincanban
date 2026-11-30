@@ -38,3 +38,18 @@ it("Given a standing approval, when restoring its metadata, then preserve scope 
   expect(() => parseAutomationApproval(JSON.stringify(withScope({ ...scope, service: { ...service, definitionId: "other" } })))).toThrow()
   expect(() => parseAutomationApproval(JSON.stringify(withScope({ ...scope, service, expiresAt: 2000000000000 })))).toThrow()
 })
+
+it("Given a standing Mesh membership, when restoring approval, then retain it without transport-specific credentials", () => {
+  const original = approval()
+  const { expiresAt, ...scope } = original.grant.payload.automation
+  const membership = { version: 1, definitionId: original.definition.payload.id }
+  const withScope = (automation: unknown) => ({
+    ...original, grant: { ...original.grant, payload: { ...original.grant.payload, automation } },
+  })
+  const retained = withScope({ ...scope, membership })
+  expect(parseAutomationApproval(JSON.stringify(retained))).toEqual(retained)
+  expect(() => parseAutomationApproval(JSON.stringify(withScope({ ...scope, membership, expiresAt })))).toThrow()
+  expect(() => parseAutomationApproval(JSON.stringify(withScope({ ...scope,
+    membership: { ...membership, definitionId: "different" },
+  })))).toThrow()
+})

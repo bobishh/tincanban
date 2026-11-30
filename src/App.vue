@@ -58,7 +58,7 @@ const boardVisible = computed(() => workspaceBoardVisible.value && boardAddressR
 const conversations = useObjectConversations(app)
 const showSettings = ref(false)
 const { showIdentityPortal, identityPortalOrigin, currentIdentityProfile, identitySignedIn, identityPortalMode,
-  identitySignInPersonId, beginEnrollmentSignIn, beginHeaderSignIn, beginDeviceEnrollment, identityPortalFlow, browserSignInReturn, retryIdentityBoards } = useIdentityAccount(app, showSettings)
+  identitySignInPersonId, beginEnrollmentSignIn, beginHeaderSignIn, beginDeviceEnrollment, identityPortalFlow, browserSignInReturn } = useIdentityAccount(app, showSettings)
 const identityBoardNoticeVisible = computed(() => !showIdentityPortal.value && !boardAddress.publicReadable.value &&
   (browserSignInReturn.boardLoading.value || Boolean(browserSignInReturn.boardLoadError.value)))
 const isEmptyIdentityBoard = ref<typeof isEmptyDefaultBoard>()
@@ -195,7 +195,9 @@ function saveProfile(draft: { name?: string; avatarData?: string | null; revisio
   <div v-if="boardAddress.publicFallback.value" v-show="boardAddress.publicReadable.value">
     <PublicBoardApp v-bind="boardAddress.publicFallback.value" @availability="boardAddress.setPublicAvailability" />
   </div>
-  <IdentityBoardLoadingNotice v-if="identityBoardsBlocked" :error="browserSignInReturn.boardLoadError.value" @retry="retryIdentityBoards" />
+  <IdentityBoardLoadingNotice v-if="identityBoardsBlocked"
+    :error="browserSignInReturn.boardLoadError.value" :loading="browserSignInReturn.boardLoading.value"
+    :approval-required="browserSignInReturn.boardCatalogApprovalRequired.value" @authorize="beginHeaderSignIn" />
   <TincanbanPageLayout v-if="!boardAddress.publicReadable.value" :class="{ 'startup-concealed': startupCoverVisible || identityBoardsBlocked, 'startup-revealed': !startupCoverVisible && !identityBoardsBlocked }" :inert="startupCoverVisible || identityBoardsBlocked || workspaceDialogBusy || boardAddress.publicReadPending.value || undefined" :busy="!uiReady && !startupError || boardAddress.publicReadPending.value">
     <template #header>
       <button class="brand brand-button" type="button" aria-label="Open workspaces" :disabled="!uiReady" @click="showWorkspaces = true">
@@ -281,11 +283,7 @@ function saveProfile(draft: { name?: string; avatarData?: string | null; revisio
       @switch="switchWorkspaceFromDirectory"
       @import="openImport"
       @busy="workspaceDialogBusy = $event"
-    >
-      <template #recovery>
-        <IdentityBoardLoadingNotice v-if="identityBoardNoticeVisible && !identityBoardsBlocked" :expanded="false" :error="browserSignInReturn.boardLoadError.value" @retry="retryIdentityBoards" />
-      </template>
-    </WorkspacesDialog>
+    />
 
     <SchemaEditorDialog
       v-if="showSettings && activeBoard && getActiveDoc()"

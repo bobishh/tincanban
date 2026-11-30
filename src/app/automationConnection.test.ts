@@ -108,8 +108,12 @@ it("Given an existing expired participant, when its owner approves regular conne
     },
   })
   await expect(connection.approve(owner, "another-board", "scope")).rejects.toThrow(/different|existing board/i)
+  expect(await connection.resume(owner, existing.workspaceId, "scope")).toBeUndefined()
+  expect(prepares).toBe(0)
   await expect(connection.approve(owner, existing.workspaceId, "scope")).rejects.toThrow("Response lost")
-  expect(await connection.approve(owner, existing.workspaceId, "scope")).toBe(current.return_to)
+  expect(await connection.resume(owner, existing.workspaceId, "other-scope")).toBeUndefined()
+  expect(activations).toBe(1)
+  expect(await connection.resume(owner, existing.workspaceId, "scope")).toBe(current.return_to)
   expect(prepares).toBe(1)
   expect(activations).toBe(2)
 })

@@ -6,6 +6,7 @@ import { defaultStorage } from "../storage"
 import { refreshAvailableWorkspaces } from "../statePersistence"
 import { createIdentityReplica } from "../sync/identityReplicaStore"
 import { createBlindReplica } from "../sync/blindReplicaStore"
+import type { BlindReplicaConfig } from "../sync/blindReplication"
 import { getIdentityReplicaConfigurations, getReplicaConfigurations } from "../sync/privateReplicaRepository"
 import { recordIdentityBrowserSignIn } from "./identityBrowserSignIn"
 import { hasEntityKind } from "../domain/model"
@@ -33,7 +34,7 @@ export async function loadIdentityBoards(app: App, returnPath = "/", recoverPeer
     }
   }
   await refreshAvailableWorkspaces()
-  await restoreBoardSelection(app, returnPath, false, initialSelection, guard, true)
+  let selected = await restoreBoardSelection(app, returnPath, false, initialSelection, guard, true)
   initialSelection = app.captureWorkspaceSelection()
   if (delivery.catalogLoaded) {
     const root = await defaultStorage.loadPersonalRoot()
@@ -52,7 +53,7 @@ export async function loadIdentityBoards(app: App, returnPath = "/", recoverPeer
         for (const config of await getIdentityReplicaConfigurations(profile.identity.personId)) {
           guard()
           if (!await createIdentityReplica(config, profile, guard, { includeRecoveryEvidence: false }).pull()) {
-            throw new IdentityBoardLoadPending("Your board catalog is still loading. Retry loading boards.")
+            throw new IdentityBoardLoadPending("Your board catalog is still loading.")
           }
         }
         await app.refreshIdentity()
@@ -72,29 +73,44 @@ export async function loadIdentityBoards(app: App, returnPath = "/", recoverPeer
     const ids = new Set(Object.values(root.workspaces).filter(reference => !reference.forgotten).map(reference => reference.workspaceId))
     await recoverPeers?.([...ids], { routesOnly: true })
     guard()
-    let storageFailure: unknown
+    const byWorkspace = new Map<string, BlindReplicaConfig[]>()
     for (const config of await getReplicaConfigurations(profile.identity.personId)) {
       if (!ids.has(config.workspaceId)) continue
-      guard()
-      try {
-        if (!await createBlindReplica(config, app, guard, async () => {}).pull()) {
-          throw new IdentityBoardLoadPending("Your boards are still loading. Retry loading boards.")
-        }
-      } catch (cause) {
+      const configs = byWorkspace.get(config.workspaceId) ?? []
+      configs.push(config)
+      byWorkspace.set(config.workspaceId, configs)
+    }
+    let showing = Promise.resolve()
+    const pulls = await Promise.allSettled([...byWorkspace.values()].map(async configs => {
+      let failure: unknown
+      for (const config of configs) {
         guard()
-        if (!recoverPeers) throw cause
-        storageFailure = cause
+        try {
+          if (!await createBlindReplica(config, app, guard, async () => {}).pull()) {
+            throw new IdentityBoardLoadPending("Your boards are still loading.")
+          }
+          const show = showing.then(async () => {
+            guard()
+            await refreshAvailableWorkspaces()
+            if (!selected) selected = await restoreBoardSelection(app, returnPath, false, initialSelection, guard, true)
+          })
+          showing = show.catch(() => {})
+          await show
+        } catch (cause) {
+          guard()
+          if (!recoverPeers) throw cause
+          failure = cause
+        }
       }
-    }
+      return failure
+    }))
     guard()
-    let missing: string[] = []
-    if (recoverPeers) {
-      await refreshAvailableWorkspaces()
-      await restoreBoardSelection(app, returnPath, false, initialSelection, guard, true)
-      await recoverPeers([...ids])
-      guard()
-      missing = await missingWorkspaceIds(app, [...ids], guard)
-    }
+    const rejected = pulls.find(pull => pull.status === "rejected")
+    if (rejected) throw rejected.reason
+    const storageFailure = pulls.flatMap(pull => pull.status === "fulfilled" ? [pull.value] : [])
+      .find(failure => failure !== undefined)
+    const missing = recoverPeers ? await recoverMissingBoards(app, [...ids], recoverPeers,
+      () => restoreBoardSelection(app, returnPath, false, initialSelection, guard, true), guard) : []
     await refreshAvailableWorkspaces()
     if (!catalogFailure || ids.size) await restoreBoardSelection(app, returnPath, !catalogFailure && ids.size === 0, initialSelection, guard, !!catalogFailure)
     if (missing.length) {
@@ -102,6 +118,15 @@ export async function loadIdentityBoards(app: App, returnPath = "/", recoverPeer
     }
   })
   if (catalogFailure) throw catalogFailure.cause
+}
+
+async function recoverMissingBoards(app: App, ids: string[], recover: IdentityWorkspaceRecovery,
+  showAvailable: () => Promise<boolean>, guard: () => void): Promise<string[]> {
+  await refreshAvailableWorkspaces()
+  await showAvailable()
+  await recover(ids)
+  guard()
+  return missingWorkspaceIds(app, ids, guard)
 }
 
 async function missingWorkspaceIds(app: App, ids: string[], guard: () => void): Promise<string[]> {
@@ -114,27 +139,31 @@ async function missingWorkspaceIds(app: App, ids: string[], guard: () => void): 
 }
 
 async function restoreBoardSelection(app: App, returnPath: string, emptyCatalog: boolean,
-  initialSelection: ReturnType<App["captureWorkspaceSelection"]>, guard: () => void, localOnly = false): Promise<void> {
+  initialSelection: ReturnType<App["captureWorkspaceSelection"]>, guard: () => void, localOnly = false): Promise<boolean> {
   const available = app.availableWorkspaces.value
   const loaded = await readLoadedWorkspaceRoutes(app, available, guard)
   if (!initialSelection.isCurrent()) {
     // A newly created board may not be in the directory snapshot read above.
     // Its committed active projection takes precedence over this older lookup.
     const current = app.getActiveDoc()
-    if (current) recordSelectedBoard(isEmptyDefaultBoard(current))
-    return
+    if (!current) return false
+    const emptyDefault = isEmptyDefaultBoard(current)
+    recordSelectedBoard(emptyDefault)
+    return !emptyDefault
   }
   const saved = loaded.filter(workspace => !workspace.emptyDefault)
-  if (localOnly && !saved.length) return
+  if (localOnly && !saved.length) return false
   const eligible = saved.length ? saved : loaded
   const selected = preferredWorkspaceId(eligible, returnPath, app.activeWorkspace.id)
   if (selected) {
     if (selected !== app.activeWorkspace.id) await app.switchWorkspace(selected)
   }
   else if (emptyCatalog) await app.createWorkspaceAsync("Untitled", "blank")
-  else throw new Error("Your boards are known, but their contents could not be loaded. Retry loading boards.")
+  else throw new Error("Waiting for a saved copy of your boards.")
   guard()
-  recordSelectedBoard(!selected || eligible.find(workspace => workspace.workspaceId === selected)?.emptyDefault)
+  const emptyDefault = !selected || eligible.find(workspace => workspace.workspaceId === selected)?.emptyDefault
+  recordSelectedBoard(emptyDefault)
+  return !emptyDefault
 }
 
 function preferredWorkspaceId(eligible: EligibleBoardRoute[], returnPath: string, activeId: string): string | undefined {

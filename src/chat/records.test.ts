@@ -1,4 +1,4 @@
-import { createStandingAutomationWorkspaceGrant } from "@meta-uber/mesh-workspace"
+import { createAutomationMembershipGrant, createStandingAutomationWorkspaceGrant } from "@meta-uber/mesh-workspace"
 import { describe, it, expect, beforeEach, vi } from "vitest"
 import {
   bootstrapIdentity,
@@ -79,6 +79,33 @@ describe("Chat records cryptographic admission (src/chat/records.ts)", () => {
     await expect(verifyChatRecord(record, workspaceId, owner.identity.personId)).rejects.toThrow(/attestation/i)
     const replaced = await createChatRecord(service, [service.certificate], authority, workspaceId, "chat-message", "Other run")
     await expect(verifyChatRecord({ ...replaced, automationOperation }, workspaceId, owner.identity.personId)).rejects.toThrow(/attestation/i)
+  })
+
+  it("Given scoped Mesh membership, when a participant posts a summary, then admit its message and reject it after device removal", async () => {
+    const owner = await createProfile("Owner")
+    const service = await createProfile("Automation")
+    const grant = await createAutomationMembershipGrant(owner, {
+      workspaceId, personId: service.identity.personId,
+      scope: { version: 1, boardId: "board", columns: { lead: "lead", interview: "interview", rejected: "rejected" },
+        fieldIds: ["company"], membership: { version: 1, definitionId: "job-hunt" } },
+    })
+    const record = await createChatRecord(service, [service.certificate], { ...makeOwnerAuthority(owner), grant }, workspaceId,
+      "chat-message", "Run finished")
+    const previousIndexedDb = globalThis.indexedDB
+    Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: {} })
+    const credential = vi.spyOn(peerStore, "getWorkspaceCredential").mockResolvedValue({
+      ownerPersonId: owner.identity.personId, ownerPublicKey: owner.identity.publicKey, ownerCertificates: [owner.certificate],
+    } as never)
+    const peers = vi.spyOn(peerStore, "listPeers").mockResolvedValue([])
+    try {
+      await expect(verifyChatRecord(record, workspaceId, owner.identity.personId)).resolves.toStrictEqual(record)
+      peers.mockResolvedValue([{ personId: service.identity.personId, revokedAt: new Date().toISOString() }] as never)
+      await expect(verifyChatRecord(record, workspaceId, owner.identity.personId)).rejects.toThrow("Workspace access revoked")
+    } finally {
+      credential.mockRestore()
+      peers.mockRestore()
+      Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: previousIndexedDb })
+    }
   })
 
   it("rejects a verified signing context supplied with another record author", async () => {

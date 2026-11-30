@@ -99,6 +99,7 @@ async function load() {
     if (props.ready && ownerMatches.value) await selectBoard()
   } catch (cause) { error.value = message(cause) }
   finally { loading.value = false }
+  if (existingTarget.value && !error.value) await submitApproval(true)
 }
 async function selectBoard() {
   description.value = undefined
@@ -111,14 +112,16 @@ async function selectBoard() {
   catch (cause) { error.value = message(cause) }
   finally { pending.value = false }
 }
-async function approve() {
+async function submitApproval(resumeOnly = false) {
   const profile = props.profile, approved = description.value
   if (!profile || !approved || !canApprove.value) return
   pending.value = true
   error.value = ""
   try {
-    const returnTo = await client({ profile, fingerprint: approved.fingerprint }).approve(profile.identity.personId, selected.value, approved.fingerprint)
-    location.assign(returnTo)
+    const connection = client({ profile, fingerprint: approved.fingerprint })
+    const submit = resumeOnly ? connection.resume : connection.approve
+    const returnTo = await submit(profile.identity.personId, selected.value, approved.fingerprint)
+    if (returnTo) location.assign(returnTo)
   } catch (cause) { error.value = message(cause) }
   finally { pending.value = false }
 }
@@ -151,7 +154,7 @@ onMounted(load)
             <p><strong>Read:</strong> Entire workspace, including its documents.</p>
             <p><strong>Write:</strong> Create and update job cards in {{ description.columns.join(', ') }}; send summaries on your behalf in workspace chat, marked Automation.</p>
             <p><strong>Fields:</strong> {{ description.fields.join(', ') }}.</p>
-            <p class="dialog-copy">Access continues until withdrawn. Rusty renews the executor’s short-lived credentials automatically.</p>
+            <p class="dialog-copy">Access continues until withdrawn. The executor refreshes its connection automatically.</p>
           </div>
         </template>
         <template v-else>
@@ -163,7 +166,7 @@ onMounted(load)
       <div class="dialog-actions">
         <button class="button button-quiet" type="button" :disabled="pending || !request" @click="decline">Decline</button>
         <button v-if="!resolved && !loading" class="button button-quiet" type="button" @click="load">Retry</button>
-        <button v-if="ownerMatches" class="button" type="button" :disabled="!canApprove" @click="approve">{{ pending ? 'Authorizing…' : 'Authorize automation' }}</button>
+        <button v-if="ownerMatches" class="button" type="button" :disabled="!canApprove" @click="submitApproval()">{{ pending ? 'Authorizing…' : 'Authorize automation' }}</button>
       </div>
     </section>
   </DialogWindow>

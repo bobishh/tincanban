@@ -34,7 +34,8 @@ const config: BlindReplicaConfig = { origin: "https://rusty.example", scopeId: t
 beforeEach(() => {
   vi.restoreAllMocks()
   resetIdentityStorageForTest()
-  vi.spyOn(workspaceParticipants, "readWorkspaceParticipantGrant").mockImplementation(async (_id, _personId, candidate) => candidate)
+  vi.spyOn(workspaceParticipants, "readWorkspaceParticipantGrant").mockImplementation(async (_id, _personId, candidate) =>
+    candidate?.payload.role !== "automation" ? candidate as WorkspaceGrant | undefined : undefined)
 })
 
 async function fixture(initialRole: "editor" | "visitor" = "editor") {

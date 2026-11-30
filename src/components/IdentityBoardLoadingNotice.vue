@@ -1,10 +1,10 @@
 <script setup lang="ts">
-withDefaults(defineProps<{ error: string; expanded?: boolean }>(), { expanded: true })
-defineEmits<{ retry: [] }>()
+defineProps<{ error: string; loading: boolean; approvalRequired: boolean }>()
+defineEmits<{ authorize: [] }>()
 </script>
 
 <template>
-  <section v-if="expanded" class="startup-screen identity-board-loading" role="region" aria-label="Loading your boards" :aria-busy="!error">
+  <section class="startup-screen identity-board-loading" role="region" aria-label="Loading your boards" :aria-busy="loading">
     <div class="identity-board-loading-content">
       <span class="startup-status-mark" aria-hidden="true">
         <span v-if="error">!</span>
@@ -12,16 +12,11 @@ defineEmits<{ retry: [] }>()
       </span>
       <h1>Your boards</h1>
       <div class="identity-board-loading-copy" :role="error ? 'alert' : 'status'" aria-live="polite">
-        <p>{{ error || 'Signed in. Loading your boards…' }}</p>
-        <p>{{ error ? 'Check your connection or open Tincanban on another device with your boards, then retry.' : 'Finding your saved boards and loading their contents. This may take a while. Keep this page open.' }}</p>
+        <p>{{ error || 'Loading your boards…' }}</p>
       </div>
-      <button class="button" type="button" :disabled="!error" @click="$emit('retry')">Retry loading boards</button>
+      <button v-if="approvalRequired" class="button" type="button" :disabled="loading" @click="$emit('authorize')">Connect board access</button>
     </div>
   </section>
-  <aside v-else class="identity-board-recovery" :role="error ? 'alert' : 'status'" aria-live="polite">
-    <span>{{ error || 'Signed in. Loading the rest of your boards…' }}</span>
-    <button class="button button-small identity-board-retry" type="button" :disabled="!error" @click="$emit('retry')">Retry loading boards</button>
-  </aside>
 </template>
 
 <style scoped>
@@ -29,10 +24,7 @@ defineEmits<{ retry: [] }>()
 .identity-board-loading-content { width: min(560px, 100%); margin-block: auto; display: grid; gap: var(--space-5); text-align: center; }
 .identity-board-loading .startup-status-mark { height: var(--space-6); }
 .identity-board-loading h1 { margin: 0; font: 700 2rem/1.2 var(--site-font-sans); }
-.identity-board-loading-copy { min-height: 12em; font: 400 1rem/1.5 var(--site-font-sans); overflow-wrap: anywhere; }
-.identity-board-loading-copy p { margin: 0 0 var(--space-4); }
+.identity-board-loading-copy { min-height: 3em; font: 400 1rem/1.5 var(--site-font-sans); overflow-wrap: anywhere; }
+.identity-board-loading-copy p { margin: 0; }
 .identity-board-loading .button { justify-self: center; color: var(--ink); }
-.identity-board-retry { flex-shrink: 0; color: var(--ink); }
-.identity-board-recovery { min-height: 8em; margin-block: var(--space-4); display: grid; align-content: start; gap: var(--space-3); overflow-wrap: anywhere; }
-.identity-board-recovery .button { justify-self: start; }
 </style>

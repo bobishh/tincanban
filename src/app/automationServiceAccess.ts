@@ -1,7 +1,7 @@
 import { discoverRustyService } from "@meta-uber/mesh-replication/rusty-management"
 import { registerRustyResourcePrincipalGrant } from "@meta-uber/mesh-replication/rusty-principal-grant"
 import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
-import type { StandingAutomationWorkspaceGrant } from "@meta-uber/mesh-workspace"
+import type { AutomationMembershipGrant, StandingAutomationWorkspaceGrant } from "@meta-uber/mesh-workspace"
 import type { LocalProfile } from "../domain/identity"
 import { canonicalizeJson } from "../domain/identityCrypto"
 import { signWithContext } from "../domain/signingContext"
@@ -11,13 +11,13 @@ import { workspaceOwnerSigningContext } from "../sync/workspaceOwnerSigning"
 import type { BlindReplicaConfig } from "./blindReplication"
 import type { AutomationWorkerIdentity } from "./automation"
 
-export async function automationCredentialIssuer(config: BlindReplicaConfig) {
+export async function automationStorageCapabilities(config: BlindReplicaConfig) {
   const service = await discoverRustyService(config.origin, (url, init) => fetchBlind(String(url), init ?? {}))
-  const credentials = service.capabilities.automationCredentials as { version?: unknown; scopeIdentityProof?: unknown } | undefined
+  const credentials = service.capabilities.automationCredentials as { version?: unknown; scopeIdentityProof?: unknown; workspaceMembership?: unknown } | undefined
   if (service.servicePublicKey !== config.servicePublicKey || credentials?.version !== 1 || credentials.scopeIdentityProof !== true) {
     throw new Error("This board’s Rusty connection does not support service access")
   }
-  return service.serviceId
+  return { issuerKeyId: service.serviceId, membership: credentials.workspaceMembership === true }
 }
 
 export async function readServiceScopeAuthority(profile: LocalProfile, config: BlindReplicaConfig,
@@ -27,7 +27,8 @@ export async function readServiceScopeAuthority(profile: LocalProfile, config: B
 
 /** Register the exact signed workspace approval using the current owner device. */
 export async function registerAutomationServiceAccess(profile: LocalProfile, config: BlindReplicaConfig,
-  worker: AutomationWorkerIdentity, grant: StandingAutomationWorkspaceGrant, scopeSnapshot: unknown, ensureCurrent: () => Promise<void>) {
+  worker: AutomationWorkerIdentity, grant: StandingAutomationWorkspaceGrant | AutomationMembershipGrant,
+  scopeSnapshot: unknown, ensureCurrent: () => Promise<void>) {
   await ensureCurrent()
   if (canonicalizeJson(await readServiceScopeAuthority(profile, config, ensureCurrent)) !== canonicalizeJson(scopeSnapshot)) {
     throw new Error("Rusty scope approval changed before activating service access")

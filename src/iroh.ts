@@ -1,5 +1,5 @@
 import { installPairingCodec } from "@meta-uber/mesh-pairing"
-import { installMeshRustRuntime } from "@meta-uber/mesh-replication/runtime"
+import { installMeshRustRuntime, meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
 import type { GossipStateMachine } from "@meta-uber/mesh-replication"
 import type { IrohConnection } from "@meta-uber/mesh-transport"
 import { z } from "zod"
@@ -24,6 +24,13 @@ import policyInit, {
 } from "@meta-uber/mesh-transport/wasm"
 export { WasmPairingCodec, WasmWorkspaceJoinHandshake, WasmWorkspaceJoinHandoff }
 export { WasmIngressBudgetProfile }
+
+export const CAUSAL_WRITE_ADMISSION_CAPABILITY = "causal-write-admission-v1"
+export function assertRequiredMeshCapabilities(capabilities: unknown): asserts capabilities is string[] {
+  meshRustRuntime().state.validateMeshCapabilities(capabilities)
+  if (!Array.isArray(capabilities) || !capabilities.includes(CAUSAL_WRITE_ADMISSION_CAPABILITY))
+    throw new Error("Peer needs causal write admission support. Upgrade the peer and reconnect.")
+}
 
 let pairingCodecInstalled = false
 let rustRuntimeInstalled = false

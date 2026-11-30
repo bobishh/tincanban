@@ -8,6 +8,9 @@ import { approveRustyForFixture } from "./support/identityRustyFixture"
 const reflux = process.env.REFLUX_E2E_ORIGIN!
 const refluxRoot = process.env.REFLUX_E2E_SOURCE_ROOT!
 const identityOrigin = process.env.IDENTITY_E2E_ORIGIN!
+const directRelay = process.env.REFLUX_E2E_MESH === "1" ? process.env.TINCANBAN_E2E_IROH_RELAY_ORIGIN : undefined
+const membershipStorage = process.env.REFLUX_E2E_MEMBERSHIP_STORAGE === "1"
+if (process.env.REFLUX_E2E_MESH === "1" && !directRelay) throw new Error("Start the isolated Mesh relay for the direct activation proof")
 if (!refluxRoot) throw new Error("Set REFLUX_E2E_SOURCE_ROOT to the isolated Reflux checkout")
 if (!reflux || !identityOrigin) throw new Error("Start isolated Reflux and Identity services and set REFLUX_E2E_ORIGIN and IDENTITY_E2E_ORIGIN")
 for (const value of [reflux, identityOrigin]) {
@@ -15,21 +18,29 @@ for (const value of [reflux, identityOrigin]) {
   if (url.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(url.hostname)) throw new Error("Use isolated local services for the Reflux connection proof")
 }
 
-test("Given an expired Reflux participant, when the owner upgrades access through the normal connection, then the same participant handles website and email while its owner is offline", async ({ page, baseURL }) => {
+test("Given an expired Reflux participant, when the owner upgrades access, then intake and job discovery share the same participant", async ({ browser, page, baseURL }) => {
   execFileSync("mix", ["run", "--no-start", "test/support/reset_e2e_pending_automation_connection.exs"], {
     cwd: refluxRoot, stdio: "pipe", env: { ...process.env, MIX_ENV: "e2e",
       E2E_DATABASE_NAME: process.env.REFLUX_E2E_DATABASE_NAME ?? "acidreflux_reflux_bridge_e2e_v2",
       E2E_AUTOMATION_OWNER_PERSON_ID: "_oEsEvOrTOasXbaaw1L5BssbEe9D-zPiUu9_9VImOIk" },
   })
+  if (directRelay) await page.context().addInitScript(({ boardOrigin, relayUrl }) => {
+    if (location.origin === boardOrigin) localStorage.setItem("tincanban.browser-relay.v1", JSON.stringify({ mode: "custom", urls: [relayUrl] }))
+  }, { boardOrigin: baseURL!, relayUrl: directRelay })
   await page.goto("/")
-  const owner = await page.evaluate(async () => {
+  const owner = await page.evaluate(async enrolledDevice => {
     const { adoptRefluxFixtureOwner } = await import("/src/test/refluxOwnerFixture.ts")
-    return adoptRefluxFixtureOwner()
-  })
+    return adoptRefluxFixtureOwner(enrolledDevice)
+  }, Boolean(directRelay))
   expect(owner.identity.personId).toBe("_oEsEvOrTOasXbaaw1L5BssbEe9D-zPiUu9_9VImOIk")
   await createJobSearchWorkspace(page, "Existing bridge board")
   const boardUrl = page.url()
   const rusty = await startRustyService(owner, baseURL!)
+  const holderContext = directRelay ? await browser.newContext() : undefined
+  if (directRelay) await holderContext!.addInitScript(relayUrl => {
+    localStorage.setItem("tincanban.browser-relay.v1", JSON.stringify({ mode: "custom", urls: [relayUrl] }))
+  }, directRelay)
+  const holder = await holderContext?.newPage()
   try {
     await approveRustyForFixture(page, rusty.origin)
     await page.getByRole("button", { name: "Sync", exact: true }).click()
@@ -40,6 +51,22 @@ test("Given an expired Reflux participant, when the owner upgrades access throug
       panel.locator(":scope > .rusty-connections").getByText("Synced", { exact: true }).waitFor({ timeout: 45_000 }),
       panel.getByRole("alert").waitFor({ timeout: 45_000 }).then(async () => { throw new Error(await panel.getByRole("alert").innerText()) }),
     ])
+    if (holder) {
+      const host = page.getByRole("dialog", { name: "Device sync", exact: true })
+      const add = host.getByRole("button", { name: "Add someone", exact: true })
+      if (await add.isVisible()) await add.click()
+      await host.getByRole("button", { name: "Generate link", exact: true }).click()
+      const address = host.getByLabel("Pairing link", { exact: true })
+      await expect(address).toHaveValue(/\/pair#/, { timeout: 30_000 })
+      await holder.goto(await address.inputValue())
+      const joining = holder.getByRole("dialog", { name: "Device sync", exact: true })
+      await joining.getByRole("button", { name: "Accept and join", exact: true }).click()
+      await host.getByLabel("Participant role").selectOption("editor")
+      await host.getByRole("button", { name: "Approve access", exact: true }).click()
+      await expect(holder.getByLabel("Workspace role: editor", { exact: true })).toBeVisible({ timeout: 30_000 })
+      await expect(holder.getByLabel("Mesh connected", { exact: true })).toBeVisible({ timeout: 30_000 })
+      if (await joining.isVisible()) await joining.getByRole("button", { name: "Close", exact: true }).first().click()
+    }
     await page.goto(`${reflux}/workflows/job-search-automation/edit`)
     await page.getByRole("button", { name: "Sign in with MetaMesh Identity", exact: true }).click()
     await page.waitForURL(url => url.origin === identityOrigin && url.pathname === "/login")
@@ -117,10 +144,13 @@ test("Given an expired Reflux participant, when the owner upgrades access throug
       if (input.action !== "activate") return route.continue()
       const { grant, blind } = input.body.packet
       expect(grant.payload.personId).toBe(legacy.executor)
-      expect(grant.payload.automation).toHaveProperty("service")
+      expect(grant.payload.automation).toHaveProperty(directRelay || membershipStorage ? "membership" : "service")
       expect(grant.payload.automation).not.toHaveProperty("expiresAt")
-      expect(blind.readToken).toBe("")
-      expect(blind.writeToken).toBe("")
+      if (directRelay && !membershipStorage) expect(blind).toBeUndefined()
+      else {
+        expect(blind.readToken).toBe("")
+        expect(blind.writeToken).toBe("")
+      }
       expect(grant.payload.grantId).not.toBe(legacy.grantId)
       retainedGrant ??= grant.payload.grantId
       expect(grant.payload.grantId).toBe(retainedGrant)
@@ -136,14 +166,17 @@ test("Given an expired Reflux participant, when the owner upgrades access throug
     })
     const authorize = upgradeDialog.getByRole("button", { name: "Authorize automation", exact: true })
     await authorize.click()
-    await expect(upgradeDialog.getByRole("alert")).toBeVisible({ timeout: 90_000 })
-    await authorize.click()
+    const interrupted = upgradeDialog.getByRole("alert")
+    await expect(interrupted).toBeVisible({ timeout: 90_000 })
+    expect(attempts, await interrupted.innerText()).toBe(1)
+    await page.reload()
     await page.waitForURL(url => url.origin === reflux && url.pathname === "/workflows/job-search-automation/edit" &&
       url.searchParams.has("automation_connection"), { timeout: 90_000 })
     expect(attempts).toBe(2)
     await expect(page.getByRole("status").filter({ hasText: "Board access verified." })).toBeVisible()
     const after = runFixture("check_automation_access_e2e.exs")
-    expect(after).toMatchObject({ reaction_id: before.reaction_id, integration_id: before.integration_id, access_state: "ready", mode: "service" })
+    expect(after).toMatchObject({ reaction_id: before.reaction_id, integration_id: before.integration_id, access_state: "ready",
+      mode: directRelay || membershipStorage ? "mesh" : "service" })
     const website = runFixture("submit_website_ingress_e2e.exs")
     expect(website).toMatchObject({ run_status: "completed", signal_count: 1, run_count: 1 })
     await syncBoard()
@@ -175,6 +208,13 @@ test("Given an expired Reflux participant, when the owner upgrades access throug
     await expect(page.getByRole("region", { name: "Applied", exact: true }).locator(`[data-item-id="${cardId}"]`)).toBeVisible({ timeout: 30_000 })
     await expect(page.getByRole("button", { name: /^Open Nacre Light Integration GmbH — Principal Systems Engineer/ })).toHaveCount(1)
 
+    const discovery = runFixture("check_automation_discovery_e2e.exs")
+    expect(discovery).toMatchObject({ card_ids: [cardId], summary_delivered: true })
+    expect(discovery.new_card_id).toBeTruthy()
+    await syncBoard()
+    await expect(page.getByRole("region", { name: "Lead", exact: true })
+      .locator(`[data-item-id="${discovery.new_card_id}"]`)).toBeVisible()
+
     async function syncBoard() {
       await page.goto(boardUrl)
       await page.getByRole("button", { name: "Sync", exact: true }).click()
@@ -193,7 +233,15 @@ test("Given an expired Reflux participant, when the owner upgrades access throug
     })
     expect(automation).toHaveLength(1)
     expect(automation[0]).toMatchObject({ type: "job-intake", typeVersion: 2, parameters: { sources: ["website", "email"] } })
-  } finally { await rusty.close() }
+    if (holder) {
+      const participantRoutes = await holder.evaluate(async personId => {
+        const { peerStore } = await import("/src/sync/peerStore.ts")
+        const peers = (await peerStore.listPeers()).filter(peer => peer.personId === personId)
+        return peers.flatMap(peer => peer.instances?.map(instance => instance.endpoint) ?? [peer.endpoint])
+      }, legacy.executor)
+      expect(new Set(participantRoutes).size).toBe(1)
+    }
+  } finally { await holderContext?.close(); await rusty.close() }
 })
 
 function runFixture(filename: string) {

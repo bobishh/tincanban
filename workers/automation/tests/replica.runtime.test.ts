@@ -19,7 +19,8 @@ import { automationEntityId } from "../../../src/domain/automationLifecycle";
 import { isItem, type WorkspaceDocumentV2 } from "../../../src/domain/model";
 import { planApplicationMove } from "../src/applicationMove";
 import type { ApplicationBindingProof } from "../../../src/domain/applicationBinding";
-import { createStandingAutomationWorkspaceGrant, createWorkspaceDeviceRevocation, createWorkspaceOwnershipTransfer } from "../../../vendor/meta-mesh/packages/mesh-workspace/src/index";
+import { createAutomationMembershipGrant, createPeerAdvertisement, createStandingAutomationWorkspaceGrant,
+  createWorkspaceDeviceRevocation, createWorkspaceOwnershipTransfer } from "../../../vendor/meta-mesh/packages/mesh-workspace/src/index";
 import { applicationBindingEventHash, hashApplicationBindingDecision } from "../src/applicationBindingEvidence";
 import { readApplicationBindingAudit, readApplicationBindingHistory } from "../src/applicationBindingStore";
 import { CLEF_MODEL, APPLICATION_EVENT_POLICY_VERSION } from "../src/clef";
@@ -521,6 +522,26 @@ it("Given an expired typed instance behind a legacy route, When its Owner discov
     expect((identityProof as { signed: { signerKeyId: string } }).signed.signerKeyId).toBe(data.automation.device.deviceId);
     expect(persist).not.toHaveBeenCalled();
 
+    const approvalBody = { ...identityBody, approvalBoardId: data.packet.bindings.boardId };
+    const approvalRequest = await signedInstanceRequest(data.owner, "identity", approvalBody, integrationId);
+    inventory.mockImplementationOnce(async () => { throw new Error("Legacy storage request was rejected"); });
+    const inventoryCalls = inventory.mock.calls.length;
+    const approvalResponse = await postAutomationInstance("identity", approvalRequest, approvalBody, testEnv);
+    expect(approvalResponse.status).toBe(200);
+    const approvalIdentity = await verifyAutomationInstanceIdentity(await approvalResponse.json(), { origin: reviewOrigin,
+      workspaceId: data.packet.workspaceId, definitionId: "typed-intake", integrationId, executorPersonId,
+      requestNonce: (approvalRequest as { signed: { payload: { nonce: string } } }).signed.payload.nonce });
+    expect(approvalIdentity.description.boardId).toBe(data.packet.bindings.boardId);
+    expect(inventory).toHaveBeenCalledTimes(inventoryCalls);
+    const normalInspection = await signedInstanceRequest(data.owner, "identity", identityBody, integrationId);
+    const failedInspection = await postAutomationInstance("identity", normalInspection, identityBody, testEnv);
+    expect(failedInspection.status).toBe(422);
+    expect(await failedInspection.json()).toEqual({ error: "Legacy storage request was rejected" });
+
+    const otherBoard = { ...approvalBody, approvalBoardId: "another-board" };
+    const otherBoardRequest = await signedInstanceRequest(data.owner, "identity", otherBoard, integrationId);
+    expect((await postAutomationInstance("identity", otherBoardRequest, otherBoard, testEnv)).status).toBe(422);
+
     const revocationDocument = Automerge.load<WorkspaceDocumentV2>(decodeBlindBytes(data.packet.initial.document));
     const revocation = await createWorkspaceDeviceRevocation(data.owner, data.packet.workspaceId,
       data.owner.identity.personId, data.owner.device.deviceId, Automerge.getHeads(revocationDocument), [data.owner.certificate]);
@@ -530,8 +551,9 @@ it("Given an expired typed instance behind a legacy route, When its Owner discov
     revokedObject = await encryptBlindObject(data.packet.blind.scopeId, data.packet.blind.keyEpoch, data.key,
       new TextEncoder().encode(JSON.stringify({ version: 1, workspaceId: data.packet.workspaceId, ...revokedSnapshot })));
     expect((await postAutomationInstance("identity", identityRequest, identityBody, testEnv)).status).toBe(403);
+    expect((await postAutomationInstance("identity", approvalRequest, approvalBody, testEnv)).status).toBe(403);
     expect(persist).toHaveBeenCalledTimes(1);
-    expect(inventory).toHaveBeenCalledTimes(4);
+    expect(inventory).toHaveBeenCalledTimes(5);
     expect(download).toHaveBeenCalledTimes(1);
     expect(upload).not.toHaveBeenCalled();
   } finally { vi.useRealTimers(); }
@@ -1508,6 +1530,70 @@ it.each([false, true])("Given a signed email scope renewal with rotated storage=
   expect(renewed.allowsSource("email")).toBe(true);
   expect(await renewed.createLead("renewal-lead", { company: "Example GmbH", role: "Senior Engineer" }, {})).toEqual({ cardId: created.cardId, duplicate: true });
   Automerge.free(document); Automerge.free(changed.value.newDoc);
+});
+
+it("Given an expired participant, when its owner applies Mesh membership, then move the original card and retain the result across replay", async () => {
+  const data = await typedFixture(undefined, true);
+  const prior = await AutomationReplica.activate(data.packet, data.automation);
+  const original = await prior.createLead("known-lead", { company: "Example", role: "Backend Engineer" }, {});
+  const stored = JSON.parse(prior.serialize());
+  const pendingBytes = new TextEncoder().encode(JSON.stringify({ version: 1, workspaceId: stored.workspaceId,
+    document: stored.rawDocument, authorization: { version: 1, authority: stored.authority, records: stored.authorizations },
+    chat: stored.chat }));
+  stored.pending = { hash: await blindHash(pendingBytes), object: await encryptBlindObject(stored.blind.scopeId,
+    stored.blind.keyEpoch, decodeBlindBytes(stored.blind.contentKey), pendingBytes) };
+  const priorScope = data.packet.grant.payload.automation!;
+  const expiresAt = "expiresAt" in priorScope ? priorScope.expiresAt : 0;
+  const claim = data.packet.definition!.payload;
+  const grant = await createAutomationMembershipGrant(data.owner, {
+    workspaceId: data.packet.workspaceId, personId: data.automation.identity.personId,
+    scope: { version: priorScope.version, boardId: priorScope.boardId, fieldIds: priorScope.fieldIds, columns: priorScope.columns,
+      membership: { version: 1, definitionId: claim.id } },
+  });
+  const payload = { ...claim, scope: { ...claim.scope, grantId: grant.payload.grantId } };
+  const definition = await signEnvelope(data.owner.privateKeys.devicePrivateKey, payload, data.owner.device.deviceId);
+  const document = Automerge.load<WorkspaceDocumentV2>(decodeBlindBytes(data.packet.initial.document));
+  const changed = await executeCommand(document, { kind: "configureAutomation", definition: payload,
+    approval: JSON.stringify({ definition, grant }) }, data.owner);
+  if (!changed.ok) throw new Error(changed.error.message);
+  const initial = await ownerSnapshot(changed.value.newDoc, data.owner, data.packet);
+  Automerge.free(document); Automerge.free(changed.value.newDoc);
+  const peer = await createPeerAdvertisement(data.owner, data.packet.workspaceId, "owner-mesh-endpoint");
+  const mesh = { version: 1 as const, secret: crypto.randomUUID(), routes: [{ peer, relayUrl: "https://relay.example.test" }] };
+  const sent: string[] = [];
+  const transport = capturedRuntimeTransport();
+  transport.inventory = async () => { throw new Error("Recovered Mesh participant attempted Rusty storage"); };
+  let available = true;
+  transport.mesh = async (input, store, action) => {
+    if (!available) throw new Error("Peer is offline");
+    expect(input.grant).toEqual(grant);
+    return action({ authority: input.authority, async publish() {
+      sent.push(await blindHash(await store.read(input.workspaceId)));
+      return { kind: "mesh-workspace-delivery", peerDeviceId: data.owner.device.deviceId, snapshotHash: sent.at(-1)! };
+    } });
+  };
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(expiresAt + 1);
+  try {
+    const { blind: _previousTransport, ...packet } = data.packet;
+    const previous = JSON.stringify(stored);
+    const upgraded = await AutomationReplica.renew(previous, { ...packet, mesh, initial, definition, grant, transport },
+      data.automation, "https://automation.example.test");
+    expect(JSON.parse(upgraded.serialize()).pending.object).toEqual(stored.pending.object);
+    const column = data.packet.bindings.columns.applied!;
+    const expected = upgraded.candidates().find(card => card.cardId === original.cardId)!.workflow!;
+    await expect(upgraded.moveCard("applied-email", original.cardId, column, expected)).resolves.toEqual({ cardId: original.cardId, duplicate: false });
+    await upgraded.sync();
+    expect(JSON.parse(upgraded.serialize()).pending).toBeUndefined();
+    const restored = await AutomationReplica.restore(upgraded.serialize(), data.automation, async () => {}, transport);
+    await expect(restored.moveCard("applied-email", original.cardId, column, expected)).resolves.toEqual({ cardId: original.cardId, duplicate: true });
+    expect(restored.candidates()).toMatchObject([{ cardId: original.cardId, columnId: column }]);
+    await restored.sync();
+    expect(new Set(sent).size).toBe(1);
+    available = false;
+    await expect(restored.createLead("offline-lead", { company: "Queued", role: "Backend Engineer" }, {}))
+      .rejects.toThrow("Current Mesh workspace authority is unavailable");
+  } finally { vi.useRealTimers(); }
 });
 
 it("Given an expired participant, when standing access replaces its contract, then the same executor can renew and attest a write while the owner is offline", async () => {

@@ -26,26 +26,28 @@ export async function readServiceUpgradeBoard(workspace: Workspace, target: Auto
   }
   const { definition, grant } = parseAutomationApproval(entity.approval)
   const { id, scope, name, type, typeVersion, parameters } = definition.payload
-  if (id !== target.definitionId || scope.workspaceId !== target.workspaceId || grant.payload.personId !== target.executorPersonId) {
+  if (id !== target.definitionId || scope.workspaceId !== target.workspaceId ||
+      scope.boardId !== entity.placement.parentId || scope.boardId !== grant.payload.automation?.boardId ||
+      grant.payload.personId !== target.executorPersonId) {
     throw new Error("The board approval does not match this workflow’s current automation")
   }
   const configuration = { name, type, typeVersion, parameters }
-  return { profile, grant, configuration, board: automationBoardDescription(doc, configuration) }
+  return { profile, grant, configuration, boardId: scope.boardId, board: automationBoardDescription(doc, configuration) }
 }
 
 export async function prepareServiceAccessUpgrade(workspace: Workspace, target: AutomationInstanceReadInput,
   relay: AutomationInstanceRelay, expectedFingerprint: string, ensureCurrent: () => void) {
-  const { profile, grant, configuration, board } = await readServiceUpgradeBoard(workspace, target)
+  const { profile, grant, configuration, boardId, board } = await readServiceUpgradeBoard(workspace, target)
   if (board.fingerprint !== expectedFingerprint) throw new Error("Review the changed board permissions")
   const check = () => {
     ensureCurrent()
     if (workspace.getActiveDoc()?.id !== target.workspaceId) throw new Error("Board changed during service approval")
   }
-  const { description, identity } = await inspectKnownAutomation(profile, target, { relay, ensureCurrent: check })
+  const { description, identity } = await inspectKnownAutomation(profile, { ...target, approvalBoardId: boardId }, { relay, ensureCurrent: check })
   const matchingGrant = description.grantId === grant.payload.grantId ||
     description.expiresAt !== null && !isLegacyAutomationGrant(grant)
   if (!matchingGrant || description.adoptionRequired || description.state === "deleted" ||
-      description.serviceAccessVersion !== 1 || !description.storage) {
+      description.serviceAccessVersion !== 1) {
     throw new Error("The existing executor could not confirm support for service access on this board")
   }
   const { exportAutomationConnectionPacket } = await import("./automationActivation")

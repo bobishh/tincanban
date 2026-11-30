@@ -122,7 +122,7 @@ describe("Identity browser sign-in", () => {
     expect(result.returning.value).toBe(false)
   })
 
-  it("Given an approved identity and failed board loading, when returning, then finish sign-in and expose a separate retry", async () => {
+  it("Given an approved identity and failed board loading, when returning, then finish sign-in and report the board failure", async () => {
     vi.stubGlobal("window", { dispatchEvent: vi.fn(), sessionStorage: { getItem: () => null }, location: { pathname: "/boards/current" },
       history: { state: null, replaceState: vi.fn() } })
     const showPortal = ref(true)
@@ -134,6 +134,7 @@ describe("Identity browser sign-in", () => {
     expect(showPortal.value).toBe(false)
     expect(result.boardLoadError.value).toContain("board selection failed")
     expect(result.returning.value).toBe(false)
+    result.disposeBoardLoading()
   })
 
   it("Given a return flow, when refresh and board selection finish, then close approval before board loading and restore the selected route afterward", async () => {
@@ -154,6 +155,28 @@ describe("Identity browser sign-in", () => {
     expect(stages).toEqual(["refresh:false", "restore:false", "boards:false", "restore:false", "ready:true"])
   })
 
+  it("Given the approved catalog is temporarily unreachable, when the connection recovers, then retry board loading without bringing back sign-in", async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal("window", { dispatchEvent: vi.fn(), sessionStorage: { getItem: () => null },
+      location: { pathname: "/boards/current", search: "" }, history: { state: null, replaceState: vi.fn() } })
+    const showPortal = ref(false)
+    const loadBoards = vi.fn<(path: string) => Promise<void | "approval_required">>(async () => {})
+      .mockRejectedValueOnce(new Error("Connection lost"))
+    const result = createIdentityBrowserSignInReturn({ showPortal, refreshIdentity: async () => {}, closePortal: () => {}, loadBoards })
+    try {
+      await result.retryBoards()
+      expect(result.boardLoadError.value).toContain("Connection lost")
+      await vi.advanceTimersToNextTimerAsync()
+      expect(loadBoards).toHaveBeenCalledTimes(2)
+      expect(loadBoards).toHaveBeenLastCalledWith("/boards/current")
+      expect(result.boardLoadError.value).toBe("")
+      expect(showPortal.value).toBe(false)
+    } finally {
+      result.disposeBoardLoading()
+      vi.useRealTimers()
+    }
+  })
+
   it("Given a retained phone pairing, when Identity returns despite unavailable catalog, then restore the exact pairing and resume it after closing approval", async () => {
     const path = "/pair#retained-invitation-secret"
     const stages: string[] = []
@@ -171,6 +194,7 @@ describe("Identity browser sign-in", () => {
     expect(result.boardLoadError.value).toContain("Catalog temporarily unavailable")
     result.close()
     expect(resumePairing).toHaveBeenCalledTimes(2)
+    result.disposeBoardLoading()
   })
 
   it("Given phone pairing and pending catalog delivery, when Identity approval is saved, then resume direct pairing without waiting for Rusty", async () => {
