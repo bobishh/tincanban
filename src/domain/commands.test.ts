@@ -53,7 +53,7 @@ describe("Transaction wrapper, commands, and publication queue (Requirement 1.6)
 
   it("saves a card canvas without changing content and rejects stale or overlapping layouts", async () => {
     const queue = createCommandQueue(initialDoc, profile)
-    const column = Object.values(initialDoc.entities).find(entity => hasEntityKind(entity, "column"))!
+    const column = Object.values(initialDoc.entities).find(entity => hasEntityKind(entity, "column") && entity.title === "Lead")!
     const company = Object.values(initialDoc.entities).find(entity => hasEntityKind(entity, "field") && entity.title === "Company")!
     const role = Object.values(initialDoc.entities).find(entity => hasEntityKind(entity, "field") && entity.title === "Role")!
     const created = await queue.transact({ kind: "createItem", parentId: column.id, title: "Canvas card", body: "Existing notes",
