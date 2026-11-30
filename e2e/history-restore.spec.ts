@@ -32,7 +32,7 @@ test("Given a moved item, when restore fails then retries, then current placemen
   await moveToDoing(page)
   await page.getByRole("button", { name: "Open Reversible item" }).click()
   const detail = page.getByRole("dialog", { name: "Item overview" })
-  await detail.locator("summary").filter({ hasText: /^History$/ }).click()
+
   const history = detail.getByRole("region", { name: "Item history", exact: true })
   const restore = history.locator(".item-history-entry").filter({ hasText: "createItem" })
     .getByRole("button", { name: "Restore this version" })
@@ -41,7 +41,7 @@ test("Given a moved item, when restore fails then retries, then current placemen
     await page.evaluate(() => { (window as any).__TINCANBAN_INJECT_STORAGE_FAILURE__ = true })
     await restore.click()
     await expect(history.getByRole("alert")).toContainText("Restore failed")
-    await detail.locator("summary").filter({ hasText: /^History$/ }).click()
+
     await detail.getByRole("button", { name: "Close detail" }).click()
     await expect(page.getByRole("region", { name: "Doing" }).getByText("Reversible item")).toBeVisible()
     await expect(page.getByRole("region", { name: "To do" }).locator(".lead-card")).toHaveCount(0)
@@ -49,10 +49,10 @@ test("Given a moved item, when restore fails then retries, then current placemen
   await test.step("Retry restores creation state and survives reload", async () => {
     await page.evaluate(() => { (window as any).__TINCANBAN_INJECT_STORAGE_FAILURE__ = false })
     await page.getByRole("button", { name: "Open Reversible item" }).click()
-    await detail.locator("summary").filter({ hasText: /^History$/ }).click()
+
     await restore.click()
     await expect(history.getByText("Version restored")).toBeVisible()
-    await detail.locator("summary").filter({ hasText: /^History$/ }).click()
+
     await detail.getByRole("button", { name: "Close detail" }).click()
     await expect(page.getByRole("region", { name: "To do" }).getByText("Reversible item")).toBeVisible()
     await expect(page.getByRole("region", { name: "Doing" }).locator(".lead-card")).toHaveCount(0)
@@ -66,8 +66,7 @@ test("Given a board without an archive, when earlier history is requested, then 
   await createBoardAndItem(page)
   await page.getByRole("button", { name: "Open Reversible item" }).click()
   const detail = page.getByRole("dialog", { name: "Item overview" })
-  await expect(detail.locator(".item-history-entry")).toHaveCount(0)
-  await detail.locator("summary").filter({ hasText: /^History$/ }).click()
+
   const history = detail.getByRole("region", { name: "Item history", exact: true })
   await history.getByRole("button", { name: "Load earlier history", exact: true }).click()
   await expect(history.getByRole("status")).toContainText("No earlier archived versions")

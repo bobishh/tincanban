@@ -223,7 +223,7 @@ defineExpose({ positions: () => [...positions.value.values()] })
             :disabled="busy" @keydown="moveKey($event, node.id)">⠿</button>
           <CanvasPaperSurface :title="node.title" :figure="figure" :unfolded="unfolded?.root === node.id" :grabbable="movable"
             :count="node.kind === 'group' ? node.blocks.length : node.kind === 'correspondence' ? node.count : undefined" @unfold="unfold(node.id)" @motion="motionDuration = $event">
-            <CanvasPaperHeading :title="node.title" :grabbable="movable" :can-discuss="canDiscuss && node.kind !== 'group' && node.kind !== 'history'"
+            <CanvasPaperHeading :title="node.title" :grabbable="movable" :can-discuss="canDiscuss && node.kind !== 'group' && node.kind !== 'history' && node.kind !== 'originals'"
               @discuss="node.kind !== 'group' && emit('discuss', node)" />
             <CanvasPaperBody :node="node" :can-discuss="canDiscuss" :figure-for="figureFor"
               :unfolded-member="unfolded?.root === node.id ? unfolded?.member : undefined"
@@ -268,14 +268,7 @@ defineExpose({ positions: () => [...positions.value.values()] })
 @media (prefers-reduced-motion: reduce) {
   .canvas-node { transition: none; }
 }
-.canvas-node > :deep(.canvas-paper-surface > .canvas-paper-face) {
-  background: var(--paper-color, #fffef8);
-  border: 1px solid #d1cabb;
-  color: #27261f;
-  cursor: auto;
-}
 .canvas-node[data-paper-kind="sticky"] { width: min(190px, calc(100% - 40px)); }
-.canvas-node[data-paper-kind="sticky"] > :deep(.canvas-paper-surface > .canvas-paper-face) { border-color: #342c251e; box-shadow: 2px 3px 0 #30291a19; }
 .canvas-move { position: absolute; z-index: 2; inset-inline-end: 0; inset-block-start: 0; opacity: 0; }
 .canvas-move:focus-visible { opacity: 1; background: var(--panel); }
 .canvas-node :deep(.canvas-paper-figure[data-paper-grab]) { cursor: grab; }

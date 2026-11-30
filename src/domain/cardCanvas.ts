@@ -2,7 +2,7 @@ import { z } from "zod"
 import { storedCardLayout } from "./cardCanvasPreferences"
 import type { Item } from "./entitySchemas"
 
-const blockId = z.string().max(262).regex(/^(description|fields|files|subitems|correspondence|history|field:.+|document:.+)$/)
+const blockId = z.string().max(262).regex(/^(description|fields|files|subitems|correspondence|originals|history|field:.+|document:.+)$/)
 const groupId = z.string().max(64).regex(/^group:[a-z0-9-]+$/)
 const nodeId = z.union([blockId, groupId])
 const coordinate = z.number().int().min(-1_000_000).max(1_000_000)

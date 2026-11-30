@@ -4,8 +4,7 @@ import { recordUsageAction } from "./usageActions"
 import { useAppController } from "./app/useAppController"
 import { useAppItemDocumentSave } from "./app/useAppItemDocumentSave"
 import { isArchiveColumn, isItemArchived } from "./domain/archive"
-import { storedCardLayout } from "./domain/cardCanvasPreferences"
-import { cardStageButtons } from "./domain/cardStageButtons"
+import { boardCardPreview } from "./domain/cardPresentation"
 import { useCardAges } from "./app/useAgingClock"
 import { showEnteringElement, hideLeavingElement } from "./ui/modal"
 import TincanbanPageLayout from "./components/TincanbanPageLayout.vue"
@@ -103,7 +102,7 @@ const { toggleMobileMenu, closeMobileMenu } = uiControls
 const {
   workspaceLabel, entityName, addItemLabel, itemFormColumns, itemFormParentValue,
   computedItemFieldIds, visibleItems, hasFilters, workspacePresenceSummary,
-  visibleColumns, clearFilters, cardNotes, cardFields, cardSummaryFields, cardDefaultPreview, cardNoteColorCounts, cardNoteSearchMatch, expandFilteredCards, columnColor, columnStatus, itemsForColumn,
+  visibleColumns, clearFilters, cardNotes, cardFields, cardSummaryFields, cardNoteColorCounts, cardNoteSearchMatch, expandFilteredCards, columnColor, columnStatus, itemsForColumn,
   trackBoardScroll, selectedItem, subitemsForSelectedItem,
   selectedItemHistory, editingItem, candidateParentsForMove, archivedHistoryLoading, archivedHistoryError,
   archivedHistoryNotice, archivedHistoryHasMore, loadEarlierItemHistory,
@@ -138,7 +137,6 @@ const { devicePresence, meshPresence, meshPresenceLabel,
 const {
   openBoardItem,
   restoreSelectedItemVersion, saveQuickNote, updateDocumentMarkdown, updateItemMarkdown, handleSaveTemplate,
-  moveCardToColumn,
   myDeviceRemoval, exportWorkspace, exportAllWorkspaces, createPrivateRecovery, privateRecoveryUnavailableReason, inspectPrivateRecovery, restorePrivateRecovery, hasWorkspaceCopy, workspaceTitle,
   openImport, importWorkspace, workspaceImportState, handleCreateWorkspace,
   handleSwitchWorkspace, handleRenameWorkspace, handleArchiveWorkspace, handleRestoreWorkspace, openAddItem,
@@ -167,14 +165,14 @@ async function editItem(item: Parameters<typeof openBoardItem>[0]) {
 async function applyWorkspaceSettings(payload: Parameters<typeof handleApplyWorkspaceSettings>[0]) { if (await handleApplyWorkspaceSettings(payload)) showSettings.value = false }
 const cardAgeFor = useCardAges(() => activeBoard.value?.cardAgingPolicy)
 function setBoardElement(element: HTMLElement | null) { boardRef.value = element }
+const showBoardDescription = computed(() => boardCardPreview(activeBoard.value).description)
 function boardCardPresentation(item: Parameters<typeof cardNotes>[0], column: Parameters<typeof cardAgeFor>[1]) {
   const match = cardNoteSearchMatch(item)
   const age = cardAgeFor(item, column)
-  const selection = storedCardLayout(item)?.preferences.preview
   const notes = cardNotes(item)
-  return { notes, fields: selection ? [] : cardFields(item), summaryFields: cardSummaryFields(item),
-    noteColors: cardNoteColorCounts(item), previewDescription: selection ? (selection.includes("description") ? notes : "") : undefined,
-    hasFilters: !selection && (expandFilteredCards.value || Boolean(match)), showFields: !selection && hasFilters.value,
+  return { notes, fields: cardFields(item), summaryFields: cardSummaryFields(item),
+    noteColors: cardNoteColorCounts(item), previewDescription: showBoardDescription.value ? undefined : "",
+    hasFilters: expandFilteredCards.value || Boolean(match), showFields: hasFilters.value,
     searchQuery: match?.query, searchMatchIndex: match?.index,
     discussion: conversations.cardDiscussions.value.get(item.id), moved: movedItemId.value === item.id,
     ageLevel: age?.level, ageLabel: age?.label }
@@ -426,14 +424,13 @@ function saveProfile(draft: { name?: string; avatarData?: string | null; revisio
 
     <ItemDetailDialog
       v-if="selectedItem"
-      :workspace-id="activeWorkspace.id" :item="selectedItem" :columns="genericColumns" :card-stage-buttons="cardStageButtons(activeBoard, genericColumns)"
-      :move-to-column="moveCardToColumn" :archived="Boolean(selectedItem && isItemArchived(selectedItem))"
+      :workspace-id="activeWorkspace.id" :item="selectedItem"
+      :archived="Boolean(selectedItem && isItemArchived(selectedItem))"
       :narrative="selectedItem ? cardNotes(selectedItem) : ''"
       :narrative-field-id="activeBoard?.cardPresentation?.narrativeFieldId"
       :title-field-ids="activeBoard?.cardPresentation?.titleFieldIds"
       :read-only="!canEditItems"
       :item-saving="savingItem"
-      :default-preview="cardDefaultPreview(selectedItem)"
       :execute="app.workspace.executeCommandAsync"
       :documents="documentsFor(selectedItem.id)" :workspace-document="getActiveDoc()" :focus-notes="conversations.notesItemId.value === selectedItem.id"
       :discuss-block="chatCanView && canEditItems ? conversations.discuss : undefined"

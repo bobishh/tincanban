@@ -7,7 +7,6 @@ import { usePublicCardAges } from "./publicCardAges"
 import { publicDiscussionView, publicItemDocuments, publicReferenceItem } from "./publicDiscussions"
 import { configuredCardFields } from "../domain/cardPresentation"
 import { itemNarrative } from "../domain/narrative"
-import { cardStageButtons } from "../domain/cardStageButtons"
 import { useColumnCollapse } from "../ui/useColumnCollapse"
 import BoardSurface from "../components/BoardSurface.vue"
 import TincanbanPageLayout from "../components/TincanbanPageLayout.vue"
@@ -105,7 +104,6 @@ const selectedDocuments = computed(() => selected.value ? publicItemDocuments(pr
 const selectedSubitems = computed(() => selected.value ? view.value.items.filter(item => item.placement.parentId === selected.value?.id) : [])
 const notesFieldId = computed(() => view.value.board.cardPresentation?.narrativeFieldId)
 const selectedNarrative = computed(() => selected.value ? itemNarrative(selected.value, notesFieldId.value) : "")
-const noOpMove = async () => undefined
 const noOpSaveDocument = async () => undefined
 const noOpUpdateDocument = async () => undefined
 function readPublicFile(file: { type: string; sha256?: string }) {
@@ -135,7 +133,7 @@ function openReference(anchor: Parameters<typeof discussions.value.referenceCard
     </BoardSurface>
     <ItemDocuments v-if="boardDocuments.length" :documents="boardDocuments" :read-only="true" :read-file="readPublicFile" :download-url="documentUrl" :save="noOpSaveDocument" :update="noOpUpdateDocument" />
 
-    <ItemDetailDialog v-if="selected" :workspace-id="scope" :item="selected" :columns="view.columns" :card-stage-buttons="cardStageButtons(view.board, view.columns)" :read-only="true" :move-to-column="noOpMove" :narrative="selectedNarrative" :narrative-field-id="notesFieldId" :title-field-ids="view.board.cardPresentation?.titleFieldIds" :subitems="selectedSubitems" :fields="view.fields" :documents="selectedDocuments" :quick-note="''" @close="selectedId = null">
+    <ItemDetailDialog v-if="selected" :workspace-id="scope" :item="selected" :read-only="true" :narrative="selectedNarrative" :narrative-field-id="notesFieldId" :title-field-ids="view.board.cardPresentation?.titleFieldIds" :subitems="selectedSubitems" :fields="view.fields" :documents="selectedDocuments" :quick-note="''" @close="selectedId = null">
       <template #documents="{ files, mode }"><ItemDocuments :documents="files" :mode="mode" :workspace-id="scope" :read-only="true" :read-file="readPublicFile" :download-url="documentUrl" :save="noOpSaveDocument" :update="noOpUpdateDocument" /></template>
     </ItemDetailDialog>
     <WorkspaceChat v-if="conversation" :key="chatWindowId" :read-only="true" :workspace-id="scope" :workspace-scope="scope" :window-id="chatWindowId" title="Discussion" :field-titles="discussions.fieldTitles" :reference-choices="discussions.referenceChoices" :all-messages="discussions.allMessages" :messages="chatMessages" :member-avatars="discussions.memberAvatars" :target-id="conversation.messageId" :workspace-title="view.board.title" :current-person-id="''" :sending="false" :error="''" :loading="false" :connected="false" :typing-people="[]" @close="conversation = null" @reference="openReference" @thread="openMessageThread" />

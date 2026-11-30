@@ -125,7 +125,6 @@ input[type="radio"],
 .keeper-row,
 .keeper-code,
 .identity-login-card,
-.status-strip button,
 .component-row,
 .document-preview-text,
 .document-preview-message,
@@ -169,8 +168,7 @@ textarea) {
 }
 
 :where(.button-primary,
-.notice,
-.status-strip button.active) {
+.notice) {
   --ink-surface-0: url("/assets/ink-surface-0.svg?v=1#ink");
   --ink-focus-0: url("/assets/ink-focus-0.svg?v=3#ink");
   --ink-surface-1: url("/assets/ink-surface-1.svg?v=1#ink");
@@ -285,7 +283,6 @@ textarea) {
 .keeper-row,
 .keeper-code,
 .identity-login-card,
-.status-strip button,
 .component-row,
 .document-preview-text,
 .document-preview-message,

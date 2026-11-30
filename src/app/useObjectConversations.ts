@@ -114,7 +114,7 @@ export function useObjectConversations(app: ReturnType<typeof useAppController>)
 
   async function revealSource(owner: HTMLElement, anchor: Anchor, createHighlight: typeof createSourceHighlighter) {
     if (anchor.workspaceScope !== scope.value) return
-    owner.querySelector("[data-card-content-layout]")?.dispatchEvent(new Event("tincanban:reveal-source"))
+    owner.querySelector("[data-card-content-layout]")?.dispatchEvent(new CustomEvent("tincanban:reveal-source", { detail: anchor.fieldId }))
     await nextTick()
     highlighter ??= createHighlight(state => { sourceState.value = state })
     highlighter.highlight(owner, anchor)

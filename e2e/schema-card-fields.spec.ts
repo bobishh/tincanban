@@ -1,7 +1,7 @@
 import { expect, test } from "./support/coverage"
 
 for (const width of [1440, 390]) {
-  test(`Given a configured board at ${width}px, when literal and structured fields are edited, then short values stay in view and long values open on demand`, async ({ page }, testInfo) => {
+  test(`Given a configured board at ${width}px, when literal and structured fields are edited, then short values and long sections stay readable`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 900 })
     await page.goto("/")
     await page.getByRole("button", { name: "Open workspaces" }).click()
@@ -40,8 +40,7 @@ for (const width of [1440, 390]) {
     await expect(detail).toContainText('{"decision": not JSON, just text')
     await expect(detail.getByText("Source snapshot", { exact: true })).toHaveCount(0)
     const payload = detail.locator("pre").filter({ hasText: '"approved":false' })
-    await expect(payload).toBeHidden()
-    await detail.locator("summary").filter({ hasText: /^Payload$/ }).click()
+    await expect(detail.getByRole("heading", { name: "Payload", exact: true })).toBeVisible()
     await expect(payload).toBeVisible()
     expect(await page.evaluate(() => (window as Window & { unwanted?: boolean }).unwanted)).toBeUndefined()
     await detail.getByRole("button", { name: "Edit", exact: true }).click()
@@ -54,8 +53,7 @@ for (const width of [1440, 390]) {
     await page.getByRole("button", { name: "Open Release checklist", exact: true }).click()
     const restoredDetail = page.getByRole("dialog", { name: "Item overview", exact: true })
     const source = restoredDetail.getByText(/^Release readiness notes/)
-    await expect(source).toBeHidden()
-    await restoredDetail.locator("summary").filter({ hasText: /^Source text$/ }).click()
+    await expect(restoredDetail.getByRole("heading", { name: "Source text", exact: true })).toBeVisible()
     await expect(source).toBeVisible()
     const fields = restoredDetail.locator(".configured-card-field")
     await expect(fields).toHaveCount(4)
@@ -159,7 +157,7 @@ for (const width of [1440, 390]) {
     await expect(grid.getByText("Production", { exact: true })).toBeVisible()
     const link = grid.locator('[data-field-id]').filter({ has: page.getByText("Source URL", { exact: true }) }).locator("a")
     await expect(link).toHaveAttribute("href", longUrl)
-    await detail.locator("summary").filter({ hasText: /^Release notes$/ }).click()
+    await expect(detail.getByRole("heading", { name: "Release notes", exact: true })).toBeVisible()
     await expect(detail.getByRole("link", { name: "smoke run", exact: true })).toHaveAttribute("href", "https://example.test/smoke")
     expect(await grid.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)

@@ -115,10 +115,13 @@ for (const role of ["visitor", "editor"] as const) {
       if (role === "visitor") {
         await expect(guest.getByRole("button", { name: /Add lead to/ })).toHaveCount(0)
         await guest.getByRole("button", { name: "Open Role test — Engineer" }).click()
-        await expect(guest.locator('.status-strip button').first()).toBeDisabled()
+        await expect(guest.getByRole("dialog", { name: "Item overview" }).getByRole("button", { name: "Edit", exact: true })).toBeDisabled()
       } else {
         await guest.getByRole("button", { name: "Open Role test — Engineer" }).click()
-        await guest.locator('.status-strip button').filter({ hasText: 'Interview' }).click()
+        await guest.getByRole("dialog", { name: "Item overview" }).getByRole("button", { name: "Edit", exact: true }).click()
+        const editor = guest.getByRole("dialog", { name: /^Edit / })
+        await editor.getByRole("combobox", { name: "Status *", exact: true }).selectOption({ label: "Interview" })
+        await editor.getByRole("button", { name: "Save changes", exact: true }).click()
         await expect(page.getByRole("region", { name: "Interview", exact: true }).getByRole("button", { name: "Open Role test — Engineer" })).toBeVisible({ timeout: 15000 })
       }
       await guest.reload()

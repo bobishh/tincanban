@@ -28,3 +28,14 @@ export function configuredCardFields(item: Item, fields: FieldDefinition[], ids?
     return value ? [{ id: field.id, title: field.title, value }] : []
   })
 }
+
+export function boardCardPreview(board: Pick<Board, "settings"> | undefined | null) {
+  const saved = board?.settings?.cardPreview
+  const values = saved && typeof saved === "object" ? saved as Record<string, unknown> : {}
+  return {
+    description: values.description !== false,
+    noteColors: values.noteColors !== false,
+    files: values.files === true,
+    subitems: values.subitems === true,
+  }
+}

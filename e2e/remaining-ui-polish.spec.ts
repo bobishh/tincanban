@@ -77,7 +77,8 @@ test("Given a configured card, when archived, then restore stays available insid
   await expect(detail.getByRole("button", { name: "Restore item", exact: true })).toBeVisible()
   await detail.getByRole("button", { name: "Restore item", exact: true }).click()
   await expect(detail.getByRole("button", { name: "Restore item", exact: true })).toHaveCount(0)
-  await expect(detail.getByRole("button", { name: "Lead" })).toHaveClass(/active/)
+  await detail.getByRole("button", { name: "Dismiss", exact: true }).click()
+  await expect(page.getByRole("region", { name: "Lead", exact: true }).getByRole("button", { name: /Open Undo Corp/ })).toBeVisible()
 })
 
 for (const width of [360, 390, 430]) {

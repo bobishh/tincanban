@@ -405,7 +405,7 @@ test("Given an owner with two archived history generations, when adding my phone
     await phoneSettings.getByRole("button", { name: "Dismiss", exact: true }).click()
     await phone.getByRole("button", { name: "Open Enrolled history — Latest position", exact: true }).click()
     const phoneDetail = phone.getByRole("dialog", { name: "Item overview" })
-    await phoneDetail.locator("summary").filter({ hasText: /^History$/ }).click()
+
     const phoneHistory = phoneDetail.getByRole("region", { name: "Item history", exact: true })
     const original = phoneHistory.locator(".item-history-entry").filter({ hasText: "createItem" })
     const historyEntries = phoneHistory.locator(".item-history-entry")
@@ -422,7 +422,7 @@ test("Given an owner with two archived history generations, when adding my phone
     // Restoring an archived version reads its original encrypted objects from
     // the retained history source before committing the workspace command.
     await expect(phoneHistory.getByText("Version restored", { exact: true })).toBeVisible({ timeout: 30_000 })
-    await phoneDetail.locator("summary").filter({ hasText: /^History$/ }).click()
+
     await phoneDetail.getByRole("button", { name: "Close detail", exact: true }).click()
     await expect(phone.getByRole("button", { name: "Open Enrolled history — Original position", exact: true })).toBeVisible()
   } finally {

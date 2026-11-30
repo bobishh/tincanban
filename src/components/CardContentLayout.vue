@@ -10,12 +10,10 @@ const props = defineProps<{
   blocks: CardContentBlock[]
   layout?: Layout
   focusNotes?: boolean
-  defaultPreview: string[]
-  previewFields: Array<{ id: string; title: string }>
   save?: (value: Layout, expected: Layout | null) => Promise<void>
   canDiscuss?: boolean
 }>()
-const emit = defineEmits<{ discuss: [block: CardContentBlock]; revealList: [] }>()
+const emit = defineEmits<{ discuss: [block: CardContentBlock]; revealList: [fieldId?: string] }>()
 defineSlots<{ default(props: { block: CardContentBlock; compact: boolean }): unknown; actions(props: { inCanvas: boolean }): unknown }>()
 
 const root = useTemplateRef<HTMLElement>("root")
@@ -28,36 +26,38 @@ const saving = ref(false)
 const error = ref("")
 const pendingMove = shallowRef<Layout>()
 const moveError = ref("")
-const settingsPages = [["paper", "Paper"], ["groups", "Groups"], ["preview", "Board card"]] as const
+const settingsPages = [["paper", "Paper"], ["groups", "Groups"]] as const
 const settingsPage = ref<(typeof settingsPages)[number][0]>("paper")
 const paperId = ref("")
 const layout = computed(() => draft.value ?? pendingMove.value ?? props.layout)
-const canvasBlocks = computed(() => props.blocks.filter(block => block.kind !== "files" && (block.kind !== "subitems" || block.count)))
+const canvasBlocks = computed(() => props.blocks.filter(block => block.kind !== "files"))
 const nodes = computed(() => groupCardBlocks(canvasBlocks.value, layout.value?.groups ?? []))
 const listNodes = computed(() => {
   const arranged = groupCardBlocks(props.blocks, props.layout?.groups ?? [])
   return arranged.filter(node => node.kind !== "file")
 })
 const ungrouped = computed(() => nodes.value.filter(node => node.kind !== "group"))
-const preview = computed(() => layout.value?.preview ?? props.defaultPreview)
-const previewOptions = computed(() => [
-  ...props.blocks.filter(block => ["description", "files", "subitems"].includes(block.kind)),
-  ...props.previewFields,
-])
 const appearanceOptions = computed(() => nodes.value.flatMap(node => node.kind === "group" ? [node, ...node.blocks] : [node]))
 const paper = computed(() => appearanceOptions.value.find(node => node.id === paperId.value) ?? appearanceOptions.value[0])
 const defaultShape = computed(() => paper.value && defaultPaperFigure(paper.value))
 const paperStyles = computed(() => {
-  const styles = [["", "Default"], ["full", "Full paper"], ["strip", "Folded strip"], ["dot", "Dot"]] as const
+  const styles = [["full", "Full paper"], ["strip", "Folded strip"], ["dot", "Dot"]] as const
   const figureNames = { crane: "Crane", boat: "Boat", diamond: "Diamond" }
-  return paper.value?.kind === "sticky" || paper.value?.kind === "sheet"
-    ? [...styles, ...paperFolds.map(shape => [shape, figureNames[shape]] as const)] : styles
+  const automatic = defaultShape.value === "envelope" ? [["", "Envelope"]] as const
+    : defaultShape.value === "folder" ? [["", "Folder"]] as const : []
+  return [...automatic, ...styles, ...paperFolds.map(shape => [shape, figureNames[shape]] as const)]
+})
+const selectedStyle = computed(() => {
+  const saved = paper.value && draft.value?.folds?.[paper.value.id]
+  if (saved) return saved
+  const shape = defaultShape.value
+  return shape === "envelope" || shape === "folder" ? "" : shape ?? "full"
 })
 
 async function revealNotes() {
   emit("revealList")
   await nextTick()
-  const note = root.value?.querySelector<HTMLElement>("[data-paper-color] summary")
+  const note = root.value?.querySelector<HTMLElement>("[data-paper-color] h3")
   note?.focus({ preventScroll: true })
   note?.scrollIntoView({ block: "center" })
 }
@@ -141,34 +141,19 @@ function ungroup(id: string) {
   }
 }
 
-function setPreview(id: string, event: Event) {
-  if (!draft.value) return
-  const choices = new Set(preview.value)
-  if ((event.target as HTMLInputElement).checked) choices.add(id)
-  else choices.delete(id)
-  draft.value = { ...draft.value, preview: [...choices] }
-}
-
 function setFigure(shape: (typeof paperStyles.value)[number][0]) {
   if (!draft.value || !paper.value) return
   const id = paper.value.id
   const folds = { ...draft.value.folds }
-  if (shape) folds[id] = shape
+  if (shape && shape !== (defaultShape.value ?? "full")) folds[id] = shape
   else delete folds[id]
   draft.value = { ...draft.value, folds }
 }
 
-function toggleNoteColors(event: Event) {
-  if (draft.value) draft.value = { ...draft.value, noteColorsOnBoard: (event.target as HTMLInputElement).checked }
-}
-
-function useBoardDefaults() {
-  if (draft.value) draft.value = { ...draft.value, preview: null }
-}
 </script>
 
 <template>
-  <div ref="root" class="card-content-layout" :class="{ 'card-content-full': canvasOpen }" data-card-content-layout @tincanban:reveal-source="emit('revealList')" @tincanban:reveal-notes="revealNotes">
+  <div ref="root" class="card-content-layout" :class="{ 'card-content-full': canvasOpen }" data-card-content-layout @tincanban:reveal-source="emit('revealList', ($event as CustomEvent<string>).detail)" @tincanban:reveal-notes="revealNotes">
 
     <section v-if="!canvasOpen" class="card-content-list" aria-label="Card details">
       <template v-for="node in listNodes" :key="node.id">
@@ -206,7 +191,7 @@ function useBoardDefaults() {
           </select>
           <div class="layout-paper-styles" :data-paper-color="paper.kind === 'sticky' ? paper.color : undefined">
             <button v-for="[style, title] in paperStyles" :key="style" class="layout-paper-choice paper-text-button" type="button"
-              :aria-pressed="(draft.folds?.[paper.id] ?? '') === style" @click="setFigure(style)">
+              :aria-pressed="selectedStyle === style" @click="setFigure(style)">
               <CanvasPaperFigure v-if="style && style !== 'full'" :shape="style" title="Aa" preview />
               <CanvasPaperFigure v-else-if="!style && defaultShape" :shape="defaultShape" title="Aa" preview />
               <span v-else class="layout-paper-sample" aria-hidden="true"></span>
@@ -225,15 +210,6 @@ function useBoardDefaults() {
           <label class="card-layout-group-name" v-if="ungrouped.length > 1">Group name <input v-model="groupName" maxlength="120" /></label>
           <button v-if="ungrouped.length > 1" class="button button-small" type="button" :disabled="selected.length < 2 || !groupName.trim()" @click="group">Group selected</button>
         </fieldset>
-        <fieldset v-else-if="settingsPage === 'preview'" :disabled="saving" aria-label="On the board card">
-          <label v-for="block in previewOptions" :key="block.id" class="card-layout-choice">
-            <input type="checkbox" :checked="preview.includes(block.id)" :aria-label="`Show ${block.title} on board`" @change="setPreview(block.id, $event)" />{{ block.title }}
-          </label>
-          <label v-if="blocks.some(block => block.kind === 'sticky')" class="card-layout-choice">
-            <input type="checkbox" :checked="draft.noteColorsOnBoard" @change="toggleNoteColors" /> Show note colors on board
-          </label>
-          <button class="paper-text-button" type="button" :disabled="draft.preview === null" @click="useBoardDefaults">Use board defaults</button>
-        </fieldset>
       </div>
       <footer class="layout-settings-footer">
         <p v-if="saving || error" class="canvas-save-status" role="status">{{ saving ? "Saving layout…" : error }}</p>
@@ -246,6 +222,8 @@ function useBoardDefaults() {
 
 <style scoped>
 .card-content-layout, .card-content-list { display: grid; gap: var(--space-2); min-width: 0; }
+.card-content-list { width: min(100%, 74ch); gap: var(--space-4); font-family: var(--site-font-sans), sans-serif; }
+.card-content-list > :deep(.card-reading-field + .card-reading-field) { border-block-start: 1px solid var(--soft); padding-block-start: var(--space-3); }
 .card-content-full { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; gap: 0; }
 .canvas-save-status, .canvas-move-error { color: #852f25; font-size: .75rem; margin: 0; }
 .canvas-save-status { flex-basis: 100%; }
@@ -263,12 +241,11 @@ function useBoardDefaults() {
 .layout-settings-scroll fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .layout-settings-footer { justify-content: flex-end; flex-wrap: wrap; align-items: center; border-block-start: 1px solid #d0cab9; }
 .layout-block-picker { width: 100%; }
-.layout-paper-styles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-1); margin-block-start: var(--space-2); }
+.layout-paper-styles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-1); margin-block-start: var(--space-2); }
 .layout-paper-choice { display: grid; grid-template-rows: var(--control-size-compact) auto; place-items: center; min-width: 0; border: 1px solid #d0cab9; padding: var(--space-1); font-size: .66rem; -webkit-tap-highlight-color: transparent; }
 .layout-paper-choice[aria-pressed="true"] { border-color: #817b67; box-shadow: inset 0 -2px #817b67; }
 .layout-paper-choice:focus-visible, .layout-sections button:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
-.layout-paper-sample { width: 27px; height: 34px; border: 1px solid #877859; background: var(--paper-color, #f3e4bb); }
-.layout-paper-stacked { box-shadow: 3px 3px #c1b293; }
+.layout-paper-sample { width: 27px; height: 34px; border: 1px solid #877859; background: var(--paper-color, #fffaf0); }
 .layout-existing-group, .card-layout-choice, .card-layout-group-name { display: flex; align-items: center; gap: var(--space-2); padding-block: var(--space-1); }
 .layout-existing-group { justify-content: space-between; border-block-end: 1px solid #d0cab9; }
 .card-layout-choice input { width: auto; flex: none; }

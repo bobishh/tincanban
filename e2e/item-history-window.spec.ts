@@ -27,8 +27,7 @@ for (const width of [390, 1440]) {
     await intake.getByRole("button", { name: "Copy Hash", exact: true }).click()
     expect(await page.evaluate(() => sessionStorage.getItem("copied-code"))).toBe(intakeHash)
 
-    const trigger = detail.locator("summary").filter({ hasText: /^History$/ })
-    await trigger.click()
+    await expect(detail.getByRole("heading", { name: "History", exact: true })).toBeVisible()
     const history = detail.getByRole("region", { name: "Item history", exact: true })
     const entry = history.locator(".item-history-entry").first()
     const hash = entry.getByRole("group", { name: "Change hash", exact: true })
@@ -54,10 +53,7 @@ for (const width of [390, 1440]) {
     expect(load!.y).toBeGreaterThanOrEqual(last!.y + last!.height)
     await detail.locator(".scroll-frame-viewport").evaluate(element => { element.scrollTop = 0 })
     await page.screenshot({ path: testInfo.outputPath("history.png"), animations: "disabled" })
-    await detail.locator("summary").filter({ hasText: /^History$/ }).click()
-    await expect(history).toBeHidden()
-    await expect(detail).toBeVisible()
-    await expect(trigger).toBeFocused()
+    await expect(detail.locator("summary").filter({ hasText: /^History$/ })).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath("detail.png"), animations: "disabled" })
   })
 }

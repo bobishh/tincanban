@@ -11,7 +11,7 @@ import type { useAppBoard } from "./useAppBoard"
 import type { BoardSchemaDraft } from "../domain/schema"
 import type { WorkspaceCreationDraft } from "../domain/seeds"
 import { projectWorkspaceSettings, type WorkspaceSettingsDraft } from "../domain/workspaceSettings"
-import { isArchiveColumn, isItemArchived } from "../domain/archive"
+import { isArchiveColumn } from "../domain/archive"
 import { isInlineNarrativeNote, type NarrativeNoteSource } from "../domain/narrative"
 import type { NarrativeFoldSources } from "../domain/commandTypes"
 import { isItem, type AttachedDocument, type Column, type FieldValue, type Heads, type Item } from "../domain/model"
@@ -74,9 +74,7 @@ function useContentActions(core: ReturnType<typeof useAppCore>, board: ReturnTyp
   }
   const handleSaveTemplate = async (payload: { id?: string; newId?: string; name: string; markdown: string }) =>
     (await import("./workspaceFiles")).saveWorkspaceTemplate(core, payload)
-  const moveCardToColumn = (item: Item, columnId: string) => moveItemToColumn(core, item, columnId)
-
-  return { restoreSelectedItemVersion, saveQuickNote, submitDocument, updateDocumentMarkdown, updateItemMarkdown, handleSaveTemplate, moveCardToColumn }
+  return { restoreSelectedItemVersion, saveQuickNote, submitDocument, updateDocumentMarkdown, updateItemMarkdown, handleSaveTemplate }
 }
 
 function appendQuickNote(existing: unknown, note: string) {
@@ -97,23 +95,6 @@ function foldSources(core: ReturnType<typeof useAppCore>, item: Item, notesField
     ...(notesFieldId ? { notesFieldId, expectedNotes: item.values[notesFieldId] } : {}),
     notes: notes.map(({ id, title, content, format }) => ({ id, title, content, format })),
   }
-}
-
-async function moveItemToColumn(core: ReturnType<typeof useAppCore>, item: Item, columnId: string) {
-  const target = core.tincanban.genericColumns.value.find(column => column.id === columnId)
-  if (!target) throw new Error("Column no longer exists")
-  if (isArchiveColumn(target)) {
-    if (isItemArchived(item)) return
-    await core.tincanban.executeCommandAsync({ kind: "setEntityArchived", entityId: item.id, archived: true })
-    core.archiveUndo.value = { workspaceId: core.tincanban.activeWorkspace.id, itemId: item.id, title: item.title }
-    recordUsageAction("item_move")
-    core.notice.value = "Item archived"
-    return
-  }
-  if (target.id === item.placement.parentId && !isItemArchived(item)) return
-  await core.tincanban.executeCommandAsync({ kind: "restoreAndMove", entityId: item.id, parentId: target.id, beforeId: null })
-  recordUsageAction("item_move")
-  core.notice.value = "Item moved"
 }
 
 function useBoardActions(core: ReturnType<typeof useAppCore>, board: ReturnType<typeof useAppBoard>) {
