@@ -34,7 +34,7 @@ type RustyDeliveryHost = {
   end(): void
   report(failures: readonly string[], boardOnly: boolean): void
   fail(cause: unknown, session: DeliverySession): void
-  afterFullPass(session: DeliverySession): void
+  afterFullPass(session: DeliverySession): Promise<void>
 }
 
 const backgroundLimit = 2
@@ -79,6 +79,7 @@ function createRustyDelivery(host: RustyDeliveryHost) {
     pending = undefined
     requested.clear()
     changed.clear()
+    followUp.reset()
   }
 
   function deliverBoard(intent: { workspaceId: string; changed: boolean }): Promise<void> {
@@ -97,8 +98,13 @@ function createRustyDelivery(host: RustyDeliveryHost) {
   }
 
   function releaseReservation() {
+    if (running || !host.canStart(false)) return
+    if (followUp.takeRequest()) {
+      void start(false, "full")
+      return
+    }
     const session = pending
-    if (!session || requested.size === 0 || host.accessReserved() || !host.matches(session)) {
+    if (!session || requested.size === 0 || !host.matches(session)) {
       if (session && !host.matches(session)) retire()
       return
     }
@@ -110,20 +116,27 @@ function createRustyDelivery(host: RustyDeliveryHost) {
       if (mode === "full") followUp.request()
       return running
     }
-    if (!host.canStart(duringAction)) return Promise.resolve()
+    if (!host.canStart(duringAction)) {
+      if (mode === "full") followUp.request()
+      return Promise.resolve()
+    }
     const boardOnly = mode === "board"
+    if (!boardOnly) followUp.takeRequest()
     const session = host.capture()
     host.begin(boardOnly)
-    const task = runDeliveryPass(pass(), session, boardOnly).catch(cause => { host.fail(cause, session) }).finally(() => {
+    const task = runDeliveryPass(pass(), session, boardOnly).catch(cause => { host.fail(cause, session) }).finally(async () => {
       deliverScope = undefined
-      running = undefined
       host.end()
-      const retry = followUp.next(!boardOnly && host.catchingUp())
-      const pendingBoard = requested.size > 0 && !host.accessReserved()
-      if (!boardOnly && host.matches(session)) host.afterFullPass(session)
-      if (!host.matches(session)) return
-      if (retry) void start(false, "full")
-      else if (pendingBoard) void start(false, "board")
+      try {
+        // Keep delivery reserved through the local archive eligibility check.
+        if (!boardOnly && host.matches(session)) await host.afterFullPass(session)
+      } finally {
+        running = undefined
+        if (host.matches(session)) {
+          if (followUp.next(!boardOnly && host.catchingUp())) followUp.request()
+          releaseReservation()
+        }
+      }
     })
     running = task
     return task
@@ -294,7 +307,7 @@ type RustyDeliveryInput = {
   reload: (owner: string, epoch: number) => Promise<void>
   provision: (owner: string, epoch: number) => Promise<string[]>
   maintainWriters: (owner: string, epoch: number) => void
-  afterFullPass: (owner: string, epoch: number) => void
+  afterFullPass: (owner: string, epoch: number) => Promise<void>
   hasConfiguredWork: () => boolean
 }
 
@@ -323,7 +336,7 @@ export function createConfiguredRustyDelivery(input: RustyDeliveryInput) {
     end: () => { state.busy.value = false },
     report: (failures, boardOnly) => { reportDeliveryPass(state, failures, boardOnly) },
     fail: (cause, session) => { if (matches(session)) reportDeviceSyncProblem(input.state, cause) },
-    afterFullPass: session => { input.afterFullPass(session.owner, session.epoch) },
+    afterFullPass: session => input.afterFullPass(session.owner, session.epoch),
     runBoard: (config, current) => readBoard(health, input, config, current),
     runProfile: (config, current) => readProfile(health, input, config, current),
   })
