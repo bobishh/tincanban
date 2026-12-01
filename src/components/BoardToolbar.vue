@@ -10,8 +10,7 @@ const emit = defineEmits<{ 'update:search': [value: string]; 'update:filters': [
 <template>
   <section class="toolbar" aria-label="tincanban controls">
     <label class="search-field"><span aria-hidden="true">⌕</span><input :value="search" type="search" aria-label="Search cards" :placeholder="placeholder || 'Search cards'" @input="emit('update:search', ($event.target as HTMLInputElement).value)" /></label>
-    <div class="toolbar-spacer"></div>
-    <BoardFilters :model-value="filters" :columns="columns" :fields="fields" @update:model-value="emit('update:filters', $event)" />
     <div class="toolbar-meta"><slot /></div>
+    <BoardFilters :model-value="filters" :columns="columns" :fields="fields" @update:model-value="emit('update:filters', $event)" />
   </section>
 </template>

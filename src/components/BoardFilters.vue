@@ -43,44 +43,42 @@ function optionsFor(field: FilterField) {
 </script>
 
 <template>
-  <div class="filters-panel">
-    <fieldset id="board-filters" class="lead-filters">
-      <legend>Filters</legend>
-      <label class="filter-label">
-        <span>Status</span>
-        <select :value="modelValue.columnId" @change="updateColumn(($event.target as HTMLSelectElement).value)">
-          <option value="">All cards</option>
-          <option v-for="column in columns" :key="column.id" :value="column.id">{{ column.title }}</option>
+  <fieldset id="board-filters" class="lead-filters">
+    <legend class="sr-only">Filters</legend>
+    <label class="filter-label">
+      <span>Status</span>
+      <select :value="modelValue.columnId" @change="updateColumn(($event.target as HTMLSelectElement).value)">
+        <option value="">All cards</option>
+        <option v-for="column in columns" :key="column.id" :value="column.id">{{ column.title }}</option>
+      </select>
+    </label>
+
+    <template v-for="field in filterableFields" :key="field.id">
+      <label v-if="field.valueType === 'select'" class="filter-label">
+        <span>{{ field.title }}</span>
+        <select :value="modelValue.fieldValues[field.id] ?? ''" @change="updateField(field.id, ($event.target as HTMLSelectElement).value)">
+          <option value="">Any</option>
+          <option v-for="option in optionsFor(field)" :key="option.id" :value="option.id">{{ option.title }}</option>
         </select>
       </label>
-
-      <template v-for="field in filterableFields" :key="field.id">
-        <label v-if="field.valueType === 'select'" class="filter-label">
-          <span>{{ field.title }}</span>
-          <select :value="modelValue.fieldValues[field.id] ?? ''" @change="updateField(field.id, ($event.target as HTMLSelectElement).value)">
-            <option value="">Any</option>
-            <option v-for="option in optionsFor(field)" :key="option.id" :value="option.id">{{ option.title }}</option>
-          </select>
-        </label>
-        <label v-else-if="field.valueType === 'boolean'" class="filter-label">
-          <span>{{ field.title }}</span>
-          <select :value="modelValue.fieldValues[field.id] ?? ''" @change="updateField(field.id, ($event.target as HTMLSelectElement).value)">
-            <option value="">Any</option>
-            <option value="__true">Yes</option>
-            <option value="__false">No</option>
-          </select>
-        </label>
-        <div v-else-if="field.valueType === 'number'" class="filter-range">
-          <span>{{ field.title }}</span>
-          <label><span class="sr-only">{{ field.title }} minimum</span><input :value="modelValue.numberRanges[field.id]?.min ?? ''" type="number" :min="field.min ?? undefined" :max="field.max ?? undefined" placeholder="Min" @input="updateRange('numberRanges', field.id, 'min', ($event.target as HTMLInputElement).value)" /></label>
-          <label><span class="sr-only">{{ field.title }} maximum</span><input :value="modelValue.numberRanges[field.id]?.max ?? ''" type="number" :min="field.min ?? undefined" :max="field.max ?? undefined" placeholder="Max" @input="updateRange('numberRanges', field.id, 'max', ($event.target as HTMLInputElement).value)" /></label>
-        </div>
-        <div v-else-if="field.valueType === 'date' || field.valueType === 'datetime'" class="filter-range filter-range-date">
-          <span>{{ field.title }}</span>
-          <label><span class="sr-only">{{ field.title }} from</span><input :value="modelValue.dateRanges[field.id]?.min ?? ''" :type="field.valueType === 'datetime' ? 'datetime-local' : 'date'" @input="updateRange('dateRanges', field.id, 'min', ($event.target as HTMLInputElement).value)" /></label>
-          <label><span class="sr-only">{{ field.title }} to</span><input :value="modelValue.dateRanges[field.id]?.max ?? ''" :type="field.valueType === 'datetime' ? 'datetime-local' : 'date'" @input="updateRange('dateRanges', field.id, 'max', ($event.target as HTMLInputElement).value)" /></label>
-        </div>
-      </template>
-    </fieldset>
-  </div>
+      <label v-else-if="field.valueType === 'boolean'" class="filter-label">
+        <span>{{ field.title }}</span>
+        <select :value="modelValue.fieldValues[field.id] ?? ''" @change="updateField(field.id, ($event.target as HTMLSelectElement).value)">
+          <option value="">Any</option>
+          <option value="__true">Yes</option>
+          <option value="__false">No</option>
+        </select>
+      </label>
+      <div v-else-if="field.valueType === 'number'" class="filter-range">
+        <span>{{ field.title }}</span>
+        <label><span class="sr-only">{{ field.title }} minimum</span><input :value="modelValue.numberRanges[field.id]?.min ?? ''" type="number" :min="field.min ?? undefined" :max="field.max ?? undefined" placeholder="Min" @input="updateRange('numberRanges', field.id, 'min', ($event.target as HTMLInputElement).value)" /></label>
+        <label><span class="sr-only">{{ field.title }} maximum</span><input :value="modelValue.numberRanges[field.id]?.max ?? ''" type="number" :min="field.min ?? undefined" :max="field.max ?? undefined" placeholder="Max" @input="updateRange('numberRanges', field.id, 'max', ($event.target as HTMLInputElement).value)" /></label>
+      </div>
+      <div v-else-if="field.valueType === 'date' || field.valueType === 'datetime'" class="filter-range filter-range-date">
+        <span>{{ field.title }}</span>
+        <label><span class="sr-only">{{ field.title }} from</span><input :value="modelValue.dateRanges[field.id]?.min ?? ''" :type="field.valueType === 'datetime' ? 'datetime-local' : 'date'" @input="updateRange('dateRanges', field.id, 'min', ($event.target as HTMLInputElement).value)" /></label>
+        <label><span class="sr-only">{{ field.title }} to</span><input :value="modelValue.dateRanges[field.id]?.max ?? ''" :type="field.valueType === 'datetime' ? 'datetime-local' : 'date'" @input="updateRange('dateRanges', field.id, 'max', ($event.target as HTMLInputElement).value)" /></label>
+      </div>
+    </template>
+  </fieldset>
 </template>
