@@ -49,12 +49,19 @@ export function useBlindReplication(tincanban: App) {
     capture: () => ({ owner: identity, epoch: session }), live: isLive, reserved: () => isReserved(), replica, revoke, reload,
     provision: (owner, epoch) => runtime.provision(owner, epoch),
     maintainWriters: (owner, epoch) => { void runtime.runWriterMaintenance(owner, epoch) },
-    afterFullPass: (owner, epoch) => { void history.compact(owner, epoch, compactWorkspaceHistory) },
+    afterFullPass: scheduleHistory,
   })
+  async function scheduleHistory(owner: string, epoch: number): Promise<void> {
+    try {
+      await history.compact(owner, epoch, compactWorkspaceHistory, delivery.releaseReservation)
+    } catch (cause) {
+      if (isLive(owner, epoch)) reportDeviceSyncProblem(state, cause)
+    }
+  }
   link.full = delivery.deliverFull
   const { busy: actionBusy, protect, syncNow: requestSyncNow } = createPrivateReplicaUserActions(
     () => Promise.all([delivery.currentPass(), history.pending()]), () => runtime.captureSession(tincanban.activeWorkspace.id),
-    () => delivery.deliverFull(true), () => { void history.compact(identity, session, compactWorkspaceHistory) }, () => { delivery.releaseReservation() })
+    () => delivery.deliverFull(true), () => { void scheduleHistory(identity, session) }, delivery.releaseReservation)
   isReserved = () => actionBusy.value
   const sessionView = () => ({ identity, session, disposed })
   const advance = (owner: string) => { const epoch = ++session; identity = owner; delivery.retire(); return epoch }
@@ -133,7 +140,7 @@ function createActiveHistoryCompaction(input: { configs: Ref<BlindReplicaConfig[
   const operationPressure = new WeakMap<Doc<unknown>, { baselineId: string | null; exceedsLimit: boolean }>()
   let pending: Promise<void> | undefined
   const canCompact = (owner: string, epoch: number) => input.live(owner, epoch) && !input.busy.value && !input.reserved() && !pending && !hasActiveTextEditor()
-  async function compact(owner: string, epoch: number, compactWorkspace: (workspaceId: string) => Promise<unknown>) {
+  async function compact(owner: string, epoch: number, compactWorkspace: (workspaceId: string) => Promise<unknown>, onSettled: () => void) {
     if (!canCompact(owner, epoch)) return
     const workspaces = [...new Set(input.configs.value.filter(config => !config.removalPending).map(config => config.workspaceId))]
     for (const workspaceId of workspaces) {
@@ -145,7 +152,11 @@ function createActiveHistoryCompaction(input: { configs: Ref<BlindReplicaConfig[
       if (!progress.transitionId && progress.admittedChanges < HISTORY_ACTIVE_CHANGE_LIMIT &&
         progress.encodedBytes < HISTORY_ACTIVE_BYTE_LIMIT && !hasOperationPressure(workspaceId, progress.baselineId)) continue
       automatic.add(workspaceId)
-      pending = compactWorkspace(workspaceId).then(() => undefined, () => undefined).finally(() => { automatic.delete(workspaceId); pending = undefined })
+      pending = compactWorkspace(workspaceId).then(() => undefined, () => undefined).finally(() => {
+        automatic.delete(workspaceId)
+        pending = undefined
+        onSettled()
+      })
       return
     }
   }

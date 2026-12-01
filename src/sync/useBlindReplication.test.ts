@@ -13,6 +13,7 @@ import { getReplicaConfigurations, setReplicaPreference } from "./privateReplica
 import { identityDevicePreferencesChanged } from "./identityDevicePreferenceEvents"
 import { replicaKey, replicaStatus } from "./replicationHealth"
 import { defaultStorage } from "../storage"
+import { HISTORY_ACTIVE_CHANGE_LIMIT } from "../storageJournalRecords"
 import type { ChatChange } from "../chat/service"
 import type * as ChatService from "../chat/service"
 
@@ -278,6 +279,37 @@ it.each([
     if (shouldArchive) await vi.waitFor(() => expect(runtime.compactHistory).toHaveBeenCalledExactlyOnceWith(f.workspace.workspaceId))
     else expect(runtime.compactHistory).not.toHaveBeenCalled()
   } finally { finished.resolve(); progress.mockRestore(); f.activeDocument.value = null; Automerge.free(doc) }
+})
+
+it.each(["completes", "fails"] as const)("Given a queued full sync and eligible history, when the archive starts before the queued sync and %s, then resume sync once", async outcome => {
+  const f = await fixture()
+  await setReplicaPreference(f.personId, f.workspace)
+  const events = new EventTarget()
+  vi.stubGlobal("window", events)
+  const active = Promise.withResolvers<boolean>()
+  const archive = Promise.withResolvers<void>()
+  const eligible = { id: f.workspace.workspaceId, workspaceId: f.workspace.workspaceId, baselineId: null,
+    admittedChanges: HISTORY_ACTIVE_CHANGE_LIMIT, encodedBytes: 16_000 }
+  const progress = vi.spyOn(defaultStorage, "ensureHistoryProgress")
+    .mockResolvedValue({ ...eligible, admittedChanges: 0 })
+    .mockResolvedValueOnce(eligible)
+  runtime.workspaceSync.mockReturnValueOnce(active.promise)
+  const controller = f.start()
+  runtime.compactHistory.mockImplementation(async () => {
+    controller.busy.value = true
+    try { await archive.promise } finally { controller.busy.value = false }
+  })
+  try {
+    await vi.waitFor(() => expect(runtime.workspaceSync).toHaveBeenCalledOnce())
+    events.dispatchEvent(new Event("online"))
+    active.resolve(true)
+    await vi.waitFor(() => expect(runtime.compactHistory).toHaveBeenCalledExactlyOnceWith(f.workspace.workspaceId))
+    expect(runtime.workspaceSync).toHaveBeenCalledOnce()
+    events.dispatchEvent(new Event("online"))
+    if (outcome === "fails") archive.reject(new Error("Archive could not complete"))
+    else archive.resolve()
+    await vi.waitFor(() => expect(runtime.workspaceSync).toHaveBeenCalledTimes(2), { timeout: 500 })
+  } finally { active.resolve(true); archive.resolve(); progress.mockRestore(); vi.unstubAllGlobals() }
 })
 
 it("Given confirmed history completion, when background synchronization starts and finishes, then retain its workspace notice", async () => {

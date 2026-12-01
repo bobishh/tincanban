@@ -11,12 +11,18 @@ export function replicationPollDelay(hidden: boolean): number {
 /** Coalesce requests during a pass and bound retries until the next external trigger. */
 export function createReplicationFollowUp() {
   let requested = false, retries = 0
+  function takeRequest(): boolean {
+    const queued = requested
+    requested = false
+    return queued
+  }
   return {
     request: () => { requested = true },
+    takeRequest,
+    reset: () => { requested = false; retries = 0 },
     next(catchingUp: boolean): boolean {
-      const retry = requested || (catchingUp && retries < 2)
+      const retry = takeRequest() || (catchingUp && retries < 2)
       retries = catchingUp && retry ? retries + 1 : 0
-      requested = false
       return retry
     },
   }
