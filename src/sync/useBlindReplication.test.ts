@@ -1,6 +1,7 @@
 import type * as ManagementClient from "./rustyManagementClient"
 import type * as ConflictWorkflow from "./replicaCredentialConflictWorkflow"
 import * as fc from "fast-check"
+import * as Automerge from "@automerge/automerge"
 import { afterEach, expect, it, vi } from "vitest"
 import { nextTick, reactive, ref, shallowRef } from "vue"
 import type * as Vue from "vue"
@@ -32,6 +33,7 @@ const runtime = vi.hoisted(() => ({
   readRustyStatus: vi.fn<(...args: unknown[]) => Promise<{ capability: undefined }>>().mockResolvedValue({ capability: undefined }),
   scopeApproval: vi.fn(async () => 1),
   retainHistory: vi.fn(async () => {}),
+  compactHistory: vi.fn<(workspaceId: string) => Promise<void>>().mockResolvedValue(undefined),
   writer: vi.fn(async (_app: unknown, config: BlindReplicaConfig, guard: () => void) => { guard(); return config }),
   fetchAttachment: vi.fn<(app: unknown, workspaceId: string, descriptor: BlobDescriptor,
     ensureCurrent: () => void, fallback?: (descriptor: BlobDescriptor) => Promise<Uint8Array | undefined>) => Promise<Uint8Array | undefined>>(),
@@ -78,6 +80,7 @@ vi.mock("./rustyManagementClient", async original => ({
 vi.mock("./rustyEnrollment", () => ({ approveRustyScope: runtime.scopeApproval }))
 // Controller effects are isolated; persistence-before-revoke is covered at replicaConnections and real Native boundaries.
 vi.mock("./historyBaselineStartup", () => ({ retainHistoryForReplicaDisconnect: runtime.retainHistory }))
+vi.mock("./privateHistoryCompactionAction", () => ({ createHistoryCompactionAction: () => runtime.compactHistory }))
 vi.mock("./workspaceReplicaWriter", () => ({ ensureWorkspaceReplicaWriter: runtime.writer,
   maintainWorkspaceReplicaWriter: runtime.maintenance }))
 
@@ -197,6 +200,7 @@ afterEach(() => {
   runtime.readRustyStatus.mockReset().mockResolvedValue({ capability: undefined })
   runtime.scopeApproval.mockReset().mockResolvedValue(1)
   runtime.retainHistory.mockReset().mockResolvedValue(undefined)
+  runtime.compactHistory.mockReset().mockResolvedValue(undefined)
   runtime.writer.mockReset().mockImplementation(async (_app, config, guard) => { guard(); return config })
   runtime.fetchAttachment.mockReset()
   resetIdentityStorageForTest()
@@ -215,12 +219,14 @@ async function fixture() {
   const version = ref(0)
   const localChanges: Array<() => void> = []
   const activeWorkspace = reactive({ id: workspace.workspaceId })
+  const activeDocument = shallowRef<Automerge.Doc<{ id: string; text: string }> | null>(null)
   const app = {
     ready: ref(true), docVersion: version, getCurrentProfile: () => current.value,
-    activeWorkspace,
+    activeWorkspace, getActiveDoc: () => activeDocument.value,
     subscribeLocalChanges: (listener: () => void) => { localChanges.push(listener); return () => {} },
   } as unknown as Parameters<typeof useBlindReplication>[0]
-  return { profile, personId, identity, workspace, current, version, localChanges, activeWorkspace, start: () => useBlindReplication(app) }
+  return { profile, personId, identity, workspace, current, version, localChanges, activeWorkspace,
+    activeDocument, start: () => useBlindReplication(app) }
 }
 
 const file: BlobDescriptor = { kind: "blob", version: 1, blobId: `sha256:${"A".repeat(43)}`,
@@ -243,6 +249,35 @@ it.each(["textarea", "input", "contenteditable"])("Given a focused %s editor, wh
     await controller.syncNow()
     await vi.waitFor(() => expect(progress).toHaveBeenCalled())
   } finally { progress.mockRestore(); vi.unstubAllGlobals() }
+})
+
+it.each([
+  { baselineId: null, tailSize: 1, shouldArchive: true },
+  { baselineId: "B".repeat(43), tailSize: 1, shouldArchive: false },
+  { baselineId: "B".repeat(43), tailSize: 251_000, shouldArchive: true },
+])("Given a large basis $baselineId and $tailSize tail characters, when sync completes, then archive only current history pressure", async ({ baselineId, tailSize, shouldArchive }) => {
+  const f = await fixture()
+  await setReplicaPreference(f.personId, f.workspace)
+  const root = Automerge.change(Automerge.init<{ id: string; text: string; tail?: string }>(), {
+    message: JSON.stringify({ kind: baselineId ? "workspace-history-basis" : "ordinary-change" }),
+  }, draft => {
+    draft.id = f.workspace.workspaceId
+    draft.text = "a".repeat(251_000)
+  })
+  const doc = Automerge.change(root, draft => { draft.tail = "b".repeat(tailSize) })
+  f.activeDocument.value = doc
+  const finished = Promise.withResolvers<void>()
+  runtime.compactHistory.mockReturnValue(finished.promise)
+  const progress = vi.spyOn(defaultStorage, "ensureHistoryProgress").mockResolvedValue({
+    id: f.workspace.workspaceId, workspaceId: f.workspace.workspaceId, baselineId, admittedChanges: 2, encodedBytes: 16_000,
+  })
+  try {
+    const controller = f.start()
+    await controller.syncNow()
+    await vi.waitFor(() => expect(progress).toHaveBeenCalled())
+    if (shouldArchive) await vi.waitFor(() => expect(runtime.compactHistory).toHaveBeenCalledExactlyOnceWith(f.workspace.workspaceId))
+    else expect(runtime.compactHistory).not.toHaveBeenCalled()
+  } finally { finished.resolve(); progress.mockRestore(); f.activeDocument.value = null; Automerge.free(doc) }
 })
 
 it("Given confirmed history completion, when background synchronization starts and finishes, then retain its workspace notice", async () => {

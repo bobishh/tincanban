@@ -4,6 +4,7 @@ import { createPrivateReplicationActions } from "./privateReplicationActions"
 import { createPrivateReplicaUserActions } from "./privateReplicaUserActions"
 import { startPrivateReplicationTriggers } from "./privateReplicationTriggers"
 import { computed, onBeforeUnmount, shallowRef, watch, type Ref } from "vue"
+import { getChangesMetaSince, stats, type Doc } from "@automerge/automerge/slim"
 import type { useTincanban } from "../state"
 import { subscribeIdentityDevicePreferences } from "./identityDevicePreferenceEvents"
 import { createPrivateReplicaRuntime } from "./privateReplicaLoop"
@@ -34,7 +35,8 @@ export function useBlindReplication(tincanban: App) {
   })
   const deviceAccess = createDeviceAccessRefresh(tincanban, state, runtime, (owner, epoch) => isLive(owner, epoch))
   const { personId, profileBinding, replica, fetchAttachment } = runtime
-  const history = createActiveHistoryCompaction({ configs, busy, reserved: () => isReserved(), live: isLive })
+  const history = createActiveHistoryCompaction({ configs, busy, reserved: () => isReserved(), live: isLive,
+    activeDocument: () => tincanban.getActiveDoc() })
   const reload = async (owner: string, epoch: number) => { await runtime.reload(owner, epoch); await deviceAccess.refresh(owner, epoch) }
   const link: { full: (duringAction?: boolean) => Promise<void> } = { full: () => Promise.resolve() }
   const actions = createPrivateReplicationActions(tincanban, state, runtime, {
@@ -123,8 +125,12 @@ async function refreshPrivatePreferences(owner: string, current: () => { identit
   }
 }
 
-function createActiveHistoryCompaction(input: { configs: Ref<BlindReplicaConfig[]>; busy: Ref<boolean>; reserved: () => boolean; live: (owner: string, epoch: number) => boolean }) {
+const activeHistoryOperationLimit = 250_000
+
+function createActiveHistoryCompaction(input: { configs: Ref<BlindReplicaConfig[]>; busy: Ref<boolean>; reserved: () => boolean;
+  live: (owner: string, epoch: number) => boolean; activeDocument: App["getActiveDoc"] }) {
   const automatic = new Set<string>()
+  const operationPressure = new WeakMap<Doc<unknown>, { baselineId: string | null; exceedsLimit: boolean }>()
   let pending: Promise<void> | undefined
   const canCompact = (owner: string, epoch: number) => input.live(owner, epoch) && !input.busy.value && !input.reserved() && !pending && !hasActiveTextEditor()
   async function compact(owner: string, epoch: number, compactWorkspace: (workspaceId: string) => Promise<unknown>) {
@@ -136,13 +142,35 @@ function createActiveHistoryCompaction(input: { configs: Ref<BlindReplicaConfig[
       if (matches.length !== 1 || automatic.has(workspaceId)) continue
       const progress = await defaultStorage.ensureHistoryProgress(workspaceId)
       if (!canCompact(owner, epoch)) return
-      if (!progress.transitionId && (progress.admittedChanges < HISTORY_ACTIVE_CHANGE_LIMIT && progress.encodedBytes < HISTORY_ACTIVE_BYTE_LIMIT)) continue
+      if (!progress.transitionId && progress.admittedChanges < HISTORY_ACTIVE_CHANGE_LIMIT &&
+        progress.encodedBytes < HISTORY_ACTIVE_BYTE_LIMIT && !hasOperationPressure(workspaceId, progress.baselineId)) continue
       automatic.add(workspaceId)
       pending = compactWorkspace(workspaceId).then(() => undefined, () => undefined).finally(() => { automatic.delete(workspaceId); pending = undefined })
       return
     }
   }
+  function hasOperationPressure(workspaceId: string, baselineId: string | null): boolean {
+    // Measure the already-open document without loading other workspaces during sync.
+    const doc = input.activeDocument()
+    if (doc?.id !== workspaceId) return false
+    const prior = operationPressure.get(doc)
+    if (prior?.baselineId === baselineId) return prior.exceedsLimit
+    const operations = stats(doc).numOps
+    const exceedsLimit = operations >= activeHistoryOperationLimit &&
+      (baselineId === null || operations - compactBasisOperations(doc) >= activeHistoryOperationLimit)
+    operationPressure.set(doc, { baselineId, exceedsLimit })
+    return exceedsLimit
+  }
   return { automatic, pending: () => pending, compact }
+}
+
+function compactBasisOperations(doc: Doc<unknown>): number {
+  const roots = getChangesMetaSince(doc, []).filter(change => change.deps.length === 0)
+  const root = roots[0]
+  // The persisted basis and the visible document can advance at different times.
+  // Only subtract a recognized compact genesis; otherwise wait for them to agree.
+  if (roots.length !== 1 || !root?.message?.includes('"kind":"workspace-history-basis"')) return Infinity
+  return root.maxOp - root.startOp + 1
 }
 
 /** Automatic archive work waits while the user is editing; replica delivery keeps running. */
