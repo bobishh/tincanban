@@ -46,7 +46,8 @@ async function approve() {
   error.value = ""
   try {
     ensureCurrent()
-    await props.controller.syncNow()
+    let checkedStatuses: typeof props.controller.statuses.value = {}
+    await props.controller.syncNow(() => { checkedStatuses = props.controller.statuses.value })
     const boards = await Promise.all(props.boards.filter(board => selectedIds.has(board.id)).map(async entry => {
       const doc = await props.readWorkspaceDoc(entry.id)
       const board = Object.values(doc.entities).find(entity => hasEntityKind(entity, "board"))
@@ -55,7 +56,7 @@ async function approve() {
     }))
     ensureCurrent()
     const reply = createRustyStatusReply(expected, props.controller.configs.value,
-      boards.filter(board => props.boards.some(entry => entry.id === board.id)), props.controller.statuses.value, Date.now(), props.controller.preferenceConflicts.value)
+      boards.filter(board => props.boards.some(entry => entry.id === board.id)), checkedStatuses, Date.now(), props.controller.preferenceConflicts.value)
     originalOpener!.postMessage(reply, expected.origin)
     sent.value = true
   } catch (cause) { error.value = cause instanceof Error ? cause.message : "Could not share Rusty status" }

@@ -12,6 +12,7 @@ import type { BlindReplicaConfig, IdentityReplicaConfig } from "./blindReplicati
 import { getReplicaConfigurations, setReplicaPreference } from "./privateReplicaRepository"
 import { identityDevicePreferencesChanged } from "./identityDevicePreferenceEvents"
 import { replicaKey, replicaStatus } from "./replicationHealth"
+import { rustyRequestFailure } from "./replicationErrors"
 import { defaultStorage } from "../storage"
 import { HISTORY_ACTIVE_CHANGE_LIMIT } from "../storageJournalRecords"
 import type { ChatChange } from "../chat/service"
@@ -153,6 +154,28 @@ it("Given an identity sync captured the prior profile revision, when the owner r
     release?.()
     await requested?.catch(() => {})
   }
+})
+
+it("Given a manual check encounters denied access, when a queued sync starts, then report the manual result before it is replaced", async () => {
+  const f = await fixture()
+  await setReplicaPreference(f.personId, f.workspace)
+  const controller = f.start()
+  const queued = Promise.withResolvers<boolean>()
+  const readStatus = () => replicaStatus(f.workspace, controller.statuses.value[replicaKey(f.workspace)], Date.now())
+  try {
+    await vi.waitFor(() => expect(readStatus()).toBe("Synced"))
+    await controller.syncNow()
+    runtime.workspaceSync.mockImplementationOnce(async () => {
+      void controller.syncWorkspace({ workspaceId: f.workspace.workspaceId, changed: true })
+      throw rustyRequestFailure(new Error("Access denied"), 403)
+    }).mockReturnValueOnce(queued.promise)
+    const report = vi.fn(() => readStatus())
+
+    await controller.syncNow(report)
+
+    expect(report).toHaveReturnedWith("Access required")
+    await vi.waitFor(() => expect(readStatus()).toBe("Syncing"))
+  } finally { queued.resolve(true) }
 })
 
 it.each(["workspace", "identity"] as const)("Given recovery is queued behind sync, when the %s changes, then reject the old request without a recovery write", async changed => {

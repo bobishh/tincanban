@@ -32,6 +32,10 @@ export function createPrivateReplicaUserActions(waitForBackground: () => Promise
       remove: manual(actions.remove),
     }
   }
-  const runSyncNow = manual(syncNow, false)
-  return { busy, protect, syncNow: () => runSyncNow().then(result => { afterSync(); return result }).finally(onActionSettled) }
+  const runSyncNow = manual(async (onChecked?: () => void) => {
+    await syncNow()
+    // Read the completed result before releasing queued background work.
+    onChecked?.()
+  }, false)
+  return { busy, protect, syncNow: (onChecked?: () => void) => runSyncNow(onChecked).then(afterSync).finally(onActionSettled) }
 }
