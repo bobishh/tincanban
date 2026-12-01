@@ -88,7 +88,8 @@ test("Given editor quorum recovery, when a majority votes, then one vote stays p
 
       const otherEditor = dialog.locator(".mesh-member").filter({ hasText: "editor", hasNotText: "You" }).first()
       await expect(otherEditor).toBeVisible({ timeout: 30_000 })
-      await expect(otherEditor.getByText("Connected to this tab", { exact: true })).toBeVisible({ timeout: 30_000 })
+      await expect(otherEditor.getByRole("list", { name: /^Connected browsers for / }).getByRole("listitem").first())
+        .toBeVisible({ timeout: 30_000 })
     }
     await page.close()
 
