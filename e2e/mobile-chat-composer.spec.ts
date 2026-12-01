@@ -14,7 +14,7 @@ test("Given an empty chat already open, when the network drops, then the first s
   await chat.getByRole("textbox", { name: "Message", exact: true }).fill("**First offline message**")
   await chat.getByRole("button", { name: "Send message", exact: true }).click()
   const log = chat.getByRole("log", { name: "Messages" })
-  await expect(log.locator("strong", { hasText: "First offline message" })).toBeVisible()
+  await expect(log.getByText("First offline message")).toBeVisible()
   await expect(log.getByText("Saving locally…", { exact: true })).toHaveCount(0)
 })
 
@@ -31,9 +31,9 @@ test("Given mobile chat, When typing with saved history, Then messages own the h
   expect((await log.boundingBox())!.height).toBeGreaterThan((await chat.boundingBox())!.height * .7)
   await expect(chat.getByText("Invite @participant", { exact: true })).toHaveCount(0)
   await expect(chat.getByText("Attach item reference", { exact: true })).toHaveCount(0)
-  await composer.fill("Saved mobile message")
+  await composer.fill("**Saved mobile message**")
   await chat.getByRole("button", { name: "Send message", exact: true }).click()
-  await expect(log.getByText("Saved mobile message", { exact: true })).toBeVisible()
+  await expect(log.locator("strong", { hasText: "Saved mobile message" })).toBeVisible()
   await expect(log.getByText("Saving locally…")).toHaveCount(0)
   const timestamp = await log.locator("time").first().getAttribute("datetime")
   await page.evaluate(timestamp => {

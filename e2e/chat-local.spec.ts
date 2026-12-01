@@ -52,14 +52,14 @@ test("Given Markdown cannot load, when a chat message is saved, then its text re
   await page.route("**/src/components/MarkdownContent.vue", route => route.abort())
   await page.goto("/")
   const chat = await openChat(page)
-  await chat.getByRole("textbox", { name: "Message", exact: true }).fill("Visible despite unavailable formatting")
+  const message = "**Visible despite unavailable formatting**"
+  await chat.getByRole("textbox", { name: "Message", exact: true }).fill(message)
   await chat.getByRole("button", { name: "Send message" }).click()
-  await expect(chat.getByText("Visible despite unavailable formatting", { exact: true })).toBeVisible()
   await expect(chat.getByText("Saving locally…", { exact: true })).toHaveCount(0)
-  await expect(chat.getByText("Visible despite unavailable formatting", { exact: true })).toBeVisible()
+  await expect(chat.getByText(message, { exact: true })).toBeVisible()
   await page.reload()
   const restored = await openChat(page)
-  await expect(restored.getByText("Visible despite unavailable formatting", { exact: true })).toBeVisible()
+  await expect(restored.getByText(message, { exact: true })).toBeVisible()
 })
 
 for (const width of [1280, 375]) {

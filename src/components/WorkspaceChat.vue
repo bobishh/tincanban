@@ -1,12 +1,16 @@
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted } from "vue"
+import { ref, computed, watch, nextTick, onMounted, shallowRef, type Component } from "vue"
 import SpatialWindow from "./SpatialWindow.vue"
-import MarkdownContent from "./MarkdownContent.vue"
 import type { ReferenceChoice } from "../chat/referenceChoices"
 import ParticipantAvatar from "./ParticipantAvatar.vue"
 import MessageLinkAction from "./MessageLinkAction.vue"
 import { chatDraft } from "../ui/chatDrafts"
 import { conversationRoots, MAX_REFERENCES, MAX_MENTIONS, type Anchor, type MessageContext } from "../chat/context"
+
+const messageMarkdown = shallowRef<Component>()
+void import("./MarkdownContent.vue").then(module => { messageMarkdown.value = module.default }, () => {
+  // Saved messages remain readable while the formatter is unavailable.
+})
 
 interface ChatMessage {
   id: string
@@ -385,7 +389,8 @@ function formatDisplayTime(createdAt: string): string {
           <div v-if="visibleReferences(msg).length" class="reference-chips">
             <button v-for="(anchor, index) in visibleReferences(msg)" :key="index" class="button button-small" type="button" @click="emit('reference', anchor)">{{ anchorLabel(anchor) }}</button>
           </div>
-          <MarkdownContent class="chat-message-body reading-prose" :source="msg.body" />
+          <component :is="messageMarkdown" v-if="messageMarkdown" class="chat-message-body reading-prose" :source="msg.body" />
+          <div v-else class="chat-message-body reading-prose">{{ msg.body }}</div>
           <div class="message-actions">
             <button v-if="!inThread && !readOnly && !msg.status && !msg.context?.replyTo && !replyCounts.get(msg.id)" class="message-action" type="button" aria-label="Reply to message" @click="emit('thread', msg.id, true)">Reply</button>
             <button v-if="!inThread && !msg.context?.replyTo && replyCounts.get(msg.id) && !msg.status" class="message-action" type="button" @click="emit('thread', msg.id)">{{ replyCounts.get(msg.id) }} {{ replyCounts.get(msg.id) === 1 ? 'reply' : 'replies' }}</button>
