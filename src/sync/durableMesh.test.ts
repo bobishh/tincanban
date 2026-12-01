@@ -332,12 +332,12 @@ describe("DurableMesh peer catalog gossip", () => {
     const mesh = new DurableMesh({ transport: {} as never, workspace: {} as never,
       workspaceStore: { reclassify } as never, getProfile: async () => ({} as never),
       store: { getWorkspaceAuthority: async () => authority } as never })
-    const incoming = mesh as unknown as { reclassifyReceivedWorkspaceAuthority: (workspaceId: string) => Promise<void> }
+    const incoming = mesh as unknown as { reclassifyWorkspaceAuthority: (workspaceId: string, source: "peer") => Promise<void> }
     try {
-      await expect(incoming.reclassifyReceivedWorkspaceAuthority("workspace")).resolves.toBeUndefined()
-      await expect(incoming.reclassifyReceivedWorkspaceAuthority("workspace")).rejects.toThrow("History validation failed")
-      await expect(incoming.reclassifyReceivedWorkspaceAuthority("workspace")).resolves.toBeUndefined()
-      await expect(incoming.reclassifyReceivedWorkspaceAuthority("workspace")).resolves.toBeUndefined()
+      await expect(incoming.reclassifyWorkspaceAuthority("workspace", "peer")).resolves.toBeUndefined()
+      await expect(incoming.reclassifyWorkspaceAuthority("workspace", "peer")).rejects.toThrow("History validation failed")
+      await expect(incoming.reclassifyWorkspaceAuthority("workspace", "peer")).resolves.toBeUndefined()
+      await expect(incoming.reclassifyWorkspaceAuthority("workspace", "peer")).resolves.toBeUndefined()
       expect(reclassify).toHaveBeenCalledTimes(3)
     } finally { await mesh.dispose() }
   })
