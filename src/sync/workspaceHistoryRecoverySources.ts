@@ -24,7 +24,7 @@ type SourceContext = { workspaceId: string; wire: PrivateReplicaWire; configurat
   fetchForConfig(config: BlindReplicaConfig): typeof fetch }
 
 export function receivedHistoryHasRustyArchiveRoute(row: Pick<StoredReceivedHistoryBaseline, "peerProofs" | "wire">): boolean {
-  return row.peerProofs === undefined || row.wire !== undefined
+  return !row.peerProofs || row.wire !== undefined
 }
 
 async function addRecoverySource(input: AddSource, context: SourceContext, sources: HistoryRecoveryArchiveSource[],
@@ -143,6 +143,7 @@ async function addPublicationSources(publications: Awaited<ReturnType<typeof lis
 async function addReceivedSources(received: Awaited<ReturnType<ReturnType<typeof createReceivedHistoryBaselineRepository>["readArchiveRecords"]>>,
   context: SourceContext, sources: HistoryRecoveryArchiveSource[], readers: Map<string, (id: string) => Promise<EncryptedArchiveObject | undefined>>) {
   for (const row of received) {
+    if (row.scopeId === undefined) continue
     const objects = new Map(row.encryptedObjects.map(entry => [entry.ciphertextId, entry.object as EncryptedArchiveObject]))
     const wire = row.wire === undefined ? undefined : parseWireHistoryBaseline(row.wire)
     if (wire && wire.signedJson !== toBase64Url(row.signedJson)) throw new Error("Received Rusty history route differs from its signed source")

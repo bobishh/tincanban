@@ -115,7 +115,24 @@ function assertPeerEvidenceSources(auxiliary: Map<string, unknown>): void {
     if (!auxiliary.has(`peer-history-source/${baselineId}`)) throw new Error("Peer history recovery object has no retained source")
   }
 }
-async function persistPeerRecoveryObjects(personId: string, workspaceId: string, auxiliary: Map<string, unknown>,
+/** Local capture and recovered copies share the same content-addressed archive store. */
+export async function retainLocalPeerHistoryArchive(personId: string, workspaceId: string, baselineId: string,
+  objects: ReadonlyMap<string, Uint8Array>, ensureCurrent: () => void): Promise<void> {
+  validBinding(personId, workspaceId, baselineId)
+  if (!objects.size || objects.size > MAX_OBJECTS) throw new Error("Invalid local history archive size")
+  await persistPeerRecoveryObjects(personId, workspaceId, peerArchiveEntries(baselineId, objects), ensureCurrent)
+}
+
+function* peerArchiveEntries(baselineId: string, objects: ReadonlyMap<string, Uint8Array>): Iterable<[string, Uint8Array]> {
+  let total = 0
+  for (const [objectId, bytes] of objects) {
+    total += bytes.byteLength
+    if (total > MAX_BYTES || bytes.byteLength > 256 * 1024) throw new Error("Local history archive exceeds its size limit")
+    yield [`peer-history-object/${baselineId}:${objectId}`, bytes]
+  }
+}
+
+async function persistPeerRecoveryObjects(personId: string, workspaceId: string, auxiliary: Iterable<[string, unknown]>,
   ensureCurrent: () => void): Promise<void> {
   ensureCurrent()
   const database = persistence()
@@ -124,6 +141,7 @@ async function persistPeerRecoveryObjects(personId: string, workspaceId: string,
     if (!(bytes instanceof Uint8Array)) throw new Error("Invalid peer history recovery object bytes")
     const { baselineId, objectId } = peerObjectKey(key)
     const digest = await sha256Base64Url(bytes)
+    if (digest !== objectId) throw new Error("Peer history archive object hash changed")
     const storageKey = await keyFor(personId, workspaceId, baselineId, objectId)
     ensureCurrent()
     const value: CachedPeerObject = { kind: "workspace-peer-history-recovery-object", version: 1, personId,

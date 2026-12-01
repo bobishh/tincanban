@@ -17,7 +17,7 @@ export function createReplicationState() {
     deviceSyncIssues: ref<Record<string, string>>({}),
     statuses: ref<Record<string, ReplicaHealth>>({}), now: ref(Date.now()),
     attachmentCoverage: ref<Record<string, AttachmentCoverageStatus[]>>({}),
-    busy: ref(false), error: ref(""), notice: ref(""), historyNotices: ref<Record<string, string>>({}),
+    busy: ref(false), archiving: ref(false), error: ref(""), notice: ref(""), historyNotices: ref<Record<string, string>>({}),
   }
 }
 

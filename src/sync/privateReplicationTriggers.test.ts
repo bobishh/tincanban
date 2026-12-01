@@ -1,6 +1,7 @@
 import { expect, test, vi } from "vitest"
 import { ref } from "vue"
-import { createReplicationFollowUp, hiddenReplicationPollMs, replicationPollDelay, startPrivateReplicationTriggers, visibleReplicationPollMs } from "./privateReplicationTriggers"
+import { createReplicationFollowUp } from "./replicaDelivery"
+import { hiddenReplicationPollMs, replicationPollDelay, startPrivateReplicationTriggers, visibleReplicationPollMs } from "./privateReplicationTriggers"
 
 test("Given a visible document, when the fallback poll is chosen, then it is shorter than the hidden fallback", () => {
   expect(replicationPollDelay(false)).toBe(visibleReplicationPollMs)

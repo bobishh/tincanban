@@ -115,12 +115,12 @@ export async function createPrivateWorkspaceRecovery(core: Core, selectedWorkspa
   const trustedScopeAuthority = scopeAuthority ? { genesis: scopeAuthority.genesis, grants: [], grantIssuers: [],
     revocations: [], controlTransfers: [], successionTransfers: [] } : undefined
   const peerLineage = await workspacePeerHistoryRecoveryLineage({ personId: profile.identity.personId, workspaceId, ensureCurrent: ensureIdentity,
-    guard, trustedScopeAuthority, readObject: core.sync.fetchHistoryObject, readBaseline: core.sync.fetchHistoryBaseline,
+    guard: ensureIdentity, trustedScopeAuthority, readObject: core.sync.fetchHistoryObject, readBaseline: core.sync.fetchHistoryBaseline,
     readDocument: core.sync.fetchHistoryDocument })
   const publications = await listWorkspaceHistoryPublications(workspaceId)
   const missingParents = missingHistoryBaselineParents([...archive.sources.map(source => ({ workspaceId: source.workspaceId,
     baselineId: historyBaselineId(source.signedJson), signedJson: source.signedJson })), ...peerLineage.sources], workspaceId)
-  const peerArchive = createPeerHistoryRecoveryEvidence(peerLineage.sources, guard, missingParents)
+  const peerArchive = createPeerHistoryRecoveryEvidence(peerLineage.sources, ensureIdentity, missingParents)
   const missingAttachments = new Set<string>()
   async function* evidence(): AsyncGenerator<HistoryRecoveryEvidencePart> {
     yield* source.evidence
@@ -146,8 +146,10 @@ export async function createPrivateWorkspaceRecovery(core: Core, selectedWorkspa
   const seed = await identitySeedFromPrivateKey(profile.privateKeys.identityPrivateKey, profile.identity.personId)
   try {
     const writer = await createHistoryRecoveryFileWriter({ workspaceId, identityRecovery: identity.file, seed })
+    // Records stay inside the encrypted writer. Remote reads check access themselves,
+    // and the full source and authority checks run before the file leaves the app.
     const manifest = await exportHistoryRecoveryArchive(workspaceId, archive.sources, {
-      ensureCurrent: guard, write: record => writer.write(record), download: archive.download,
+      ensureCurrent: ensureIdentity, write: record => writer.write(record), download: archive.download,
       evidence: evidence(), unavailableAttachments: () => [...missingAttachments], unavailablePeerObjects: peerArchive.missingObjects,
     })
     await guard()

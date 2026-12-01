@@ -9,7 +9,7 @@ import { initSync, WasmStateCore, type WasmVerifiedReceivedHistoryBaseline } fro
 import { computeWorkspaceAdmission, type IncomingAuthorizationBundle, type WorkspaceAdmissionResult, type WorkspaceWriteAuthorityEvidence,
   mergeAttachmentLocators, parseAttachmentLocators, readWorkspaceReplicaSnapshot, encodeWorkspaceDocumentChanges,
   type WorkspaceAdmissionSource,
-  parseWireHistoryBaseline, type AttachmentLocator, type HistoryBaselineFetchPort, type WireHistoryBaseline,
+  parseOwnerHistorySnapshot, ownerHistorySnapshotRouting, type AttachmentLocator, type OwnerHistorySnapshot,
   type WorkspaceChangeAuthorization } from "../../../src/product-replica";
 import { importWorkspaceHistory } from "../../../src/product-replica/workspaceHistoryImport";
 import { authorityCertificateEvidence, mergeAuthorizationRecords } from "../../../src/product-replica/workspaceAuthorizationRecords";
@@ -49,7 +49,6 @@ import { parseAutomationObservationProof, type AutomationObservationProof } from
 import type { ApplicationReviewOption } from "../../../src/domain/applicationReviewData";
 import { assertRetainsReplicaContentKeys, openWithReplicaContentKeys, parseReplicaContentKeys } from "../../../src/domain/replicaContentKeys";
 import { parseReplicaConfig } from "../../../src/domain/replicaConfig";
-import { createArchiveRemote } from "@meta-uber/mesh-replication/history-archive-remote";
 import { assertWorkerHistoryCoversHeads, receiveWorkerHistoryBasis, restoreWorkerHistoryBasis, validateWorkerHistoryAuthority,
   type StoredWorkerHistoryBasis } from "./historyBaseline";
 import { deliverPublicBoard } from "../../../src/public/publicDelivery";
@@ -119,7 +118,7 @@ export type AutomationReplicaBindings = {
 
 export type AutomationInitialSnapshot = {
   document: string;
-  history?: WireHistoryBaseline;
+  history?: OwnerHistorySnapshot;
   scopeAuthoritySnapshot?: unknown;
   authorization: IncomingAuthorizationBundle;
   chat?: unknown;
@@ -130,7 +129,6 @@ export type ReplicaTransport = {
   inventory: typeof inventoryBlindObjects;
   download: typeof downloadBlindObject;
   upload: (access: BlindAccess, object: BlindObject, requestId?: string, observedSequence?: number, fetcher?: RustyFetch) => Promise<BlindReceipt>;
-  archive?: (access: BlindAccess, guard: () => void | Promise<void>, fetcher?: RustyFetch) => HistoryBaselineFetchPort;
   publicDelivery?: typeof deliverPublicBoard;
   receiptVerified?: (receipt: BlindReceipt, object: BlindObject, requestId: string,
     includedEvents: Readonly<Record<string, { changeHash?: string }>>) => Promise<void>;
@@ -259,12 +257,8 @@ type PendingUpload = { hash: string; object: BlindObject; requestId?: string; ob
 type ActiveHistoryUsage = { baselineId: string | null; admittedChanges: number; encodedBytes: number };
 const activeHistoryChangeLimit = 512;
 const activeHistoryByteLimit = 4 * 1024 * 1024;
-function historyBaselineId(wire: WireHistoryBaseline): string {
-  const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(decodeBlindBytes(wire.signedJson))) as { payload?: { baselineId?: unknown } };
-  if (typeof value.payload?.baselineId !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(value.payload.baselineId)) {
-    throw new Error("Worker history baseline identifier is invalid");
-  }
-  return value.payload.baselineId;
+function historyBaselineId(wire: OwnerHistorySnapshot): string {
+  return ownerHistorySnapshotRouting(wire).baselineId;
 }
 function parseActiveHistoryUsage(value: unknown, baselineId: string | null): ActiveHistoryUsage | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
@@ -336,7 +330,7 @@ type SerializedReplica = {
   applied: Record<string, AppliedEvent>;
   publicDelivery?: { pending: boolean; sourceHeads: string[]; error?: string };
 };
-type WireSnapshot = { version: 1 | 2; history?: WireHistoryBaseline; workspaceId: string; document: string; authorization: IncomingAuthorizationBundle;
+type WireSnapshot = { version: 1 | 2; history?: OwnerHistorySnapshot; workspaceId: string; document: string; authorization: IncomingAuthorizationBundle;
   chat: OpaqueChatBatch | null; attachments?: AttachmentLocator[] };
 
 const defaultTransport: ReplicaTransport = {
@@ -457,11 +451,10 @@ export class AutomationReplica {
         if (retained?.history) {
           replica.history = structuredClone(retained.history);
           replica.historyBasis = await restoreWorkerHistoryBasis(replica.history, packet.workspaceId,
-            replica.blind, replica.scopeAuthoritySnapshot, ensureCurrent, ensureCurrent);
+            replica.scopeAuthoritySnapshot, ensureCurrent, ensureCurrent);
         } else {
           const received = await receiveWorkerHistoryBasis({ wire: packet.initial.history, workspaceId: packet.workspaceId,
-            config: replica.blind, trustedScopeAuthority: replica.scopeAuthoritySnapshot,
-            fetch: replica.archiveReader(ensureCurrent), guard: ensureCurrent, ensureCurrent });
+            trustedScopeAuthority: replica.scopeAuthoritySnapshot, guard: ensureCurrent, ensureCurrent });
           replica.history = received.stored; replica.historyBasis = received.basis;
         }
       }
@@ -682,7 +675,7 @@ export class AutomationReplica {
         await guard();
         if (!replica.historyBasis || replica.historyBasis.envelope().payload.baselineId !== baselineId) throw new Error("Worker has not received the exact requested verified history baseline");
         assertFullyAdmitted(replica.admission(), decodeBlindBytes(replica.rawDocument));
-        await assertWorkerHistoryCoversHeads(replica.historyBasis, sourceHeads, replica.blind, replica.archiveReader(guard), guard);
+        await assertWorkerHistoryCoversHeads(replica.historyBasis, sourceHeads, guard);
         await guard();
       }),
       historyBaselineId: () => replica.historyBasis?.envelope().payload.baselineId,
@@ -1418,7 +1411,7 @@ export class AutomationReplica {
           const missing = heads.filter(head => !Automerge.hasHeads(document, [head]));
           if (!missing.length) return;
           if (!this.historyBasis) throw new Error("Synchronize this board before public delivery");
-          await assertWorkerHistoryCoversHeads(this.historyBasis, missing, this.blind, this.archiveReader(ensureCurrent), ensureCurrent);
+          await assertWorkerHistoryCoversHeads(this.historyBasis, missing, ensureCurrent);
         },
         sign: async payload => {
           const context = await this.executionSigningContext("rusty-publication-command", {
@@ -1515,12 +1508,6 @@ export class AutomationReplica {
     });
   }
 
-  private archiveReader(guard: () => void | Promise<void>): HistoryBaselineFetchPort {
-    if (this.transport.archive) return this.transport.archive({ ...this.blind }, guard, this.storageFetcher());
-    const remote = createArchiveRemote({ ...this.blind }, { fetch: this.storageFetcher() ?? fetch, ensureCurrent: guard });
-    return { download: id => remote.download(id), ensureCurrent: guard };
-  }
-
   private wireSnapshot(): WireSnapshot {
     return { version: 1, workspaceId: this.workspaceId, document: this.rawDocument,
       authorization: { version: 1, records: normalizeWireAuthorizations(this.authorizations), authority: this.authority }, chat: this.chat,
@@ -1584,15 +1571,14 @@ export class AutomationReplica {
     const nextAttachments = mergeAttachmentLocators(this.attachments, snapshot.attachments);
     const incoming = decodeBlindBytes(snapshot.document), local = decodeBlindBytes(this.rawDocument);
     let nextHistory = this.history, nextBasis = this.historyBasis, switching = false;
-    if (snapshot.history && canonicalizeJson(parseWireHistoryBaseline(snapshot.history)) !== canonicalizeJson(this.history?.wire ?? null)) {
+    if (snapshot.history && canonicalizeJson(parseOwnerHistorySnapshot(snapshot.history)) !== canonicalizeJson(this.history?.wire ?? null)) {
       if (!this.scopeAuthoritySnapshot) throw new Error("Worker history requires an admitted signed scope authority");
       if (this.progress.pending) throw new Error("Confirm the exact original Worker outbox before switching history basis");
-      const reader = this.archiveReader(guard);
-      const received = await receiveWorkerHistoryBasis({ wire: snapshot.history, workspaceId: this.workspaceId, config: this.blind,
-        trustedScopeAuthority: this.scopeAuthoritySnapshot, previous: this.historyBasis, fetch: reader, guard, ensureCurrent });
+      const received = await receiveWorkerHistoryBasis({ wire: snapshot.history, workspaceId: this.workspaceId,
+        trustedScopeAuthority: this.scopeAuthoritySnapshot, previous: this.historyBasis, guard, ensureCurrent });
       try {
         const document = Automerge.load<WorkspaceDocumentV2>(local);
-        try { await assertWorkerHistoryCoversHeads(received.basis, Automerge.getHeads(document), this.blind, reader, guard); }
+        try { await assertWorkerHistoryCoversHeads(received.basis, Automerge.getHeads(document), guard); }
         finally { Automerge.free(document); }
       } catch (error) { received.basis.free(); throw error; }
       nextHistory = received.stored; nextBasis = received.basis; switching = true;
@@ -2037,9 +2023,8 @@ function validateBindings(bindings: AutomationReplicaBindings, scope?: Automatio
 
 async function restoreSerializedHistory(value: SerializedReplica, ensureCurrent: () => void): Promise<WasmVerifiedReceivedHistoryBaseline | undefined> {
   if (!value.history) return undefined;
-  if (!value.blind) throw new Error("Stored archive has no content keys");
   const anchor = validateWorkerHistoryAuthority(value.scopeAuthoritySnapshot, value.workspaceId);
-  return restoreWorkerHistoryBasis(value.history, value.workspaceId, value.blind, anchor, ensureCurrent, ensureCurrent);
+  return restoreWorkerHistoryBasis(value.history, value.workspaceId, anchor, ensureCurrent, ensureCurrent);
 }
 
 async function parseManagementReplica(serialized: string, persist: unknown): Promise<SerializedReplica> {

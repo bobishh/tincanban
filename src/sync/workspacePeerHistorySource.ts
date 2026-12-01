@@ -110,6 +110,14 @@ export function createWorkspacePeerHistorySource(input: Inputs) {
       if (!remoteDeviceId || !/^[A-Za-z0-9_-]{43}$/.test(baselineId) || binding.workspaceId !== workspaceId) return undefined
       const { profile, guard } = identity()
       guard()
+      const peerSources = await workspacePeerHistoryRecoverySources(profile.identity.personId, workspaceId, guard)
+      for (const source of peerSources) {
+        const payload = (JSON.parse(new TextDecoder().decode(source.signedJson)) as { payload: { baselineId: string; historyEpoch: number } }).payload
+        if (payload.baselineId !== baselineId || payload.historyEpoch !== binding.historyEpoch) continue
+        const bytes = await source.read(objectId, binding)
+        guard()
+        if (bytes) return bytes
+      }
       const wire = await exportPrivateReplicaState(profile.identity.personId), fingerprint = canonicalizeJson(wire)
       const ensureCurrent = async () => {
         guard()
@@ -117,14 +125,6 @@ export function createWorkspacePeerHistorySource(input: Inputs) {
           throw new Error("Private workspace access changed during peer history read")
         }
         guard()
-      }
-      const peerSources = await workspacePeerHistoryRecoverySources(profile.identity.personId, workspaceId, ensureCurrent)
-      for (const source of peerSources) {
-        const payload = (JSON.parse(new TextDecoder().decode(source.signedJson)) as { payload: { baselineId: string; historyEpoch: number } }).payload
-        if (payload.baselineId !== baselineId || payload.historyEpoch !== binding.historyEpoch) continue
-        const bytes = await source.read(objectId, binding)
-        await ensureCurrent()
-        if (bytes) return bytes
       }
       const archive = await workspaceHistoryRecoverySources(workspaceId, wire, ensureCurrent,
         config => recoveryScopeFetcher(config, profile, input, guard))

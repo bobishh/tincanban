@@ -3,16 +3,17 @@ import type { createPrivateReplicationActions } from "./privateReplicationAction
 
 /** Reserve one user request without disabling controls for background I/O. Drain follows every settlement, including failure. */
 export function createPrivateReplicaUserActions(waitForBackground: () => Promise<unknown>, captureSession: () => () => void,
-  syncNow: () => Promise<void>, afterSync: () => void, onActionSettled: () => void) {
+  syncNow: () => Promise<void>, afterSync: () => void, onActionSettled: () => void, waitForHistory: () => Promise<unknown>) {
   const busy = ref(false)
-  function manual<Args extends unknown[], Result>(operation: (...args: Args) => Promise<Result>, drain = true) {
+  function manual<Args extends unknown[], Result>(operation: (...args: Args) => Promise<Result>, drain = true,
+    wait: (...args: Args) => Promise<unknown> = waitForBackground) {
     return async (...args: Args): Promise<Result> => {
-      if (busy.value) throw new Error("Another Rusty action is already pending")
+      if (busy.value) throw new Error("Another sync action is already pending")
       const guard = captureSession()
       guard()
       busy.value = true
       try {
-        await waitForBackground()
+        await wait(...args)
         guard()
         return await operation(...args)
       } finally {
@@ -26,7 +27,8 @@ export function createPrivateReplicaUserActions(waitForBackground: () => Promise
       attach: manual(actions.attach), resumeRustyOperation: manual(actions.resumeRustyOperation), forgetRusty: manual(actions.forgetRusty),
       addRustyConnection: manual(actions.addRustyConnection), attachAfterIdentityApproval: manual(actions.attachAfterIdentityApproval),
       updateDeviceAccess: manual(actions.updateDeviceAccess), revokeIdentityDevice: manual(actions.revokeIdentityDevice),
-      recoverCredentialConflict: manual(actions.recoverCredentialConflict), compactWorkspaceHistory: manual(actions.compactWorkspaceHistory),
+      recoverCredentialConflict: manual(actions.recoverCredentialConflict),
+      compactWorkspaceHistory: manual(actions.compactWorkspaceHistory, true, waitForHistory),
       remove: manual(actions.remove),
     }
   }

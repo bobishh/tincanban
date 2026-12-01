@@ -35,6 +35,18 @@ test("Given a delta completing the local frontier, when received, then restore t
   } finally { clone.mockRestore(); f.close() }
 })
 
+test("Given both snapshots already share an owner checkpoint, when a card changes, then send only the new document changes", async () => {
+  const f = fixture()
+  const history = { signedJson: "e30", document: "AQ", proofs: [{ objectId: "A".repeat(43), bytes: "AQ" }] }
+  try {
+    const delta = encodeWorkspaceDocumentChanges({ ...f.snapshot, version: 2, history }, { ...f.updated, version: 2, history })
+    expect(delta).toBeDefined()
+    const snapshot = await readWorkspaceReplicaSnapshot(delta!, "board", async () => decodeBlindBytes(f.snapshot.document))
+    expect(snapshot.document).toBe(f.updated.document)
+    expect(snapshot.history).toBeUndefined()
+  } finally { f.close() }
+})
+
 test("Given a document delta and a concurrent local edit, when replayed twice, then preserve both edits without duplicating changes", async () => {
   const f = fixture()
   let local = Automerge.load<{ title: string; notes: string }>(decodeBlindBytes(f.snapshot.document))

@@ -1,8 +1,13 @@
+import { createReplicaDelivery, type DeliveryJob, type DeliverySession } from "./replicaDelivery"
+import { reportDeviceSyncProblem, type PrivateReplicationState } from "./privateReplicationState"
+import type { createPrivateReplicaRuntime } from "./privateReplicaLoop"
+import type { createBoardFreshness, recordReplicaHealth } from "./replicaHealthRun"
+import { requiresRustyPermissionMigration } from "./rustyPermissionMigration"
 import { listPendingWorkspaceDepartures } from "../storageWorkspaceDeparture"
 import type { Ref } from "vue"
 import type { useTincanban } from "../state"
 import { canonicalizeJson } from "../domain/identity"
-import type { BlindReplica, BlindReplicaConfig, IdentityReplicaConfig, PrivateReplicaConfig, PrivateReplicaConflictSummary } from "./blindReplication"
+import type { BlindReplicaConfig, IdentityReplicaConfig, PrivateReplicaConfig, PrivateReplicaConflictSummary } from "./blindReplication"
 import { replicaKey, type ReplicaHealth } from "./replicationHealth"
 import { getPrivateReplicaConfigurations, getPrivateReplicaConflictSummaries, persistPrivateReplicaProgress, readReplicaWriterUpgrade } from "./privateReplicaRepository"
 import { provisionIdentityReplicas } from "./provisionIdentityReplicas"
@@ -13,8 +18,7 @@ import type { BoardReplicaRead } from "./replicationHealth"
 import { privateReplicaConfigurationKey, privateReplicaOperationKey } from "./privateReplicaBinding"
 import type * as BlindReplicaStore from "./blindReplicaStore"
 
-type Replica = { binding: string; sync: (observeRead?: (result: BoardReplicaRead) => void) => Promise<boolean | void>; pull?: () => Promise<boolean>; flushCurrentSnapshot?: () => Promise<void>;
-  checkpointHistoryBaseline?: BlindReplica["checkpointHistoryBaseline"] }
+type Replica = { binding: string; sync: (observeRead?: (result: BoardReplicaRead) => void) => Promise<boolean | void>; pull?: () => Promise<boolean>; flushCurrentSnapshot?: () => Promise<void> }
 type Session = { owner: string; epoch?: number; guard: () => void; reload: () => Promise<void>;
   configs: Ref<BlindReplicaConfig[]>; cache: Map<string, Replica>; attachmentCoverage?: Ref<Record<string, AttachmentCoverageStatus[]>>;
   queueWriterMaintenance?: (config: BlindReplicaConfig) => void }
@@ -152,9 +156,101 @@ async function constructPrivateReplica(app: ReturnType<typeof useTincanban>, con
   if ("flushCurrentSnapshot" in implementation && typeof implementation.flushCurrentSnapshot === "function") {
     result.flushCurrentSnapshot = () => implementation.flushCurrentSnapshot()
   }
-  if ("checkpointHistoryBaseline" in implementation && typeof implementation.checkpointHistoryBaseline === "function") {
-    result.checkpointHistoryBaseline = (...args) => { guard(); return implementation.checkpointHistoryBaseline(...args) }
-  }
   cache.set(key, result)
   return result
+}
+
+type Freshness = ReturnType<typeof createBoardFreshness>
+type HealthRun = { recordReplicaHealth: typeof recordReplicaHealth; createBoardFreshness: typeof createBoardFreshness }
+
+type PrivateReplicaDeliveryInput = {
+  state: PrivateReplicationState
+  activeWorkspaceId: () => string
+  freshness: Ref<Freshness | undefined>
+  capture: () => DeliverySession
+  live: (owner: string, epoch: number) => boolean
+  reserved: () => boolean
+  replica: ReturnType<typeof createPrivateReplicaRuntime>["replica"]
+  revoke: (config: BlindReplicaConfig) => Promise<unknown>
+  reload: (owner: string, epoch: number) => Promise<void>
+  provision: (owner: string, epoch: number) => Promise<string[]>
+  maintainWriters: (owner: string, epoch: number) => void
+  afterFullPass: (owner: string, epoch: number) => Promise<void>
+  hasConfiguredWork: () => boolean
+}
+
+export function createPrivateReplicaDelivery(input: PrivateReplicaDeliveryInput) {
+  const { state } = input
+  let recorded: HealthRun | undefined
+  const health = async () => {
+    recorded ??= await import("./replicaHealthRun")
+    input.freshness.value ??= recorded.createBoardFreshness(state.configs, state.now, () => input.capture().owner, input.activeWorkspaceId)
+    return recorded
+  }
+  const matches = (session: DeliverySession) => input.live(session.owner, session.epoch)
+  return createReplicaDelivery({
+    capture: input.capture, matches, accessReserved: input.reserved,
+    canStart: duringAction => !state.busy.value && !state.archiving.value && (!input.reserved() || duringAction) &&
+      matches(input.capture()) && Boolean(input.capture().owner) && input.hasConfiguredWork(),
+    activeWorkspaceId: input.activeWorkspaceId,
+    workspaceJobs: session => state.configs.value.map(config => ({
+      ...jobFor(config, session, current => readBoard(health, input, config, current)),
+      workspaceId: config.workspaceId, selectable: !config.removalPending,
+    })),
+    backgroundJobs: session => state.identityConfigs.value.map(config =>
+      jobFor(config, session, current => readProfile(health, input, config, current))),
+    prepare: async () => { await health() },
+    reload: session => input.reload(session.owner, session.epoch),
+    provision: session => input.provision(session.owner, session.epoch),
+    maintainWriters: session => { input.maintainWriters(session.owner, session.epoch) },
+    catchingUp: () => Object.values(state.statuses.value).some(status => status.phase === "catching-up"),
+    begin: boardOnly => { beginDeliveryPass(state, boardOnly) },
+    end: () => { state.busy.value = false },
+    report: (failures, boardOnly) => { reportDeliveryPass(state, failures, boardOnly) },
+    fail: (cause, session) => { if (matches(session)) reportDeviceSyncProblem(input.state, cause) },
+    afterFullPass: session => input.afterFullPass(session.owner, session.epoch),
+  }, 2)
+
+  function jobFor(config: PrivateReplicaConfig, session: DeliverySession, run: DeliveryJob["run"]): DeliveryJob {
+    const key = privateReplicaOperationKey(session.owner, session.epoch, config)
+    const list = config.purpose === "identity" ? state.identityConfigs : state.configs
+    return { key, run, available: () => list.value.some(candidate =>
+      privateReplicaOperationKey(session.owner, session.epoch, candidate) === key) }
+  }
+}
+
+function beginDeliveryPass(state: PrivateReplicationState, boardOnly: boolean) {
+  state.busy.value = true
+  if (boardOnly) return
+  state.error.value = ""; state.notice.value = ""
+  state.deviceSyncIssues.value = Object.fromEntries(Object.entries(state.deviceSyncIssues.value).filter(([key]) => key !== "session"))
+}
+
+function reportDeliveryPass(state: PrivateReplicationState, failures: readonly string[], boardOnly: boolean) {
+  if (failures.length) state.error.value = failures.join("; ")
+  else if (!boardOnly && !Object.keys(state.deviceSyncIssues.value).length) state.notice.value = "Configured encrypted replicas synchronized."
+}
+
+async function readBoard(health: () => Promise<HealthRun>, input: PrivateReplicaDeliveryInput, config: BlindReplicaConfig, current: () => boolean) {
+  const module = await health()
+  const checks = input.freshness.value
+  if (!checks) return
+  const message = await module.recordReplicaHealth(config, input.state.statuses, async () => {
+    if (config.removalPending) { await input.revoke(config); return }
+    return checks.check(config, current, async observeRead => (await input.replica(config)).sync(observeRead))
+  }, current, input.state.deviceSyncIssues)
+  return message && `Board (${new URL(config.origin).host}): ${message}`
+}
+
+async function readProfile(health: () => Promise<HealthRun>, input: PrivateReplicaDeliveryInput, config: IdentityReplicaConfig, current: () => boolean) {
+  const module = await health()
+  const message = await module.recordReplicaHealth(config, input.state.statuses, async () => {
+    if (config.removalPending) throw new Error("Private connection removal is pending")
+    try { return await (await input.replica(config)).sync() }
+    catch (cause) {
+      if (current() && requiresRustyPermissionMigration(cause)) input.state.profilePermissionUpdates.value = [...new Set([...input.state.profilePermissionUpdates.value, config.origin])]
+      throw cause
+    }
+  }, current, input.state.deviceSyncIssues)
+  return message && `Profile (${new URL(config.origin).host}): ${message}`
 }

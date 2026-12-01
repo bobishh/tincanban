@@ -4,9 +4,7 @@ import type { BlindCheckpointRequest, submitBlindCheckpoint } from "./blindCheck
 import { canonicalizeJson } from "../domain/identityCrypto"
 import { ReplicaEngine, emptyReplicaState, type ReplicaState } from "@meta-uber/mesh-replication/replica-engine"
 import type { BlindObject } from "@meta-uber/mesh-replication/rusty-replica"
-import type { BlindCheckpointRequest as HistoryCheckpointRequest } from "./blindCheckpoint"
-import type { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
-import type { AttachmentLocator, WorkspaceReplicaSnapshot } from "../product-replica"
+import type { AttachmentLocator, OwnerHistorySnapshot, WorkspaceReplicaSnapshot } from "../product-replica"
 import { openWithReplicaContentKeys } from "./replicaContentKeys"
 import { pushWithCheckpointRefresh, uploadWithCheckpointEvidence } from "./rustyCheckpointRecovery"
 
@@ -37,10 +35,9 @@ export type BlindReplicaStore = {
   /** True when a saved file transfer still needs its retry. Absent means this replica has no file retry queue. */
   attachmentRetryPending?: () => Promise<boolean>
   /** Owner-signed compact history descriptor; implementations must return only durably covered state. */
-  readHistoryBaseline?: (id: string) => Promise<unknown | undefined>
+  readHistoryBaseline?: (id: string) => Promise<OwnerHistorySnapshot | undefined>
   /** Verify and atomically admit the compact basis before publishing its projection. */
   receiveHistoryBaseline?: (id: string, document: Uint8Array, authorization: unknown, history: unknown) => Promise<void>
-  prepareHistoryCheckpoint?: (bytes: Uint8Array, object: BlindObject, expectedSequence: number, baselineId: string, existing?: HistoryCheckpointRequest, candidate?: WasmVerifiedReceivedHistoryBaseline, history?: unknown) => Promise<HistoryCheckpointRequest>
   checkpointAllowed?: (request?: BlindCheckpointRequest) => Promise<boolean>
   prepareCheckpoint?: (bytes: Uint8Array, object: Awaited<ReturnType<typeof encryptBlindObject>>, expectedSequence: number) => Promise<BlindCheckpointRequest | undefined>
   diagnostic?: (event: string, detail: Record<string, unknown>) => void
@@ -200,32 +197,6 @@ export class BlindReplica {
   /** Maintenance retries saved ciphertext without preparing attachments or serializing a fresh snapshot. */
   drainPending(): Promise<boolean> { return this.schedule(() => { this.requireWriter(); return this.engine.drainPending() }) }
 
-  /** The frozen history transition owns the original storage fence and durable replacement request. */
-  checkpointHistoryBaseline(owner: string, transitionId: string, baselineId: string,
-    candidate?: WasmVerifiedReceivedHistoryBaseline, history?: unknown): Promise<void> {
-    return this.schedule(async () => {
-      this.requireWriter()
-      if ((await this.readProgress()).pending) throw new Error("Drain the original outbox before history checkpoint")
-      const { publishHistoryStorageCheckpoint } = await import("./blindHistoryCheckpoint")
-      const result = await publishHistoryStorageCheckpoint(owner, this.config, transitionId, baselineId, {
-        guard: () => { this.store.ensureIdentity?.() }, ensureCurrent: () => this.ensureCurrent(),
-        capture: () => this.snapshot(candidate?.document(), history),
-        prepare: async (bytes, object, sequence, id, existing) => {
-          await this.ensureCurrent()
-          if (!this.store.prepareHistoryCheckpoint) throw new Error("History checkpoint validation is unavailable")
-          return this.store.prepareHistoryCheckpoint(bytes, object, sequence, id, existing, candidate, history)
-        },
-        submit: request => this.transport.checkpoint!(this.config, request),
-      })
-      await this.ensureCurrent()
-      if (candidate) return
-      const progress = await this.readProgress()
-      if (progress.pending) throw new Error("History checkpoint cannot replace a pending original upload")
-      await this.persistProgress(progress.generation, { ...progress, generation: progress.generation + 1,
-        cursor: Math.max(progress.cursor, result.sequence), lastUploaded: result.hash, uploadedRevision: undefined })
-    })
-  }
-
   /** Confirm the current locator index as well as any older uncertain upload before file coverage completes. */
   flushCurrentSnapshot(): Promise<void> {
     return this.schedule(async () => {
@@ -250,7 +221,7 @@ export class BlindReplica {
   }
 
   private async captureSnapshot() {
-    const captured = await this.snapshot(undefined, undefined, { includeStoredHistory: false })
+    const captured = await this.snapshot()
     const parts = captured.hash === this.capturedHash && this.capturedParts
       ? this.capturedParts
       : await this.parts(captured.snapshot)
@@ -319,13 +290,13 @@ export class BlindReplica {
     this.freshUpload = false
   }
 
-  private async snapshot(document?: Uint8Array, historyOverride?: unknown, options?: { includeStoredHistory?: boolean }) {
-    const bytes = document ?? await this.store.read(this.config.workspaceId)
+  private async snapshot() {
+    const bytes = await this.store.read(this.config.workspaceId)
     const snapshot: Snapshot = { version: 1, workspaceId: this.config.workspaceId, document: encodeBlindBytes(bytes),
       authorization: await this.store.authorization(bytes, this.config.workspaceId), chat: await this.store.readChat(this.config.workspaceId) }
-    const history = historyOverride ?? (options?.includeStoredHistory === false ? undefined : await this.store.readHistoryBaseline?.(this.config.workspaceId))
+    const history = await this.store.readHistoryBaseline?.(this.config.workspaceId)
     if (history !== undefined) {
-      snapshot.history = (await import("../product-replica")).parseWireHistoryBaseline(history)
+      snapshot.history = history
       snapshot.version = 2
     }
     const attachments = await readAttachmentLocators(await this.store.readAttachments?.(this.config.workspaceId))

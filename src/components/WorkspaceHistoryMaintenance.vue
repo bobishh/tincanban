@@ -13,8 +13,6 @@ function presentError(cause: unknown) {
     return "Browser storage is full. Free up space, then retry archiving history."
   }
   const message = cause instanceof Error ? cause.message : ""
-  if (message === "History compaction requires one active Rusty connection for this board") return "Connect this workspace to Rusty, then try again."
-  if (message === "Wait for current Rusty sync to finish") return "Wait for Rusty to finish syncing, then retry archiving history."
   if (/^Only (?:the current )?workspace owner (?:may|can)/i.test(message)) return "Only the workspace owner can archive history."
   if (/history (?:has unresolved|contains changes that require review)/i.test(message)) return "Resolve pending or quarantined changes before archiving history."
   return message ? `Could not archive history. ${message}` : "Could not archive history. Try again."

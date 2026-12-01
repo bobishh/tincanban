@@ -1,12 +1,14 @@
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest"
+import { afterEach, beforeAll, expect, it, vi } from "vitest"
 import { readFile } from "node:fs/promises"
 import * as Automerge from "@automerge/automerge/slim"
+import { buildArchiveIndex } from "@meta-uber/mesh-replication/history-archive"
+import type { HistoryCatalogue } from "./archivedSnapshotCoverage"
 import { WorkspaceUnavailableError } from "../workspaceAvailability"
 
 const mocks = vi.hoisted(() => ({
   getWorkspaceAuthority: vi.fn(), getWorkspaceCredential: vi.fn(), getVerifiedReceivedHistoryBaseline: vi.fn(),
   ensureHistoryProgress: vi.fn(), readWorkspaceRevision: vi.fn(), readWorkspaceSnapshot: vi.fn(),
-  readActive: vi.fn(), verify: vi.fn(), revision: "snapshot-revision",
+  readActive: vi.fn(), verify: vi.fn(),
 }))
 
 vi.mock("./peerStore", () => ({ peerStore: { getWorkspaceAuthority: mocks.getWorkspaceAuthority,
@@ -19,7 +21,6 @@ vi.mock("../storage", () => ({ defaultStorage: {
 vi.mock("../storageJournal", () => ({ readWorkspaceBasisSnapshot: vi.fn(), readWorkspaceSnapshot: mocks.readWorkspaceSnapshot }))
 vi.mock("./receivedHistoryBaselineRepository", () => ({ createReceivedHistoryBaselineRepository: () => ({ readActive: mocks.readActive }) }))
 vi.mock("./peerHistoryBaselineReceiver", () => ({ verifyPeerReceivedHistoryBaseline: mocks.verify }))
-vi.mock("./blindSnapshotRevision", () => ({ createBlindSnapshotRevision: () => async () => mocks.revision }))
 
 beforeAll(async () => {
   const wasm = await readFile("node_modules/@automerge/automerge/dist/automerge.wasm")
@@ -31,27 +32,32 @@ import { receivePeerBrowserHistoryBaseline } from "./browserPeerHistoryBaselineR
 import type { PeerHistoryObjectReader } from "./workspaceSet"
 import { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
 
-function opaque(id: string, sourceHeads: string[], free = vi.fn()) {
+function opaque(id: string, sourceHeads: string[], archive?: HistoryCatalogue) {
   const value = Object.create(WasmVerifiedReceivedHistoryBaseline.prototype) as WasmVerifiedReceivedHistoryBaseline
   Object.defineProperties(value, {
     envelope: { value: () => ({ payload: { workspaceId: "board", baselineId: id, sourceHeads,
-      storage: { keyEpoch: 1, authority: { scopeId: "scope" } }, archive: { context: { workspaceId: "board" } } } }) },
+      storage: { keyEpoch: 1, authority: { scopeId: "scope" } }, archive } }) },
     originalJson: { value: () => new TextEncoder().encode(id) }, document: { value: () => new Uint8Array([1]) },
     controlJson: { value: () => new Uint8Array([2]) }, encryptedObjects: { value: () => new Map() },
-    storageVerification: { value: () => "public-receipts-only" },
-    plaintextObjects: { value: () => new Map([["P".repeat(43), new Uint8Array([3])]]) }, free: { value: free },
+    storageVerification: { value: () => "peer-plaintext" },
+    plaintextObjects: { value: () => new Map([["P".repeat(43), new Uint8Array([3])]]) }, free: { value: vi.fn() },
   })
   return value
 }
 
-async function setup(input: { activeId: string; incomingId: string; sourceHeads: string[] }) {
+async function setup(input: { activeId: string; incomingId: string; sourceHeads: string[]; archiveLocalHeads?: boolean }) {
   vi.clearAllMocks()
   const doc = Automerge.from({ title: "Local tail" })
   const workspaceBytes = Automerge.save(doc)
   const localHeads = Automerge.getHeads(doc).sort()
   Automerge.free(doc)
   const previous = opaque(input.activeId, ["original-owner-head"])
-  const candidate = opaque(input.incomingId, input.sourceHeads)
+  const context = { workspaceId: "board", historyEpoch: 1, indexId: "catalogue" }
+  const pages = new Map<string, Uint8Array>()
+  const entries = input.archiveLocalHeads ? localHeads.map(hash => ({ key: `change/${hash}`, objectId: "A".repeat(43) })) : []
+  const root = await buildArchiveIndex(context, entries, { read: async id => pages.get(id),
+    write: async (id, bytes) => { pages.set(id, bytes.slice()) } })
+  const candidate = opaque(input.incomingId, input.sourceHeads, { context, root })
   const progress = { workspaceId: "board", id: "board", baselineId: input.activeId, admittedChanges: 0, encodedBytes: 0 }
   mocks.getWorkspaceAuthority.mockResolvedValue({ scopeAuthoritySnapshot: { signed: true } })
   mocks.getWorkspaceCredential.mockResolvedValue(null)
@@ -62,7 +68,7 @@ async function setup(input: { activeId: string; incomingId: string; sourceHeads:
   mocks.readActive.mockResolvedValue({ baselineId: input.activeId })
   mocks.verify.mockResolvedValue(candidate)
   const tincanban = { readWorkspaceBytes: vi.fn(async () => workspaceBytes), getCurrentProfile: vi.fn() }
-  const reader = { ensureCurrent: vi.fn(), read: vi.fn() } as unknown as PeerHistoryObjectReader
+  const reader = { ensureCurrent: vi.fn(), read: vi.fn(async (id: string) => pages.get(id)) } as unknown as PeerHistoryObjectReader
   const descriptor = { version: 1 as const, sourceKind: "authenticated-peer-plaintext" as const, signedJson: "e30",
     baselineId: input.incomingId, documentDigest: "D".repeat(43), documentLength: 4 }
   return { previous, candidate, localHeads, workspaceBytes, tincanban, reader, descriptor,
@@ -71,7 +77,6 @@ async function setup(input: { activeId: string; incomingId: string; sourceHeads:
 }
 
 afterEach(() => vi.clearAllMocks())
-beforeEach(() => { mocks.revision = "snapshot-revision" })
 
 it("Given the active peer baseline with a newer admitted local tail, When retried, Then verify standalone and preserve same-basis idempotency", async () => {
   const f = await setup({ activeId: "A".repeat(43), incomingId: "A".repeat(43), sourceHeads: [] })
@@ -84,6 +89,12 @@ it("Given a new peer baseline that omits a current local head, When received, Th
   await expect(f.receive()).rejects.toThrow(/does not cover a local workspace head/i)
   expect(mocks.verify).toHaveBeenCalledWith(expect.objectContaining({ previous: f.previous }))
   expect(f.candidate.free).toHaveBeenCalledOnce()
+})
+
+it("Given a local head listed inside the signed archive, when the peer sends a compact basis, then allow the covered branch", async () => {
+  const f = await setup({ activeId: "A".repeat(43), incomingId: "B".repeat(43), sourceHeads: [], archiveLocalHeads: true })
+  await expect(f.receive()).resolves.toBe(f.candidate)
+  expect(f.reader.read).toHaveBeenCalled()
 })
 
 it("Given authority revision metadata without a local workspace snapshot, When receiving a peer baseline, Then treat the unavailable document as an empty local basis", async () => {

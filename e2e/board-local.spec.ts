@@ -1,5 +1,6 @@
 import { expect, test } from "./support/coverage"
 import { ensureJobSearchWorkspace } from "./support/workspaces"
+import { openSettingsFromSync } from "./support/settingsNavigation"
 
 async function addLead(page: import("@playwright/test").Page, input: { company: string; role: string; priority: string; workMode: string; fit: string }) {
   await ensureJobSearchWorkspace(page)
@@ -136,4 +137,35 @@ test("Given the board, when Sync is clicked, then members open before workspace 
   await expect(dialog.getByLabel("Job search")).toBeChecked()
   await expect(dialog.getByRole("button", { name: "Add my device", exact: true })).toBeVisible()
   expect(await page.evaluate(() => performance.getEntriesByType("resource").some((entry) => entry.name.includes("match_iroh")))).toBe(false)
+})
+
+test("Given a private board with no storage replica, when the owner archives history and reloads, then the original card version stays available", async ({ page }) => {
+  test.setTimeout(75_000)
+  await page.goto("/")
+  await addLead(page, { company: "Local archive", role: "Original position", priority: "p1", workMode: "remote", fit: "8" })
+  await page.getByRole("button", { name: "Open Local archive — Original position", exact: true }).click()
+  const detail = page.getByRole("dialog", { name: "Item overview" })
+  await detail.getByRole("button", { name: "Edit", exact: true }).click()
+  const edit = page.getByRole("dialog", { name: "Edit item" })
+  await edit.getByLabel("Role *").fill("Current position")
+  await edit.getByRole("button", { name: "Save changes", exact: true }).click()
+  await detail.getByRole("button", { name: "Close detail", exact: true }).click()
+
+  await page.getByRole("button", { name: "Sync", exact: true }).click()
+  const settings = await openSettingsFromSync(page, "Workspace")
+  const maintenance = settings.getByRole("region", { name: "Workspace history" })
+  await maintenance.getByRole("button", { name: "Archive older history", exact: true }).click()
+  const success = maintenance.getByRole("status").filter({ hasText: "Older history archived" })
+  await expect(success.or(maintenance.getByRole("alert"))).toBeVisible({ timeout: 45_000 })
+  await expect(success).toBeVisible()
+
+  await page.reload()
+  await page.getByRole("button", { name: "Open Local archive — Current position", exact: true }).click()
+  await detail.getByRole("tab", { name: "History", exact: true }).click()
+  const history = detail.getByRole("region", { name: "Item history", exact: true })
+  await history.getByRole("button", { name: "Load earlier history", exact: true }).click()
+  const original = history.locator(".item-history-entry").filter({ hasText: "Create item" })
+  await original.getByRole("button", { name: "Restore this version", exact: true }).click()
+  await expect(history.getByText("Version restored", { exact: true })).toBeVisible()
+  await expect(detail.getByRole("heading", { name: "Local archive — Original position", exact: true })).toBeVisible()
 })

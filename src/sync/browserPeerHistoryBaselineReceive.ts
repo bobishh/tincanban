@@ -8,13 +8,14 @@ import { decodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
 import type { PeerHistoryBaselineDescriptor, PeerHistoryObjectReader } from "./workspaceSet"
 import { verifyPeerReceivedHistoryBaseline } from "./peerHistoryBaselineReceiver"
 import { createReceivedHistoryBaselineRepository } from "./receivedHistoryBaselineRepository"
-import { createBlindSnapshotRevision } from "./blindSnapshotRevision"
 import type { useTincanban } from "../state"
 import { peerStore } from "./peerStore"
 import { preflightPeerHistoryAncestors } from "./peerHistoryAncestorPreflight"
-import type { VerifiedHistoryAncestors } from "./verifiedHistoryAncestors"
+import { readVerifiedHistoryAncestors, type VerifiedHistoryAncestors } from "./verifiedHistoryAncestors"
+import { archiveContainsHead, type HistoryCatalogue } from "./archivedSnapshotCoverage"
 
-const verifiedAncestors = new WeakMap<WasmVerifiedReceivedHistoryBaseline, VerifiedHistoryAncestors>()
+const verifiedReceives = new WeakMap<WasmVerifiedReceivedHistoryBaseline, { ancestors: VerifiedHistoryAncestors; heads: string[] }>()
+const decoder = new TextDecoder("utf-8", { fatal: true })
 
 function sameBytes(left: Uint8Array, right: Uint8Array) {
   return left.length === right.length && left.every((byte, index) => byte === right[index])
@@ -24,7 +25,7 @@ function sameSnapshot(left: { bytes: Uint8Array; heads: string[]; revision: stri
   return left.revision === right.revision && left.baselineId === right.baselineId && sameBytes(left.bytes, right.bytes) &&
     left.heads.length === right.heads.length && left.heads.every((head, index) => head === right.heads[index])
 }
-type PeerBaselinePayload = { workspaceId: string; baselineId: string; sourceHeads: string[] }
+type PeerBaselinePayload = { workspaceId: string; baselineId: string; sourceHeads: string[]; archive?: HistoryCatalogue }
 function readPeerBaselinePayload(basis: WasmVerifiedReceivedHistoryBaseline): PeerBaselinePayload {
   const envelope = basis.envelope() as unknown as { payload?: unknown }
   const payload = envelope.payload
@@ -32,7 +33,8 @@ function readPeerBaselinePayload(basis: WasmVerifiedReceivedHistoryBaseline): Pe
   const value = payload as Record<string, unknown>
   if (typeof value.workspaceId !== "string" || typeof value.baselineId !== "string" || !Array.isArray(value.sourceHeads) ||
       !value.sourceHeads.every((head): head is string => typeof head === "string")) throw new Error("Peer history baseline payload is invalid")
-  return { workspaceId: value.workspaceId, baselineId: value.baselineId, sourceHeads: value.sourceHeads }
+  return { workspaceId: value.workspaceId, baselineId: value.baselineId, sourceHeads: value.sourceHeads,
+    archive: value.archive as HistoryCatalogue | undefined }
 }
 async function readLocalSnapshot(workspaceId: string, tincanban: ReturnType<typeof useTincanban>) {
   const revision = await defaultStorage.readWorkspaceRevision(workspaceId)
@@ -44,7 +46,7 @@ async function readLocalSnapshot(workspaceId: string, tincanban: ReturnType<type
     return { bytes: new Uint8Array(), heads: [], revision }
   }
   const doc = Automerge.load(bytes)
-  try { return { bytes: bytes.slice(), heads: Automerge.getHeads(doc).sort(), revision: await createBlindSnapshotRevision(tincanban)(workspaceId) } }
+  try { return { bytes, heads: Automerge.getHeads(doc).sort(), revision } }
   finally { Automerge.free(doc) }
 }
 
@@ -90,25 +92,52 @@ async function verifyIncomingBasis(captured: ReceiveInput, trustedScopeAuthority
   } catch (error) { candidate.free(); throw error }
 }
 
-async function verifyLocalReceiveState(captured: ReceiveInput, candidate: WasmVerifiedReceivedHistoryBaseline): Promise<void> {
-  const guard = captured.ensureCurrent
-  const payload = readPeerBaselinePayload(candidate)
+async function assertCoveredPeerHeads(captured: ReceiveInput, candidate: WasmVerifiedReceivedHistoryBaseline,
+  payload: PeerBaselinePayload, heads: string[], ancestors: VerifiedHistoryAncestors) {
+  const missing = heads.filter(head => !payload.sourceHeads.includes(head))
+  if (!missing.length) return
+  const lineage = [payload, ...readVerifiedHistoryAncestors(ancestors, candidate).map(parent =>
+    (JSON.parse(decoder.decode(parent.signedJson)) as { payload: PeerBaselinePayload }).payload)]
+  for (const hash of missing) {
+    if (!await isCoveredByPeerArchive(captured, lineage, hash)) throw new Error("Peer baseline does not cover a local workspace head")
+  }
+}
+
+async function isCoveredByPeerArchive(captured: ReceiveInput, lineage: PeerBaselinePayload[], hash: string) {
+  if (lineage.some(payload => payload.sourceHeads.includes(hash))) return true
+  for (const payload of lineage) {
+    if (payload.archive && await archiveContainsHead(payload.archive, hash, (objectId, _maximum, binding) => {
+      if (!binding) throw new Error("Peer history proof read requires its archive binding")
+      return captured.reader.read(objectId, binding, payload.baselineId)
+    })) return true
+    captured.ensureCurrent()
+  }
+  return false
+}
+
+async function readPeerReceiveState(captured: ReceiveInput) {
   const local = await readLocalSnapshot(captured.workspaceId, captured.tincanban)
   const progress = await defaultStorage.ensureHistoryProgress(captured.workspaceId)
-  guard()
-  const before = { ...local, baselineId: progress.baselineId ?? undefined }
+  captured.ensureCurrent()
   if (progress.transitionId) throw new Error("Finish the current workspace history transition before receiving a peer baseline")
-  const active = await createReceivedHistoryBaselineRepository(captured.workspaceId, guard).readActive()
-  guard()
-  const sameActiveBaseline = progress.baselineId === payload.baselineId && active?.baselineId === payload.baselineId
-  if (!sameActiveBaseline && local.heads.some(head => !payload.sourceHeads.includes(head))) throw new Error("Peer baseline does not cover a local workspace head")
-  guard()
-  const afterLocal = await readLocalSnapshot(captured.workspaceId, captured.tincanban)
-  const afterProgress = await defaultStorage.ensureHistoryProgress(captured.workspaceId)
-  guard()
-  if (!sameSnapshot(before, { ...afterLocal, baselineId: afterProgress.baselineId ?? undefined })) {
-    throw new Error("Workspace changed while peer history was being received")
+  return { ...local, baselineId: progress.baselineId ?? undefined }
+}
+
+async function verifyLocalReceiveState(captured: ReceiveInput, candidate: WasmVerifiedReceivedHistoryBaseline,
+  ancestors: VerifiedHistoryAncestors): Promise<string[]> {
+  const payload = readPeerBaselinePayload(candidate)
+  let before = await readPeerReceiveState(captured)
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (before.baselineId === payload.baselineId) {
+      const repository = createReceivedHistoryBaselineRepository(captured.workspaceId, captured.ensureCurrent)
+      if ((await repository.readActive())?.baselineId === payload.baselineId) return before.heads
+    }
+    await assertCoveredPeerHeads(captured, candidate, payload, before.heads, ancestors)
+    const after = await readPeerReceiveState(captured)
+    if (sameSnapshot(before, after)) return before.heads
+    before = after
   }
+  throw new Error("Workspace changed while peer history was being received")
 }
 
 /** Receive a bounded peer baseline. Native verifies owner authority; peer proofs never imply Rusty ciphertext correspondence. */
@@ -140,8 +169,8 @@ export async function receivePeerBrowserHistoryBaseline(input: {
     candidate = await verifyIncomingBasis(captured, trustedScopeAuthority, previous)
     const ancestors = await preflightPeerHistoryAncestors({ workspaceId: captured.workspaceId, candidate, reader: captured.reader,
       trustedScopeAuthority, ensureCurrent: guard })
-    await verifyLocalReceiveState(captured, candidate)
-    verifiedAncestors.set(candidate, ancestors)
+    const heads = await verifyLocalReceiveState(captured, candidate, ancestors)
+    verifiedReceives.set(candidate, { ancestors, heads })
     retained = true
     return candidate
   } finally {
@@ -165,30 +194,26 @@ export async function activatePeerBrowserHistoryBaseline(input: {
     throw new Error("Peer history basis belongs to another workspace")
   }
   const repository = createReceivedHistoryBaselineRepository(input.workspaceId, guard)
-  const active = await repository.readActive()
-  guard()
-  if (active?.baselineId === payload.baselineId) {
-    await repository.retainVerifiedAncestors(input.candidate, verifiedAncestors.get(input.candidate))
+  const verified = verifiedReceives.get(input.candidate)
+  await defaultStorage.withWorkspaceTransaction(input.workspaceId, async transaction => {
+    const active = await repository.readActive()
     guard()
-    await defaultStorage.acceptVerifiedReceivedHistoryBaseline(input.candidate, guard)
-    return
-  }
-  const before = await readLocalSnapshot(input.workspaceId, input.tincanban)
-  const heads = before.heads
-  if (heads.some(head => !payload.sourceHeads.includes(head))) throw new Error("Peer history baseline does not cover the current workspace head")
-  const progress = await defaultStorage.ensureHistoryProgress(input.workspaceId)
-  guard()
-  if (progress.transitionId) throw new Error("Finish the current workspace history transition before receiving a peer baseline")
-  const expected: StoredWorkspaceSnapshot | null = (await readWorkspaceBasisSnapshot(input.workspaceId)) ?? null
-  guard()
-  const current = await readLocalSnapshot(input.workspaceId, input.tincanban)
-  if (!sameSnapshot(before, current)) {
-    throw new Error("Workspace changed before peer history activation")
-  }
-  const stageId = await repository.stage(input.candidate, expected, undefined, verifiedAncestors.get(input.candidate))
-  guard()
-  await defaultStorage.withWorkspaceTransaction(input.workspaceId,
-    transaction => repository.activate(stageId, input.candidate, transaction))
+    if (active?.baselineId === payload.baselineId) {
+      await repository.retainVerifiedAncestors(input.candidate, verified?.ancestors)
+      return
+    }
+    const local = await readLocalSnapshot(input.workspaceId, input.tincanban)
+    const covered = new Set([...payload.sourceHeads, ...(verified?.heads ?? [])])
+    if (local.heads.some(head => !covered.has(head))) throw new Error("Peer history baseline does not cover the current workspace head")
+    const progress = await defaultStorage.historyProgressForRead(input.workspaceId)
+    guard()
+    if (progress.transitionId) throw new Error("Finish the current workspace history transition before receiving a peer baseline")
+    const expected: StoredWorkspaceSnapshot | null = (await readWorkspaceBasisSnapshot(input.workspaceId)) ?? null
+    guard()
+    const stageId = await repository.stage(input.candidate, expected, undefined, verified?.ancestors)
+    guard()
+    await repository.activate(stageId, input.candidate, transaction)
+  })
   guard()
   await defaultStorage.acceptVerifiedReceivedHistoryBaseline(input.candidate, guard)
 }

@@ -8,26 +8,6 @@ export function replicationPollDelay(hidden: boolean): number {
   return hidden ? hiddenReplicationPollMs : visibleReplicationPollMs
 }
 
-/** Coalesce requests during a pass and bound retries until the next external trigger. */
-export function createReplicationFollowUp() {
-  let requested = false, retries = 0
-  function takeRequest(): boolean {
-    const queued = requested
-    requested = false
-    return queued
-  }
-  return {
-    request: () => { requested = true },
-    takeRequest,
-    reset: () => { requested = false; retries = 0 },
-    next(catchingUp: boolean): boolean {
-      const retry = takeRequest() || (catchingUp && retries < 2)
-      retries = catchingUp && retry ? retries + 1 : 0
-      return retry
-    },
-  }
-}
-
 /** Periodic discovery and resume stay independent of one board's local change. */
 export function startPrivateReplicationTriggers(now: Ref<number>, sync: () => Promise<void>, onResume: () => void = () => {}) {
   const hidden = () => typeof document !== "undefined" && document.hidden

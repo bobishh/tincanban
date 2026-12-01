@@ -10,7 +10,8 @@ function retainedBasis(journal: WorkspaceRecoveryJournal, workspaceId: string, b
   if (!stored) return undefined
   if (stored.id !== row!.id || stored.workspaceId !== workspaceId || !["active", "staged", "restored"].includes(stored.state) ||
       !(stored.signedJson instanceof Uint8Array) || !(stored.document instanceof Uint8Array) ||
-      !stored.pinnedStorage || typeof stored.pinnedStorage !== "object" || Array.isArray(stored.pinnedStorage)) {
+      (stored.scopeId === undefined ? !stored.peerProofs || stored.wire !== undefined :
+        !stored.pinnedStorage || typeof stored.pinnedStorage !== "object" || Array.isArray(stored.pinnedStorage))) {
     throw new Error("Recovery compact baseline metadata is malformed")
   }
   return stored

@@ -8,7 +8,7 @@ import { automationBodyHash } from "../domain/automationProtocol"
 import { verifyAutomationInstanceRequest, type AutomationInstanceRequestInput } from "../domain/automationInstanceProtocol"
 import { profileFromIdentitySeedForDevice } from "@meta-uber/mesh-identity"
 import { activateExistingAutomation, discoverAutomationInstance, readAutomationInstance,
-  assertAutomationHistoryBaselineSupported, assertAutomationKeyHistorySupported, UnsupportedAutomationInstanceManagementError } from "./automationInstanceClient"
+  assertAutomationKeyHistorySupported, UnsupportedAutomationInstanceManagementError } from "./automationInstanceClient"
 
 const origin = "https://automation.example.test"
 const workspaceId = "workspace-1"
@@ -312,18 +312,6 @@ describe("automation instance HTTP client", () => {
       ? Response.json({ origin, version: 2, instanceManagement: { version: 1, actions: ["identity"] } })
       : new Response(new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array(384 * 1024 + 1)); controller.close() } }))
     await expect(readAutomationInstance(owner, { origin, workspaceId, definitionId, executorPersonId, integrationId })).rejects.toThrow(/size/i)
-  })
-
-  it("Given incomplete compact-history capability, when preparing maintenance, then refuse before exporting its signed authority", async () => {
-    const actions = ["prepare-history-baseline", "activate-history-baseline"]
-    responder = () => Response.json({ origin, version: 2, instanceManagement: { version: 1, actions },
-      readers: { automationState: 4, workspaceSnapshot: 1 } })
-    await expect(assertAutomationHistoryBaselineSupported(origin)).rejects.toThrow(/compact workspace history/)
-    expect(requests.every(request => request.url.endsWith("/v2/capabilities"))).toBe(true)
-    requests = []
-    responder = () => Response.json({ origin, version: 2, instanceManagement: { version: 1, actions },
-      readers: { automationState: 5, workspaceSnapshot: 2 } })
-    await expect(assertAutomationHistoryBaselineSupported(origin)).resolves.toBeUndefined()
   })
 
   it("Given a Worker reader version, When multi-key history is exported, Then require the exact advertised reader floor", async () => {

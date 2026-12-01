@@ -7,9 +7,11 @@ import { isPlainRecord, parseState, stateKey } from "./privateReplicaRepositoryS
 import { listRetainedWorkspaceRecoveryArchives } from "./workspaceHistoryRecoveryArchives"
 
 function matchingKeys(configs: PrivateReplicaConfig[], active: StoredReceivedHistoryBaseline): string[] {
+  const { scopeId, keyEpoch, pinnedStorage } = active
+  if (scopeId === undefined) return []
   return configs.filter(config => config.purpose !== "identity" && config.workspaceId === active.workspaceId &&
-    config.scopeId === active.scopeId && config.servicePublicKey === active.pinnedStorage.servicePublicKey)
-    .flatMap(config => { try { return contentKeysForEpoch(config, active.keyEpoch) } catch { return [] } })
+    config.scopeId === scopeId && config.servicePublicKey === pinnedStorage.servicePublicKey)
+    .flatMap(config => { try { return contentKeysForEpoch(config, keyEpoch) } catch { return [] } })
 }
 
 /** Reading material only. Removed delivery credentials are never reactivated or returned. */

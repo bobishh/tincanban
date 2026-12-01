@@ -3,6 +3,7 @@ import { canonicalizeJson } from "@meta-uber/mesh-identity"
 import { decodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
 import { parseWireHistoryBaseline, type WireHistoryBaseline } from "../product-replica"
 import type { StoredReceivedHistoryBaseline } from "../storageJournal"
+import type { HistoryStorageBinding } from "../storageJournalRecords"
 
 const MAX_BASELINE_DOCUMENT_BYTES = 256 * 1024 * 1024
 const MAX_SIGNED_BASELINE_BYTES = 256 * 1024
@@ -17,17 +18,22 @@ function assertCandidateData(signedJson: Uint8Array, document: Uint8Array, contr
     throw new Error("Native history baseline candidate is malformed")
   }
 }
-function candidateStorage(envelope: CandidateEnvelope) {
+function candidateIdentity(envelope: CandidateEnvelope) {
   if (envelope?.payload?.workspaceId === undefined || typeof envelope.payload.baselineId !== "string" || !envelope.payload.baselineId) {
     throw new Error("Native history baseline candidate is malformed")
   }
-  const storage = envelope.payload.storage
+  return { workspaceId: String(envelope.payload.workspaceId), baselineId: envelope.payload.baselineId }
+}
+
+function candidateStorage(envelope: CandidateEnvelope, verification: string): HistoryStorageBinding | undefined {
+  const storage = envelope.payload?.storage
+  if (verification === "peer-plaintext" && !storage) return undefined
   if (!storage || !Number.isSafeInteger(storage.keyEpoch) || (storage.keyEpoch as number) < 1 ||
       !storage.authority || typeof storage.authority.scopeId !== "string" || !storage.authority.scopeId) {
     throw new Error("Native history baseline storage binding is malformed")
   }
   return { scopeId: storage.authority.scopeId, keyEpoch: storage.keyEpoch as number,
-    pinnedStorage: structuredClone(storage.authority), workspaceId: String(envelope.payload.workspaceId), baselineId: envelope.payload.baselineId }
+    pinnedStorage: structuredClone(storage.authority) }
 }
 function encryptedEvidence(objectMap: Map<unknown, unknown>) {
   const encryptedObjects: Array<{ ciphertextId: string; object: unknown }> = []
@@ -45,7 +51,7 @@ function encryptedEvidence(objectMap: Map<unknown, unknown>) {
 }
 function peerEvidence(verification: string, objectMap: Map<unknown, unknown>, peerObjects: Map<string, Uint8Array>) {
   const peerProofs: NonNullable<StoredReceivedHistoryBaseline["peerProofs"]> = { version: 1, objects: [] }
-  if (verification !== "public-receipts-only") {
+  if (verification !== "peer-plaintext") {
     if (verification !== "encrypted-correspondence" || peerObjects.size !== 0) throw new Error("Native history verification mode is unsupported")
     return undefined
   }
@@ -78,12 +84,14 @@ export function captureReceivedHistoryCandidate(candidate: WasmVerifiedReceivedH
   const verification = candidate.storageVerification(), peerObjects = candidate.plaintextObjects() as Map<string, Uint8Array>
   const envelope = candidate.envelope() as CandidateEnvelope
   assertCandidateData(signedJson, document, controlJson, objectMap)
-  const storage = candidateStorage(envelope)
+  const identity = candidateIdentity(envelope)
+  const storage = candidateStorage(envelope, verification)
   const encryptedObjects = encryptedEvidence(objectMap)
   const peerProofs = peerEvidence(verification, objectMap, peerObjects)
   const wire = wireInput === undefined ? undefined : parseWireHistoryBaseline(wireInput)
+  if (wire && !storage) throw new Error("Local history cannot carry an encrypted service route")
   assertCandidateWire(wire, envelope, signedJson)
   return { signedJson: signedJson.slice(), document: document.slice(), controlJson: controlJson.slice(), encryptedObjects,
-    ...(peerProofs ? { peerProofs } : {}), ...storage, ...(wire ? { wire } : {}) }
+    ...(peerProofs ? { peerProofs } : {}), ...identity, storage, ...(wire ? { wire } : {}) }
 }
 export type ReceivedHistoryCandidate = ReturnType<typeof captureReceivedHistoryCandidate>

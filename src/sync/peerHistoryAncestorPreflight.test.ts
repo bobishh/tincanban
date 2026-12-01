@@ -16,7 +16,7 @@ function basis(id: string, previous?: string) {
       storage: { keyEpoch: 1, authority: { scopeId: "scope" } } } }) },
     originalJson: { value: () => new TextEncoder().encode(id) }, document: { value: () => new Uint8Array([1]) },
     controlJson: { value: () => new Uint8Array([2]) }, encryptedObjects: { value: () => new Map() },
-    storageVerification: { value: () => "public-receipts-only" },
+    storageVerification: { value: () => "peer-plaintext" },
     plaintextObjects: { value: () => new Map([["P".repeat(43), new Uint8Array([3])]]) },
     verifyPreviousBaseline: { value: edge }, free: { value: free },
   })

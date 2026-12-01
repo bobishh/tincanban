@@ -9,7 +9,7 @@ import { hasEntityKind, type WorkspaceDocumentV2 } from "../domain/model"
 import { canonicalizeJson, type LocalProfile } from "../domain/identity"
 import { defaultProofStore } from "../domain/proofs"
 import { resolveLocalSigningContext } from "../domain/localSigningContext"
-import { exportAuthorizationBundle, workspaceRole, localWorkspaceAdmissionAuthority } from "../sync/changeAuthorization"
+import { exportAuthorizationBundle, workspaceRole, localWorkspaceAdmissionAuthority, readWorkspaceSigningAuthority } from "../sync/changeAuthorization"
 import { encodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
 import { assertWorkspaceReplicaPurpose } from "../sync/replicaPurpose"
 import { withLocalStateWriteLock } from "../localStateLock"
@@ -191,7 +191,18 @@ async function recordBoardApproval(tincanban: ReturnType<typeof useTincanban>, d
     .map(certificate => [canonicalizeJson(certificate), certificate]))
   const currentAuthorization = { ...latestAuthorization, authority: { ...latestAuthorization.authority,
     currentOwner: { ...latestAuthorization.authority.currentOwner, certificates: [...certificates.values()] } } }
-  return { ...packet.initial, document: encodeBlindBytes(currentBytes), authorization: currentAuthorization }
+  const workspaceId = packet.workspaceId
+  const { readOwnerHistorySnapshot } = await import("../sync/receivedHistoryBaselineRepository")
+  const guard = () => {
+    if (tincanban.getActiveDoc()?.id !== workspaceId || tincanban.getCurrentProfile()?.device.deviceId !== profile.device.deviceId) {
+      throw new Error("Workspace or identity changed while exporting the checkpoint")
+    }
+  }
+  const [authority, history] = await Promise.all([readWorkspaceSigningAuthority(workspaceId), readOwnerHistorySnapshot(workspaceId, guard)])
+  await ensureCurrent()
+  if (authority.invalid || !authority.authority?.scopeAuthoritySnapshot) throw new Error("Board is missing its signed authority record")
+  return { ...packet.initial, document: encodeBlindBytes(currentBytes), authorization: currentAuthorization,
+    scopeAuthoritySnapshot: authority.authority.scopeAuthoritySnapshot, ...(history ? { history } : {}) }
 }
 
 function requireLegacyRenewal(renewal: RenewalBinding, grant: ActivationPacket["grant"]) {

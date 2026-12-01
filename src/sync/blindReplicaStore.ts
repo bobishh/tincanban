@@ -1,3 +1,5 @@
+import { defaultStorage } from "../storage"
+import type { OwnerHistorySnapshot } from "../product-replica"
 import { load, getHeads, free } from "@automerge/automerge/slim"
 import type { useTincanban } from "../state"
 import { exportAuthorizationBundle } from "./changeAuthorization"
@@ -42,16 +44,7 @@ export function createBlindReplica(config: BlindReplicaConfig, tincanban: Return
     guardIdentity()
     return progress
   }
-  const readPublishedHistory = async (workspaceId: string) => {
-    guardIdentity()
-    if (workspaceId !== config.workspaceId) throw new Error("History baseline workspace changed during Rusty replication")
-    const repository = await import("./historyBaselinePublicationRepository")
-    guardIdentity()
-    await readReplicaProgress()
-    const publication = await repository.readPublishedHistoryBaseline(workspaceId, config, guardIdentity)
-    guardIdentity()
-    return publication
-  }
+  const readHistory = createHistorySnapshotReader(config.workspaceId, guardIdentity)
   let attachmentIndex: Promise<ReturnType<typeof createWorkspaceAttachmentIndex>> | undefined
   const loadAttachmentIndex = () => attachmentIndex ??= import("./attachmentIndexScope")
     .then(module => module.createWorkspaceAttachmentIndex(owner, config, guardIdentity))
@@ -114,8 +107,8 @@ export function createBlindReplica(config: BlindReplicaConfig, tincanban: Return
       await guardAttachmentScope(workspaceId)
       return revision
     },
-    readHistoryBaseline: async workspaceId => (await readPublishedHistory(workspaceId))?.wire,
-    readHistoryRevision: async workspaceId => (await readPublishedHistory(workspaceId))?.baselineId,
+    readHistoryBaseline: readHistory,
+    readHistoryRevision: async id => (await defaultStorage.readWorkspaceBaselineId(id)) ?? undefined,
     persistReplicaProgress: async (expected, next) => {
       guardIdentity()
       const configurations = await persistPrivateReplicaState(owner, config, expected, next, guardIdentity)
@@ -126,7 +119,7 @@ export function createBlindReplica(config: BlindReplicaConfig, tincanban: Return
     read: async id => { guardIdentity(); return tincanban.readWorkspaceBytes(id) },
     readSnapshotRevision: async id => { guardIdentity(); return readSnapshotRevision(id) },
     authorization: bytes => exportAuthorizationBundle(bytes),
-    ...createBlindHistoryStoreHooks({ config, tincanban, owner, guardIdentity, readReplicaProgress, readSnapshotRevision, scopeFetch }),
+    ...createBlindHistoryStoreHooks({ config, tincanban, owner, guardIdentity, readReplicaProgress }),
     readChat: async id => { guardIdentity(); const chat = await exportChat(id); return { ...chat, typing: [] } },
     mergeChat: async (id, chat) => { guardIdentity(); await receiveChat(id, chat, true) },
     documentRevision: async bytes => {
@@ -139,6 +132,24 @@ export function createBlindReplica(config: BlindReplicaConfig, tincanban: Return
     persist,
   }, transport)
   return replica
+}
+
+function createHistorySnapshotReader(workspaceId: string, guardIdentity: () => void) {
+  let historySnapshot: { id: string; wire: OwnerHistorySnapshot } | undefined
+  return async (id: string) => {
+    guardIdentity()
+    if (id !== workspaceId) throw new Error("History baseline belongs to another workspace")
+    const baselineId = await defaultStorage.readWorkspaceBaselineId(id)
+    guardIdentity()
+    if (!baselineId) { historySnapshot = undefined; return undefined }
+    if (historySnapshot?.id === baselineId) return historySnapshot.wire
+    const { readOwnerHistorySnapshot } = await import("./receivedHistoryBaselineRepository")
+    guardIdentity()
+    const wire = await readOwnerHistorySnapshot(id, guardIdentity, baselineId)
+    if (!wire) throw new Error("Local history proof is unavailable for storage backup")
+    historySnapshot = { id: baselineId, wire }
+    return wire
+  }
 }
 
 async function ensureRustyScopeAccess(tincanban: ReturnType<typeof useTincanban>, config: BlindReplicaConfig,

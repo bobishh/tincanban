@@ -6,7 +6,7 @@ import { automationBodyHash } from "../domain/automationProtocol"
 import { canonicalizeJson } from "../domain/identity"
 import { isAutomationOrigin } from "../domain/automationLifecycle"
 import { parseAutomationInstanceBody, parseAutomationInstanceDiscovery,
-  type AutomationInstancePrepareHistoryBody, type AutomationInstanceActivateHistoryBody, type AutomationInstanceRefreshBody, type AutomationInstancePrepareRotationBody, type AutomationInstanceRotateStorageBody } from "../domain/automationInstanceData"
+  type AutomationInstanceRefreshBody, type AutomationInstancePrepareRotationBody, type AutomationInstanceRotateStorageBody } from "../domain/automationInstanceData"
 import { verifyAutomationInstanceIdentity,
   type AutomationInstanceIdentityPayload, type AutomationInstanceIdentityProof, type AutomationInstanceIdentityExpected } from "../domain/automationInstanceIdentity"
 import { createAutomationInstanceRequest, type AutomationInstanceAction } from "../domain/automationInstanceProtocol"
@@ -44,8 +44,6 @@ export type AutomationInstanceActivationInput = AutomationInstanceReadInput & { 
 export type AutomationInstanceStorageRefreshInput = AutomationInstanceReadInput & Pick<AutomationInstanceRefreshBody, "storage" | "receipt">
 export type AutomationInstancePrepareRotationInput = AutomationInstanceReadInput & Pick<AutomationInstancePrepareRotationBody, "storage" | "transitionId">
 export type AutomationInstanceRotateStorageInput = AutomationInstanceReadInput & Pick<AutomationInstanceRotateStorageBody, "storage" | "transitionId" | "credentials" | "receipt">
-export type AutomationInstancePrepareHistoryInput = AutomationInstanceReadInput & Pick<AutomationInstancePrepareHistoryBody, "storage" | "transitionId" | "scopeAuthoritySnapshot">
-export type AutomationInstanceActivateHistoryInput = AutomationInstanceReadInput & Pick<AutomationInstanceActivateHistoryBody, "storage" | "transitionId" | "baselineId">
 type ActionBody = { workspaceId: string; definitionId: string; executorPersonId: string; integrationId?: string;
   packet?: unknown; adoptLegacy?: boolean }
 
@@ -93,61 +91,6 @@ export async function assertAutomationStorageRotationSupported(origin: string): 
   assertOrigin(origin)
   await assertSupported(origin, "prepare-storage-rotation")
   await assertSupported(origin, "rotate-storage")
-}
-
-/** Require both maintenance phases and the complete compact-history reader before freezing any executor. */
-export async function assertAutomationHistoryBaselineSupported(origin: string): Promise<void> {
-  assertOrigin(origin)
-  await assertSupported(origin, "prepare-history-baseline")
-  await assertSupported(origin, "activate-history-baseline")
-  const value = await requestJson(origin, "/v2/capabilities", "GET")
-  if (!isRecord(value) || value.origin !== origin || !isRecord(value.readers) ||
-    !Number.isSafeInteger(value.readers.automationState) || (value.readers.automationState as number) < 5 ||
-    !Number.isSafeInteger(value.readers.workspaceSnapshot) || (value.readers.workspaceSnapshot as number) < 2) {
-    throw new Error("Worker cannot verify compact workspace history")
-  }
-}
-
-export async function prepareAutomationHistoryBaseline(profile: LocalProfile, inputValue: AutomationInstancePrepareHistoryInput,
-  guards?: AutomationInstanceClientGuards): Promise<{ proof: AutomationInstanceIdentityProof; identity: AutomationInstanceIdentityPayload }> {
-  const input = structuredClone(inputValue), profileSnapshot = structuredClone(profile), options = guards ? { ...guards } : undefined
-  await assertAutomationHistoryBaselineSupported(input.origin)
-  const body = parseAutomationInstanceBody("prepare-history-baseline", { ...scopeBody(input), integrationId: input.integrationId,
-    storage: input.storage, transitionId: input.transitionId, scopeAuthoritySnapshot: input.scopeAuthoritySnapshot })
-  const result = await sendHistoryPhase(profileSnapshot, input, "prepare-history-baseline", body, options)
-  const transition = result.identity.description.historyTransition
-  if (!transition || transition.transitionId !== input.transitionId || transition.state !== "frozen") {
-    throw new Error("Worker did not confirm its exact durable history freeze")
-  }
-  return result
-}
-
-export async function activateAutomationHistoryBaseline(profile: LocalProfile, inputValue: AutomationInstanceActivateHistoryInput,
-  guards?: AutomationInstanceClientGuards): Promise<{ proof: AutomationInstanceIdentityProof; identity: AutomationInstanceIdentityPayload }> {
-  const input = structuredClone(inputValue), profileSnapshot = structuredClone(profile), options = guards ? { ...guards } : undefined
-  await assertAutomationHistoryBaselineSupported(input.origin)
-  const body = parseAutomationInstanceBody("activate-history-baseline", { ...scopeBody(input), integrationId: input.integrationId,
-    storage: input.storage, transitionId: input.transitionId, baselineId: input.baselineId })
-  const result = await sendHistoryPhase(profileSnapshot, input, "activate-history-baseline", body, options)
-  if (result.identity.description.historyTransition || result.identity.description.historyBaselineId !== input.baselineId) {
-    throw new Error("Worker did not confirm the exact activated history baseline")
-  }
-  return result
-}
-
-async function sendHistoryPhase(profile: LocalProfile, input: AutomationInstancePrepareHistoryInput | AutomationInstanceActivateHistoryInput,
-  action: "prepare-history-baseline" | "activate-history-baseline", body: AutomationInstancePrepareHistoryBody | AutomationInstanceActivateHistoryBody,
-  guards?: AutomationInstanceClientGuards) {
-  const { value, request } = await send(profile, input, action, body, guards)
-  const proof = value as AutomationInstanceIdentityProof
-  const identity = await verifyManagementIdentity(proof, { origin: input.origin, workspaceId: input.workspaceId,
-    definitionId: input.definitionId, integrationId: input.integrationId, executorPersonId: input.executorPersonId,
-    requestNonce: request.signed.payload.nonce })
-  const storage = identity.description.storage
-  if (!storage || canonicalizeJson({ origin: storage.origin, scopeId: storage.scopeId, keyEpoch: storage.keyEpoch,
-    servicePublicKey: storage.servicePublicKey }) !== canonicalizeJson(input.storage)) throw new Error("Worker history phase changed pinned storage")
-  await guards?.ensureCurrent?.()
-  return { proof, identity }
 }
 
 /** Refuse to export ambiguous historical keys to Workers that cannot read every retained key variant. */

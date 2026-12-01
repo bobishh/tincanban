@@ -14,7 +14,7 @@ const invalidSnapshot = "Encrypted snapshot does not match this workspace"
 
 /** Board payloads belong to the product; encryption, delivery and receipts belong to the SDK. */
 export function encodeWorkspaceDocumentChanges(previous: WorkspaceReplicaSnapshot, next: WorkspaceReplicaSnapshot): Uint8Array | undefined {
-  if (next.history !== undefined || canonicalizeJson(metadata(previous)) !== canonicalizeJson(metadata(next))) return
+  if (canonicalizeJson(metadata(previous)) !== canonicalizeJson(metadata(next))) return
   let before: ReturnType<typeof load> | undefined, after: ReturnType<typeof load> | undefined
   try {
     before = load(decodeBlindBytes(previous.document))

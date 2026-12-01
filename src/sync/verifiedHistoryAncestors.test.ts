@@ -12,7 +12,7 @@ function basis(id: string, parent?: string) {
     originalJson: { value: () => new TextEncoder().encode(id) }, document: { value: () => new Uint8Array([1, 2]) },
     controlJson: { value: () => new Uint8Array([3]) }, encryptedObjects: { value: () => new Map() },
     plaintextObjects: { value: () => new Map([["P".repeat(43), new Uint8Array([4])]]) },
-    storageVerification: { value: () => "public-receipts-only" }, verifyPreviousBaseline: { value: verify },
+    storageVerification: { value: () => "peer-plaintext" }, verifyPreviousBaseline: { value: verify },
     envelope: { value: () => ({ payload: { workspaceId: "workspace", baselineId: id, previousBaselineId: parent,
       storage: { keyEpoch: 1, authority: { scopeId: "scope" } } } }) },
   })

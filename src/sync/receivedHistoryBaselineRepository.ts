@@ -56,13 +56,17 @@ function assertStagingState(snapshot: StoredWorkspaceSnapshot | undefined, expec
 
 function assertStagedCandidate(staged: StoredReceivedHistoryBaseline | undefined, captured: ReceivedHistoryCandidate, stageId: string): asserts staged is StoredReceivedHistoryBaseline {
   if (!staged || staged.state !== "staged" || staged.stageId !== stageId ||
-      staged.scopeId !== captured.scopeId || staged.keyEpoch !== captured.keyEpoch ||
-      canonicalizeJson(staged.pinnedStorage) !== canonicalizeJson(captured.pinnedStorage) ||
+      !sameStorageBinding(staged, captured.storage) ||
       staged.signedJson.length !== captured.signedJson.length || !staged.signedJson.every((byte, index) => byte === captured.signedJson[index]) ||
       staged.document.length !== captured.document.length || !staged.document.every((byte, index) => byte === captured.document[index]) ||
       !samePeerProofs(staged.peerProofs, captured.peerProofs)) {
     throw new Error("Received history candidate does not match the staged candidate")
   }
+}
+
+function sameStorageBinding(staged: StoredReceivedHistoryBaseline, storage: ReceivedHistoryCandidate["storage"]): boolean {
+  return staged.scopeId === storage?.scopeId && staged.keyEpoch === storage?.keyEpoch &&
+    canonicalizeJson(staged.pinnedStorage ?? null) === canonicalizeJson(storage?.pinnedStorage ?? null)
 }
 
 function assertStagedSnapshot(snapshot: StoredWorkspaceSnapshot | undefined, staged: StoredReceivedHistoryBaseline) {
@@ -192,8 +196,8 @@ class ReceivedHistoryBaselineRepository {
       assertStagingState(snapshot, expected, existingRows)
       this.ensureCurrent()
       const stageId = crypto.randomUUID()
-      const row: StoredReceivedHistoryBaseline = {
-        id: `${workspaceId}:staged:${stageId}`, workspaceId, stageId, baselineId: captured.baselineId, state: "staged", signedJson: captured.signedJson,
+      const candidateRow = {
+        id: `${workspaceId}:staged:${stageId}`, workspaceId, stageId, baselineId: captured.baselineId, state: "staged" as const, signedJson: captured.signedJson,
         document: captured.document, encryptedObjects: captured.encryptedObjects,
         ...(captured.peerProofs ? { peerProofs: structuredClone(captured.peerProofs) } : {}),
         ...(captured.wire ? { wire: captured.wire } : {}),
@@ -201,12 +205,10 @@ class ReceivedHistoryBaselineRepository {
         expectedWorkspaceRevision: revision?.revision,
         expectedFrontier: frontier ? structuredClone(frontier) : null,
         priorHistoryProgress: historyProgress ? structuredClone(historyProgress) : undefined,
-        scopeId: captured.scopeId,
-        keyEpoch: captured.keyEpoch,
-        pinnedStorage: captured.pinnedStorage,
         previousBaselineId: expected?.receivedHistory?.baselineId,
         createdAt: new Date().toISOString(),
       }
+      const row: StoredReceivedHistoryBaseline = captured.storage ? { ...candidateRow, ...captured.storage } : candidateRow
       retainHistoryAncestorRows(transaction.objectStore("receivedBaselines"), existingRows, historical)
       transaction.objectStore("receivedBaselines").add(row)
       await done
@@ -458,6 +460,19 @@ class ReceivedHistoryBaselineRepository {
       throw error
     }
   }
+}
+
+/** Publish the same signed proof and compact state to optional storage or a new Worker. */
+export async function readOwnerHistorySnapshot(workspaceId: string, guard: () => void, expectedId?: string) {
+  const repository = createReceivedHistoryBaselineRepository(workspaceId, guard)
+  const row = await repository.readActive()
+  if (!row && !expectedId) return undefined
+  if (!row?.peerProofs || expectedId && row.baselineId !== expectedId) {
+    throw new Error("Local board history changed before snapshot export")
+  }
+  const { captureOwnerHistorySnapshot } = await import("../product-replica")
+  guard()
+  return captureOwnerHistorySnapshot({ ...row, peerProofs: row.peerProofs })
 }
 
 export function createReceivedHistoryBaselineRepository(workspaceId: string, ensureCurrent: () => void) {

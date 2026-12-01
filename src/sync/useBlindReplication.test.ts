@@ -312,6 +312,41 @@ it.each(["completes", "fails"] as const)("Given a queued full sync and eligible 
   } finally { active.resolve(true); archive.resolve(); progress.mockRestore(); vi.unstubAllGlobals() }
 })
 
+it("Given storage deliveries are running, when archiving a board, then use local history immediately and defer queued deliveries", async () => {
+  const f = await fixture()
+  await setReplicaPreference(f.personId, f.workspace)
+  for (const workspaceId of ["board-b", "board-c", "board-d"]) {
+    await setReplicaPreference(f.personId, { ...f.workspace, workspaceId, scopeId: workspaceId })
+  }
+  const active = Promise.withResolvers<boolean>()
+  const unrelated = Promise.withResolvers<boolean>()
+  const queued = Promise.withResolvers<boolean>()
+  runtime.workspaceSync.mockImplementation(config => {
+    if (config.workspaceId === f.workspace.workspaceId) return active.promise
+    if (config.workspaceId === "board-b" || config.workspaceId === "board-c") return unrelated.promise
+    if (config.workspaceId === "board-d") return queued.promise
+    return Promise.resolve(true)
+  })
+  const readBoards = () => runtime.workspaceSync.mock.calls.map(([config]) => config.workspaceId)
+  const controller = f.start()
+  let archive: Promise<void> | undefined
+  try {
+    await vi.waitFor(() => expect(readBoards()).toEqual(expect.arrayContaining(["workspace-a", "board-b", "board-c"])))
+    runtime.compactHistory.mockImplementation(async () => { expect(readBoards()).not.toContain("board-d") })
+    archive = controller.compactWorkspaceHistory(f.workspace.workspaceId)
+    await vi.waitFor(() => expect(runtime.compactHistory).toHaveBeenCalledExactlyOnceWith(f.workspace.workspaceId), { timeout: 500 })
+    await archive
+    active.resolve(true)
+    unrelated.resolve(true)
+    await vi.waitFor(() => expect(readBoards()).toContain("board-d"))
+  } finally {
+    active.resolve(true)
+    unrelated.resolve(true)
+    queued.resolve(true)
+    await archive?.catch(() => undefined)
+  }
+})
+
 it("Given confirmed history completion, when background synchronization starts and finishes, then retain its workspace notice", async () => {
   const f = await fixture()
   await setReplicaPreference(f.personId, f.workspace)

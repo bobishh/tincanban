@@ -10,7 +10,6 @@ export type PeerHistoryPlaintextFetch = {
 }
 export type StoredPeerHistoryProofs = { version: 1; objects: Array<{ objectId: string; bytes: Uint8Array }> }
 type PeerRoute = { workspaceId: string; historyEpoch: number; archive: { context: ArchiveTreeContext; root: ArchiveIndexRoot }; sourceHeads: string[] }
-type PeerPayloadMetadata = PeerRoute & { baselineId: string; storage: { authority: unknown; keyEpoch: number } }
 const decoder = new TextDecoder("utf-8", { fatal: true })
 
 function parsePeerRoute(signedJson: Uint8Array): PeerRoute {
@@ -112,19 +111,18 @@ function captureStoredProofs(stored: StoredReceivedHistoryBaseline): Map<string,
 }
 
 function verifyStoredMetadata(basis: WasmVerifiedReceivedHistoryBaseline, stored: StoredReceivedHistoryBaseline): void {
-  const envelope = basis.envelope() as unknown as { payload?: unknown }
-  if (!isRecord(envelope.payload)) throw new Error("Saved peer history payload is invalid")
-  const rawPayload = envelope.payload
-  if (!isRecord(rawPayload.storage)) throw new Error("Saved peer history storage metadata is invalid")
-  const storage = rawPayload.storage
-  if (!isRecord(storage.authority)) throw new Error("Saved peer history storage metadata is invalid")
-  const authority = storage.authority
-  const payload = rawPayload as unknown as PeerPayloadMetadata
+  const { payload } = basis.envelope() as { payload: { workspaceId: string; baselineId: string;
+    storage?: { authority: { scopeId: string }; keyEpoch: number } } }
   if (payload.workspaceId !== stored.workspaceId || stored.baselineId && payload.baselineId !== stored.baselineId ||
-      authority.scopeId !== stored.scopeId || storage.keyEpoch !== stored.keyEpoch ||
-      canonicalizeJson(authority) !== canonicalizeJson(stored.pinnedStorage) ||
+      !matchesPeerStorage(payload.storage, stored) ||
       stored.controlJson && canonicalizeJson(JSON.parse(decoder.decode(stored.controlJson))) !==
         canonicalizeJson(JSON.parse(decoder.decode(basis.controlJson())))) throw new Error("Saved peer history metadata differs from its verified source")
+}
+
+function matchesPeerStorage(storage: { authority: { scopeId: string }; keyEpoch: number } | undefined,
+  stored: StoredReceivedHistoryBaseline): boolean {
+  return storage?.authority.scopeId === stored.scopeId && storage?.keyEpoch === stored.keyEpoch &&
+    canonicalizeJson(storage?.authority ?? null) === canonicalizeJson(stored.pinnedStorage ?? null)
 }
 
 /** Restart always re-verifies bytes and signatures; the persisted row is never a trust token. */

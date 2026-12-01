@@ -11,15 +11,14 @@ import { createPrivateReplicaRuntime } from "./privateReplicaLoop"
 import type { createBoardFreshness } from "./replicaHealthRun"
 import type { BoardFreshness } from "./replicationHealth"
 import { defaultStorage } from "../storage"
-import type { BlindReplicaConfig } from "./blindReplication"
 import { HISTORY_ACTIVE_BYTE_LIMIT, HISTORY_ACTIVE_CHANGE_LIMIT } from "../storageJournalRecords"
-import type { createConfiguredRustyDelivery } from "./rustyDelivery"
+import type { createPrivateReplicaDelivery } from "./privateReplicaFactory"
 
 export type BlindReplicationController = ReturnType<typeof useBlindReplication>
 type App = ReturnType<typeof useTincanban>
 type ReplicaRuntime = ReturnType<typeof createPrivateReplicaRuntime>
 type Freshness = ReturnType<typeof createBoardFreshness>
-type RustyDelivery = ReturnType<typeof createConfiguredRustyDelivery>
+type ReplicaDelivery = ReturnType<typeof createPrivateReplicaDelivery>
 
 /** Credentials remain in private local storage, never in the shared board. */
 export function useBlindReplication(tincanban: App) {
@@ -35,15 +34,15 @@ export function useBlindReplication(tincanban: App) {
   })
   const deviceAccess = createDeviceAccessRefresh(tincanban, state, runtime, (owner, epoch) => isLive(owner, epoch))
   const { personId, profileBinding, replica, fetchAttachment } = runtime
-  const history = createActiveHistoryCompaction({ configs, busy, reserved: () => isReserved(), live: isLive,
-    activeDocument: () => tincanban.getActiveDoc() })
+  const history = createActiveHistoryCompaction({ workspaceId: () => tincanban.activeWorkspace.id,
+    archiving: state.archiving, reserved: () => isReserved(), live: isLive, activeDocument: () => tincanban.getActiveDoc() })
   const reload = async (owner: string, epoch: number) => { await runtime.reload(owner, epoch); await deviceAccess.refresh(owner, epoch) }
   const link: { full: (duringAction?: boolean) => Promise<void> } = { full: () => Promise.resolve() }
   const actions = createPrivateReplicationActions(tincanban, state, runtime, {
     identity: () => identity, epoch: () => session, disposed: () => disposed, reload, syncNow: () => link.full(true),
   }, history.automatic)
   const { revoke, compactWorkspaceHistory, exportAutomationAccess } = actions
-  const delivery = lazyRustyDelivery({
+  const delivery = lazyReplicaDelivery({
     state, activeWorkspaceId: () => tincanban.activeWorkspace.id, freshness,
     hasConfiguredWork: () => configs.value.length + identityConfigs.value.length > 0 || Boolean(deviceSyncIssues.value.session),
     capture: () => ({ owner: identity, epoch: session }), live: isLive, reserved: () => isReserved(), replica, revoke, reload,
@@ -51,9 +50,13 @@ export function useBlindReplication(tincanban: App) {
     maintainWriters: (owner, epoch) => { void runtime.runWriterMaintenance(owner, epoch) },
     afterFullPass: scheduleHistory,
   })
+  async function archiveAndQueueBackup(workspaceId: string): Promise<void> {
+    await compactWorkspaceHistory(workspaceId)
+    void delivery.deliverBoard({ workspaceId, changed: true })
+  }
   async function scheduleHistory(owner: string, epoch: number): Promise<void> {
     try {
-      await history.compact(owner, epoch, compactWorkspaceHistory, delivery.releaseReservation)
+      await history.compact(owner, epoch, archiveAndQueueBackup, delivery.releaseReservation)
     } catch (cause) {
       if (isLive(owner, epoch)) reportDeviceSyncProblem(state, cause)
     }
@@ -61,8 +64,14 @@ export function useBlindReplication(tincanban: App) {
   link.full = delivery.deliverFull
   const { busy: actionBusy, protect, syncNow: requestSyncNow } = createPrivateReplicaUserActions(
     () => Promise.all([delivery.currentPass(), history.pending()]), () => runtime.captureSession(tincanban.activeWorkspace.id),
-    () => delivery.deliverFull(true), () => { void scheduleHistory(identity, session) }, delivery.releaseReservation)
+    () => delivery.deliverFull(true), () => { void scheduleHistory(identity, session) }, delivery.releaseReservation,
+    () => history.pending() ?? Promise.resolve())
   isReserved = () => actionBusy.value
+  const protectedActions = protect({ ...actions, compactWorkspaceHistory: archiveAndQueueBackup })
+  const scheduleOnBoardChange = (intent: { workspaceId: string; changed: boolean }) => {
+    if (identity && intent.workspaceId === tincanban.activeWorkspace.id && tincanban.getActiveDoc()) void scheduleHistory(identity, session)
+    return delivery.deliverBoard(intent)
+  }
   const sessionView = () => ({ identity, session, disposed })
   const advance = (owner: string) => { const epoch = ++session; identity = owner; delivery.retire(); return epoch }
   const stop = watchRustyIdentity(tincanban, personId, profileBinding, state, freshness, runtime, deviceAccess, delivery, isLive, advance)
@@ -74,18 +83,18 @@ export function useBlindReplication(tincanban: App) {
   return { configs, identityConfigs, preferenceConflicts, profileSetupErrors, profilePermissionUpdates, registeredDevices,
     pendingDeviceRevocations, revokedDeviceAccess, currentDeviceId, pendingRustyOperations, statuses, deviceSyncIssues, attachmentCoverage,
     boardFreshness: computed<BoardFreshness>(() => freshness.value?.status.value ?? { phase: "unknown" }), now, busy, actionBusy, error, notice, historyNotices,
-    ...protect(actions), exportAutomationAccess, syncNow: requestSyncNow, syncWorkspace: delivery.deliverBoard, fetchAttachment }
+    ...protectedActions, exportAutomationAccess, syncNow: requestSyncNow, syncWorkspace: scheduleOnBoardChange, fetchAttachment }
 }
 
-function lazyRustyDelivery(input: Parameters<typeof createConfiguredRustyDelivery>[0]): RustyDelivery {
-  let delivery: RustyDelivery | undefined
-  let loading: Promise<RustyDelivery> | undefined
+function lazyReplicaDelivery(input: Parameters<typeof createPrivateReplicaDelivery>[0]): ReplicaDelivery {
+  let delivery: ReplicaDelivery | undefined
+  let loading: Promise<ReplicaDelivery> | undefined
 
-  function invoke(run: (ready: RustyDelivery) => Promise<void>): Promise<void> {
+  function invoke(run: (ready: ReplicaDelivery) => Promise<void>): Promise<void> {
     if (delivery) return run(delivery)
     const { owner, epoch } = input.capture()
     if (!owner || !input.hasConfiguredWork()) return Promise.resolve()
-    loading ??= import("./rustyDelivery").then(module => delivery = module.createConfiguredRustyDelivery(input))
+    loading ??= import("./privateReplicaFactory").then(module => delivery = module.createPrivateReplicaDelivery(input))
       .finally(() => { loading = undefined })
     return loading.then(ready => input.live(owner, epoch) ? run(ready) : undefined,
       cause => { if (input.live(owner, epoch)) reportDeviceSyncProblem(input.state, cause) })
@@ -100,7 +109,7 @@ function lazyRustyDelivery(input: Parameters<typeof createConfiguredRustyDeliver
   }
 }
 
-function watchRustyIdentity(tincanban: App, personId: () => string, profileBinding: ReplicaRuntime["profileBinding"], state: PrivateReplicationState, freshness: Ref<Freshness | undefined>, runtime: ReplicaRuntime, deviceAccess: ReturnType<typeof createDeviceAccessRefresh>, delivery: RustyDelivery, live: (owner: string, epoch: number) => boolean, advance: (owner: string) => number) {
+function watchRustyIdentity(tincanban: App, personId: () => string, profileBinding: ReplicaRuntime["profileBinding"], state: PrivateReplicationState, freshness: Ref<Freshness | undefined>, runtime: ReplicaRuntime, deviceAccess: ReturnType<typeof createDeviceAccessRefresh>, delivery: ReplicaDelivery, live: (owner: string, epoch: number) => boolean, advance: (owner: string) => number) {
   return watch([profileBinding, () => tincanban.getCurrentProfile()], async ([binding], previous) => {
     const owner = tincanban.ready.value ? personId() : ""
     const epoch = advance(owner)
@@ -134,31 +143,27 @@ async function refreshPrivatePreferences(owner: string, current: () => { identit
 
 const activeHistoryOperationLimit = 250_000
 
-function createActiveHistoryCompaction(input: { configs: Ref<BlindReplicaConfig[]>; busy: Ref<boolean>; reserved: () => boolean;
+function createActiveHistoryCompaction(input: { workspaceId: () => string; archiving: Ref<boolean>; reserved: () => boolean;
   live: (owner: string, epoch: number) => boolean; activeDocument: App["getActiveDoc"] }) {
   const automatic = new Set<string>()
   const operationPressure = new WeakMap<Doc<unknown>, { baselineId: string | null; exceedsLimit: boolean }>()
   let pending: Promise<void> | undefined
-  const canCompact = (owner: string, epoch: number) => input.live(owner, epoch) && !input.busy.value && !input.reserved() && !pending && !hasActiveTextEditor()
+  const canCompact = (owner: string, epoch: number) => input.live(owner, epoch) && !input.archiving.value && !input.reserved() && !pending && !hasActiveTextEditor()
   async function compact(owner: string, epoch: number, compactWorkspace: (workspaceId: string) => Promise<unknown>, onSettled: () => void) {
     if (!canCompact(owner, epoch)) return
-    const workspaces = [...new Set(input.configs.value.filter(config => !config.removalPending).map(config => config.workspaceId))]
-    for (const workspaceId of workspaces) {
-      if (!canCompact(owner, epoch)) return
-      const matches = input.configs.value.filter(config => config.workspaceId === workspaceId && !config.removalPending)
-      if (matches.length !== 1 || automatic.has(workspaceId)) continue
-      const progress = await defaultStorage.ensureHistoryProgress(workspaceId)
-      if (!canCompact(owner, epoch)) return
-      if (!progress.transitionId && progress.admittedChanges < HISTORY_ACTIVE_CHANGE_LIMIT &&
-        progress.encodedBytes < HISTORY_ACTIVE_BYTE_LIMIT && !hasOperationPressure(workspaceId, progress.baselineId)) continue
-      automatic.add(workspaceId)
-      pending = compactWorkspace(workspaceId).then(() => undefined, () => undefined).finally(() => {
-        automatic.delete(workspaceId)
-        pending = undefined
-        onSettled()
-      })
-      return
-    }
+    const workspaceId = input.workspaceId()
+    const boardOwner = input.activeDocument()?.ownerPersonId
+    if (!workspaceId || automatic.has(workspaceId) || boardOwner && boardOwner !== owner) return
+    const progress = await defaultStorage.ensureHistoryProgress(workspaceId)
+    if (!canCompact(owner, epoch) || input.workspaceId() !== workspaceId || automatic.has(workspaceId)) return
+    if (!progress.transitionId && progress.admittedChanges < HISTORY_ACTIVE_CHANGE_LIMIT &&
+      progress.encodedBytes < HISTORY_ACTIVE_BYTE_LIMIT && !hasOperationPressure(workspaceId, progress.baselineId)) return
+    automatic.add(workspaceId)
+    pending = compactWorkspace(workspaceId).then(() => undefined, () => undefined).finally(() => {
+      automatic.delete(workspaceId)
+      pending = undefined
+      onSettled()
+    })
   }
   function hasOperationPressure(workspaceId: string, baselineId: string | null): boolean {
     // Measure the already-open document without loading other workspaces during sync.

@@ -91,7 +91,7 @@ export abstract class StorageDeltaAccess {
   }
 
   /** Capture the baseline without materializing a frontier that may need repair. */
-  protected async readWorkspaceBaselineId(workspaceId: string): Promise<string | null> {
+  async readWorkspaceBaselineId(workspaceId: string): Promise<string | null> {
     const progress = await this.readHistoryProgressRow(workspaceId)
     if (validHistoryProgress(progress, workspaceId)) return progress.baselineId
     return (await readWorkspaceBasisSnapshot(workspaceId))?.receivedHistory?.baselineId ?? null

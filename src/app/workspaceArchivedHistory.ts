@@ -50,26 +50,21 @@ export async function createWorkspaceArchivedHistorySession(app: ReturnType<type
   const signing = await workspaceSigningContext(doc, profile, "history-recovery-read", "workspaceId", undefined, {
     readAuthority: () => readWorkspaceSigningAuthority(workspaceId), authorityFingerprint: authorityValidationFingerprint, workspaceRole,
   })
-  const wire = await exportPrivateReplicaState(profile.identity.personId), wireFingerprint = canonicalizeJson(wire)
   const guard = async () => {
     ensureCurrent()
     await signing.requireCurrent()
-    if (canonicalizeJson(await exportPrivateReplicaState(profile.identity.personId)) !== wireFingerprint) throw new Error("Rusty access changed; reopen history")
     ensureCurrent()
   }
   const repository = createReceivedHistoryBaselineRepository(workspaceId, ensureCurrent)
-  const [archive, stored, current, peerSources, active] = await Promise.all([
-    workspaceHistoryRecoverySources(workspaceId, wire, guard,
-      config => createRustyIdentityProfileScopeFetcher({ access: config, profile, ensureCurrent: async () => {
-        ensureCurrent()
-        if (config.boardAccess) await assertParticipantStorageAccess(app, config)
-        ensureCurrent()
-      } })),
+  const [stored, current, peerSources, active] = await Promise.all([
     repository.readArchiveRecords(),
     readWorkspaceSigningAuthority(workspaceId),
     workspacePeerHistoryRecoverySources(profile.identity.personId, workspaceId, guard, remote),
     repository.readActive(),
   ])
+  const archive: ArchiveSources = stored.length && stored.every(row => row.scopeId === undefined)
+    ? { sources: [], download: async () => undefined }
+    : await loadStorageHistory(app, workspaceId, profile, guard, ensureCurrent)
   await guard()
   if (current.invalid) throw new Error("Workspace permissions could not be verified")
   const admittedScope = current.authority?.scopeAuthoritySnapshot
@@ -107,6 +102,25 @@ export async function createWorkspaceArchivedHistorySession(app: ReturnType<type
     for (const route of sources) if (route.kind === "peer") route.source.rustySource?.scope.key.fill(0)
     access.dispose()
   } })
+}
+
+async function loadStorageHistory(app: ReturnType<typeof useTincanban>, workspaceId: string,
+  profile: NonNullable<ReturnType<ReturnType<typeof useTincanban>["getCurrentProfile"]>>,
+  guard: () => Promise<void>, ensureCurrent: () => void): Promise<ArchiveSources> {
+  const personId = profile.identity.personId
+  const wire = await exportPrivateReplicaState(personId)
+  const wireFingerprint = canonicalizeJson(wire)
+  const storageGuard = async () => {
+    await guard()
+    if (canonicalizeJson(await exportPrivateReplicaState(personId)) !== wireFingerprint) throw new Error("Storage access changed; reopen history")
+    ensureCurrent()
+  }
+  return workspaceHistoryRecoverySources(workspaceId, wire, storageGuard,
+    config => createRustyIdentityProfileScopeFetcher({ access: config, profile, ensureCurrent: async () => {
+      ensureCurrent()
+      if (config.boardAccess) await assertParticipantStorageAccess(app, config)
+      ensureCurrent()
+    } }))
 }
 
 function sameBytes(left: Uint8Array, right: Uint8Array): boolean {

@@ -18,9 +18,8 @@ export async function reverifyActiveHistoryForWorkspace(workspaceId: string, own
   const repository = createReceivedHistoryBaselineRepository(workspaceId, ensureCurrent)
   const active = await traceStorageRead(trace, "activebaseline-read", () => repository.readActive(), { workspaceId })
   if (!active) return null
-  const [configurations, authority, credential] = await traceStorageRead(trace, "credentials-authority-read", () => Promise.all([
-    getPrivateReplicaConfigurations(owner), peerStore.getWorkspaceAuthority(workspaceId),
-    peerStore.getWorkspaceCredential(workspaceId),
+  const [authority, credential] = await traceStorageRead(trace, "credentials-authority-read", () => Promise.all([
+    peerStore.getWorkspaceAuthority(workspaceId), peerStore.getWorkspaceCredential(workspaceId),
   ]), { workspaceId })
   ensureCurrent()
   const storedAuthority = authority ?? credential
@@ -34,6 +33,9 @@ export async function reverifyActiveHistoryForWorkspace(workspaceId: string, own
       reverifyStoredPeerHistoryBaseline({ stored: active, trustedScopeAuthority, ensureCurrent }),
     { workspaceId, bytes: active.document.byteLength })
   }
+  if (active.scopeId === undefined) throw new Error("Saved history lacks storage proof")
+  const configurations = await getPrivateReplicaConfigurations(owner)
+  ensureCurrent()
   const keys = await readHistoryBaselineKeyCandidates(owner, active, configurations, ensureCurrent)
   if (!keys.length) throw new Error("Saved workspace history reading key is unavailable; recover its original private history evidence")
   let failure: unknown

@@ -277,7 +277,7 @@ test("Given a multi-chunk attachment transfer loses its stream, when the recipie
   }
 })
 
-test("Given an owner with two archived history generations, when adding my phone, then its backup covers both generations and it restores an original version with the owner device closed", { tag: ["@live-distributed", "@nightly-distributed"] }, async ({ browser, baseURL, browserName }, testInfo) => {
+test("Given an owner with two archived history generations, when adding my phone, then its full backup restores an original version without the owner device or Rusty", { tag: ["@live-distributed", "@nightly-distributed"] }, async ({ browser, baseURL, browserName }, testInfo) => {
   // Keep each operation's deadline; allow WebKit time for the complete two-generation flow.
   test.setTimeout(browserName === "webkit" ? 360_000 : 210_000)
   const sourceContext = await newRelayContext(browser, { acceptDownloads: true })
@@ -323,7 +323,7 @@ test("Given an owner with two archived history generations, when adding my phone
     await maintenance.getByRole("button", { name: "Archive older history", exact: true }).click()
     await expect(maintenance.getByRole("status").filter({ hasText: "Older history archived" }).or(maintenance.getByRole("alert")))
       .toBeVisible({ timeout: 60_000 })
-    await expect(maintenance.getByRole("alert")).toHaveCount(0)
+    await expect(maintenance.getByRole("alert"), (await maintenance.getByRole("alert").allTextContents()).join(" ")).toHaveCount(0)
     await host.getByRole("button", { name: /^(Close|Dismiss)$/, exact: true }).click()
     await source.getByRole("button", { name: "Open Enrolled history — Current position", exact: true }).click()
     await detail.getByRole("button", { name: "Edit", exact: true }).click()
@@ -334,8 +334,7 @@ test("Given an owner with two archived history generations, when adding my phone
 
     await expect(panel.locator(":scope > .rusty-connections").getByText("Synced", { exact: true })).toBeVisible({ timeout: 30_000 })
     await openSettingsFromSync(source, "Workspace")
-    // The previous generation's notice must not mark this new archive complete
-    // while its prerequisite Rusty synchronization is still waiting for a reply.
+    // The local checkpoint completes while its optional storage copy waits.
     let releaseSync!: () => void
     const pendingSync = new Promise<void>(resolve => { releaseSync = resolve })
     let heldSync = false
@@ -350,14 +349,14 @@ test("Given an owner with two archived history generations, when adding my phone
     await maintenance.getByRole("button", { name: "Archive older history", exact: true }).click()
     try {
       await expect.poll(() => heldSync).toBe(true)
-      await expect(maintenance.getByRole("status").filter({ hasText: "Older history archived" })).toHaveCount(0)
+      await expect(maintenance.getByRole("status").filter({ hasText: "Older history archived" })).toBeVisible()
     } finally {
       releaseSync()
       await source.unroute(requests)
     }
     await expect(maintenance.getByRole("status").filter({ hasText: "Older history archived" }).or(maintenance.getByRole("alert")))
       .toBeVisible({ timeout: 60_000 })
-    await expect(maintenance.getByRole("alert")).toHaveCount(0)
+    await expect(maintenance.getByRole("alert"), (await maintenance.getByRole("alert").allTextContents()).join(" ")).toHaveCount(0)
     await host.getByRole("button", { name: /^(Close|Dismiss)$/, exact: true }).click()
     await source.getByRole("button", { name: "Sync", exact: true }).click()
     await host.getByRole("button", { name: "Add someone", exact: true }).click()
@@ -397,6 +396,8 @@ test("Given an owner with two archived history generations, when adding my phone
     await ownerSync.getByRole("button", { name: /^(Close|Dismiss)$/, exact: true }).click()
     await sourceContext.close()
     sourceClosed = true
+    await rusty.close()
+    rusty = undefined
 
     const phoneSettings = await openSettingsFromSync(phone, "Identity")
     const phoneBackups = phoneSettings.getByRole("region", { name: "Private workspace recovery" })
@@ -406,6 +407,9 @@ test("Given an owner with two archived history generations, when adding my phone
     await phoneBackups.getByLabel("Recovery words to inspect").fill(workspaceRecoveryWords)
     await phoneBackups.getByRole("button", { name: "Inspect recovery file", exact: true }).click()
     await expect(phoneBackups.getByText("Coverage: Complete backup", { exact: true })).toBeVisible({ timeout: 30_000 })
+    await phoneBackups.getByRole("checkbox", { name: "Replace an existing local copy of this workspace", exact: true }).check()
+    await phoneBackups.getByRole("button", { name: "Restore recovered workspace", exact: true }).click()
+    await expect(phoneBackups.getByText("Workspace recovery restored", { exact: true })).toBeVisible({ timeout: 60_000 })
     await phoneSettings.getByRole("button", { name: "Dismiss", exact: true }).click()
     await phone.getByRole("button", { name: "Open Enrolled history — Latest position", exact: true }).click()
     const phoneDetail = phone.getByRole("dialog", { name: "Item overview" })
@@ -419,16 +423,14 @@ test("Given an owner with two archived history generations, when adding my phone
       await phoneHistory.getByRole("button", { name: "Load earlier history", exact: true }).click()
       await expect(phoneHistory.getByRole("status").filter({ hasText: "Reading archived versions…" }))
         .toHaveCount(0, { timeout: 30_000 })
-      await expect(phoneHistory.getByRole("alert")).toHaveCount(0)
+      await expect(phoneHistory.getByRole("alert"), (await phoneHistory.getByRole("alert").allTextContents()).join(" ")).toHaveCount(0)
       await expect.poll(() => historyEntries.count(), { timeout: 15_000 }).toBeGreaterThan(before)
     }
     await expect(original.getByRole("button", { name: "Restore this version", exact: true })).toBeVisible({ timeout: 30_000 })
     await original.getByRole("button", { name: "Restore this version", exact: true }).click()
-    // Restoring an archived version reads its original encrypted objects from
-    // the retained history source before committing the workspace command.
     await expect(phoneHistory.getByText("Version restored", { exact: true })).toBeVisible({ timeout: 30_000 })
 
-    await phoneDetail.getByRole("button", { name: "Close detail", exact: true }).click()
+    await phoneDetail.getByRole("button", { name: "Dismiss", exact: true }).click()
     await expect(phone.getByRole("button", { name: "Open Enrolled history — Original position", exact: true })).toBeVisible()
   } finally {
     if (!sourceClosed) await sourceContext.close()
@@ -437,6 +439,42 @@ test("Given an owner with two archived history generations, when adding my phone
   }
 })
 
+
+test("Given a private board archived without a storage connection, when a new editor joins, then it receives the signed basis and can restore earlier history", async ({ page, browser }) => {
+  test.setTimeout(120_000)
+  const editorContext = await newRelayContext(browser)
+  try {
+    const editor = await editorContext.newPage()
+    await page.goto("/")
+    await addLead(page, "Peer archive")
+    await page.getByRole("button", { name: "Open Peer archive — Engineer", exact: true }).click()
+    const detail = page.getByRole("dialog", { name: "Item overview" })
+    await detail.getByRole("button", { name: "Edit", exact: true }).click()
+    const edit = page.getByRole("dialog", { name: "Edit item" })
+    await edit.getByLabel("Role *").fill("After archive")
+    await edit.getByRole("button", { name: "Save changes", exact: true }).click()
+    await detail.getByRole("button", { name: "Close detail", exact: true }).click()
+
+    const settings = await openSettingsFromSync(page, "Workspace")
+    const maintenance = settings.getByRole("region", { name: "Workspace history" })
+    await maintenance.getByRole("button", { name: "Archive older history", exact: true }).click()
+    const success = maintenance.getByRole("status").filter({ hasText: "Older history archived" })
+    await expect(success.or(maintenance.getByRole("alert"))).toBeVisible({ timeout: 45_000 })
+    await expect(success).toBeVisible()
+    await settings.getByRole("button", { name: /^(Dismiss|Close)$/, exact: true }).first().click()
+
+    await pairWorkspace(page, editor)
+    await editor.getByRole("button", { name: "Open Peer archive — After archive", exact: true }).click()
+    const editorDetail = editor.getByRole("dialog", { name: "Item overview" })
+    await editorDetail.getByRole("tab", { name: "History", exact: true }).click()
+    const history = editorDetail.getByRole("region", { name: "Item history", exact: true })
+    await history.getByRole("button", { name: "Load earlier history", exact: true }).click()
+    const earlier = history.locator(".item-history-entry").filter({ hasText: "Create item" })
+    await earlier.getByRole("button", { name: "Restore this version", exact: true }).click({ timeout: 30_000 })
+    await expect(history.getByText("Version restored", { exact: true })).toBeVisible({ timeout: 30_000 })
+    await expect(page.getByRole("button", { name: "Open Peer archive — Engineer", exact: true })).toBeVisible()
+  } finally { await editorContext.close() }
+})
 
 test("Given a compacted shared board, when its editor removes it offline, then deliver pending changes from its original history basis before cleaning the hidden copy", async ({ browser, baseURL }) => {
   test.setTimeout(180_000)

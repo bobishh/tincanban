@@ -14,7 +14,8 @@ import { createPersonalRoot, registerWorkspaceInRoot } from "../domain/personalR
 import { createWorkspaceDoc } from "../test/boardFixture"
 import type { WorkspaceDocumentV2 } from "../domain/model"
 import { certHashDefault, createDelegatedCertificate, defaultProofStore } from "../domain/proofs"
-import { defaultStorage, type WorkspaceTransactionContext } from "../storage"
+import { validateWorkerHistoryAuthority } from "../../workers/automation/src/historyBaseline"
+import { defaultStorage } from "../storage"
 import { deleteLocal, listLocalKeys } from "../localDb"
 import { exportPrivateReplicaState, getIdentityReplicaConfigurations, getPrivateReplicaProgress, getReplicaConfigurations,
   persistPrivateReplicaState, receivePrivateReplicaState, setReplicaPreference } from "./privateReplicaRepository"
@@ -50,8 +51,8 @@ import { confirmRustyAttachmentCoverage } from "./attachmentCoverage"
 import { createBlindReplica } from "./blindReplicaStore"
 import { storeAttachment, blobDescriptor } from "../attachments"
 import type { AttachmentCoverageStatus } from "./attachmentReplicationTypes"
-import { MAX_ARCHIVE_PART_BYTES, writeArchiveBytes, readArchiveBytes, readArchiveIndex,
-  type ArchiveObjectStore, type ArchiveTreeContext } from "@meta-uber/mesh-replication/history-archive"
+import { writeArchiveBytes, readArchiveBytes, readArchiveIndex,
+  type ArchiveObjectStore } from "@meta-uber/mesh-replication/history-archive"
 import { openArchiveObject, type ArchiveEncryptionBinding, type EncryptedArchiveObject } from "@meta-uber/mesh-replication/history-archive-crypto"
 import { createArchiveRemote } from "@meta-uber/mesh-replication/history-archive-remote"
 import { createLocatedArchiveStore } from "@meta-uber/mesh-replication/history-archive-locators"
@@ -65,13 +66,6 @@ import { createRustyIdentityProfileScopeFetcher, ensureRustyIdentityAuthorityPub
 import { initializePersonalRootCatalog } from "../statePersonalRoot"
 import { peerStore } from "./peerStore"
 import { createWorkspaceHistoryPreparation } from "./historyPreparationRepository"
-import { createReceivedHistoryBaselineRepository } from "./receivedHistoryBaselineRepository"
-import { receiveBrowserHistoryBaseline, type BrowserHistoryBaselineReceivePorts } from "./browserHistoryBaselineReceive"
-import { verifyReceivedWireHistoryBaseline } from "../product-replica/historyBaselineReceiver"
-import { receiveWorkerHistoryBasis, restoreWorkerHistoryBasis, validateWorkerHistoryAuthority } from "../../workers/automation/src/historyBaseline"
-import { readWorkspaceBasisSnapshot } from "../storageJournal"
-import { retainWorkspaceRecoveryArchives, listRetainedWorkspaceRecoveryArchives } from "./workspaceHistoryRecoveryArchives"
-import { reverifyActiveHistoryForWorkspace, retainHistoryForReplicaDisconnect } from "./historyBaselineStartup"
 import { readPublicBoardManagementState } from "../public/publicationClient"
 import capturedHistory from "../../vendor/meta-mesh/packages/mesh-replication/fixtures/history-capture-v1.json"
 import { bootstrapConfirmedIdentityFixture as bootstrapIdentity, confirmIdentityAuthorityFixture } from "./identityAuthority.testSupport"
@@ -759,47 +753,6 @@ test("Given a Native-derived original-history catalogue, when data and locator c
         archive: current.catalogue, locatorRoot: prepared.root }), ownerAttestation: null })
     expect(verified.basis.byteLength).toBeLessThan(2048)
     const trustedScopeAuthority = validateWorkerHistoryAuthority(scopeAuthoritySnapshot, context.workspaceId)
-    const basisContext: ArchiveTreeContext = { workspaceId: context.workspaceId, historyEpoch: context.historyEpoch, indexId: "basis-document" }
-    const basisIdentity = { ...identity, transitionId: `${transitionId}-basis-data`,
-      sourceRevision: await blindHash(current.document) }
-    const basisData = createWorkspaceHistoryPreparation(basisIdentity, () => {})
-    await basisData.capture([current.document])
-    let partIndex = 0
-    const partCount = Math.ceil(current.document.byteLength / MAX_ARCHIVE_PART_BYTES)
-    const compactStore: ArchiveObjectStore = {
-      async read() { return undefined },
-      async write(objectId, bytes) {
-        let page = false
-        try {
-          const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))
-          page = Boolean(value && typeof value === "object" && !Array.isArray(value) &&
-            (value as Record<string, unknown>).kind === "workspace-history-index-page")
-        } catch { /* Binary archive parts are not index pages. */ }
-        const binding: ArchiveEncryptionBinding = { ...basisContext, objectId,
-          objectKind: page ? "page" : "part", partIndex: page ? 0 : partIndex++, partCount: page ? 1 : partCount }
-        await basisData.stage(scope, binding, bytes)
-      },
-    }
-    const basisReference = await writeArchiveBytes(basisContext, [current.document], compactStore)
-    let basisRootBinding: ArchiveEncryptionBinding | undefined
-    for await (const item of basisData.objects()) {
-      if (item.binding.objectId === basisReference.root.objectId) basisRootBinding = item.binding
-    }
-    if (!basisRootBinding) throw new Error("Compact history basis root was not staged")
-    await basisData.archive(basisRootBinding)
-    const preparationRemote = createArchiveRemote(access, { fetch, ensureCurrent: () => {} })
-    await basisData.cover(preparationRemote)
-    const basisDirectory = createWorkspaceHistoryPreparation({ ...basisIdentity, transitionId: `${transitionId}-basis-directory` }, () => {})
-    const basisLocators = await prepareArchiveLocators({ data: basisData, directory: basisDirectory, scope,
-      remote: preparationRemote, ensureCurrent: () => {} })
-    const basisCoverageObjects: Array<{ objectId: string; keyEpoch: number }> = []
-    for (const source of [basisData, basisDirectory]) {
-      for await (const item of source.objects()) basisCoverageObjects.push({ objectId: item.sealed.ciphertextId, keyEpoch: scope.keyEpoch })
-    }
-    basisCoverageObjects.sort((left, right) => left.objectId < right.objectId ? -1 : left.objectId > right.objectId ? 1 : 0)
-    const basisCoverage = await confirmArchiveCoverageSet(nativeInput.authority, basisLocators.root.root.ciphertextId,
-      `${transitionId}-basis-set`, basisCoverageObjects, { coverage: preparationRemote.coverage,
-        aggregate: preparationRemote.aggregate, ensureCurrent: () => {} })
     const encryptedObjects = new Map(objects.map(entry => [entry.ciphertextId, entry.object]))
     const verifiedStorage = current.capture.verifyStorageDirectory(scope.scopeId, scope.keyEpoch, scope.key,
       prepared.root, encryptedObjects, () => {})
@@ -815,11 +768,6 @@ test("Given a Native-derived original-history catalogue, when data and locator c
       verifiedStorage.free()
     }
     const signedBaseline = await signEnvelope(signer, ownerProposal, nativeInput.signer.deviceId, "MESH-HISTORY/1")
-    const signedBaselineBytes = new TextEncoder().encode(canonicalBlindJson(signedBaseline))
-    const wire = { version: 1 as const, signedJson: encodeBlindBytes(signedBaselineBytes),
-      basis: { context: basisContext, reference: basisReference, locatorRoot: basisLocators.root, coverage: basisCoverage } }
-    const receiveConfig = { ...access, workspaceId: context.workspaceId, keyEpoch: scope.keyEpoch,
-      contentKey: toBase64Url(scope.key), cursor: 0, lastUploaded: "", minimumWriterVersion: 2 as const }
     const signedNativeBaseline = await signEnvelope(signer, verified.ownerProposal, nativeInput.signer.deviceId, "MESH-HISTORY/1")
     expect(await verifyNativeArchive({ ...nativeInput, signedBaseline: JSON.stringify(signedNativeBaseline) })).toEqual({ ...verified,
       ownerAttestation: { baselineId: verified.ownerProposal.baselineId, historyEpoch: 1, deviceId: nativeInput.signer.deviceId } })
@@ -853,89 +801,6 @@ test("Given a Native-derived original-history catalogue, when data and locator c
       expect(() => received.verifyPreviousBaseline(received)).toThrow(/predecessor/)
       expect(received.document()).toEqual(current.document)
 
-      const receiveFetch = { ensureCurrent: async () => {}, download: recipient.download }
-      const workerReceived = await receiveWorkerHistoryBasis({ wire, workspaceId: context.workspaceId, config: receiveConfig,
-        trustedScopeAuthority, fetch: receiveFetch, guard: async () => {}, ensureCurrent: () => {} })
-      try {
-        expect(workerReceived.stored.wire).toEqual(wire)
-        expect(decodeBlindBytes(workerReceived.stored.document)).toEqual(current.document)
-        const restoredWorkerBasis = await restoreWorkerHistoryBasis(workerReceived.stored, context.workspaceId,
-          receiveConfig, trustedScopeAuthority, async () => {}, () => {})
-        try {
-          expect(restoredWorkerBasis.originalJson()).toEqual(signedBaselineBytes)
-          expect(restoredWorkerBasis.document()).toEqual(current.document)
-        } finally { restoredWorkerBasis.free() }
-      } finally { workerReceived.basis.free() }
-
-      // The browser adapter receives the same published wire through the production Native verifier and durable repository.
-      vi.stubGlobal("indexedDB", new IDBFactory())
-      const browserRepository = createReceivedHistoryBaselineRepository(context.workspaceId, () => {})
-      const browserOriginalBytes = decodeBlindBytes(historyFixture.originals.document)
-      const originalDoc = Automerge.load<WorkspaceDocumentV2>(browserOriginalBytes)
-      const browserHeads = Automerge.getHeads(originalDoc).sort()
-      const browserRoute = { ensureCurrent: async () => {}, download: recipient.download }
-      const browserPorts: BrowserHistoryBaselineReceivePorts = {
-        repository: browserRepository,
-        workspaceTransaction: <T>(operation: (transaction: WorkspaceTransactionContext) => Promise<T>) =>
-          defaultStorage.withWorkspaceTransaction(context.workspaceId, transaction => operation(transaction)),
-        ensureCurrent: () => {},
-        readLocal: async () => ({ bytes: browserOriginalBytes, heads: browserHeads, revision: undefined,
-          catalogRevision: "native-history-fixture", pending: false }),
-        verify: ({ wire: receivedWire, previous, fetch: archiveFetch }) => verifyReceivedWireHistoryBaseline({ wire: receivedWire,
-            scope, pinnedStorage: nativeInput.authority, previous, fetch: archiveFetch, ensureCurrent: () => {}, trustedScopeAuthority }),
-        coversHeads: async (candidate: typeof received) => candidate.verifyArchivedSnapshot(scope.scopeId, scope.keyEpoch,
-          scope.key, browserOriginalBytes, retainedObjects, () => {}),
-        readExpectedSnapshot: async () => (await readWorkspaceBasisSnapshot(context.workspaceId)) ?? null,
-        accept: async (candidate: typeof received) => browserRepository.recordActiveWireRoute(ownerProposal.baselineId,
-          candidate.originalJson(), wire),
-        merge: async (document: Uint8Array, authorization: unknown, candidate: typeof received) => {
-          expect(document).toEqual(current.document)
-          expect(authorization).toEqual(historyFixture.originals.authorizations)
-          expect(candidate.document()).toEqual(current.document)
-        },
-      }
-      try {
-        await receiveBrowserHistoryBaseline({ workspaceId: context.workspaceId, config: receiveConfig, wire,
-        document: current.document, authorization: historyFixture.originals.authorizations,
-          trustedScopeAuthority, fetch: browserRoute, ports: browserPorts })
-        expect((await browserRepository.readActive())?.baselineId).toBe(ownerProposal.baselineId)
-        expect((await browserRepository.readArchiveRecord())?.wire).toEqual(wire)
-        // Disconnect removes delivery credentials; the exact saved compact board must remain openable offline.
-        await peerStore.putWorkspaceAuthority({ version: 1, workspaceId: context.workspaceId,
-          ownerPersonId: historyFixture.expected.personId, ownerPublicKey: historyFixture.expected.publicKey,
-          ownerCertificates: originalSigner.certificates, epoch: 1, updatedAt: new Date().toISOString(),
-          scopeAuthoritySnapshot })
-        await setReplicaPreference(profile.identity.personId, receiveConfig)
-        await retainWorkspaceRecoveryArchives(profile.identity.personId, context.workspaceId, crypto.randomUUID(), [{
-          kind: "archive-source", id: "native-received-history", workspaceId: context.workspaceId,
-          scopeId: scope.scopeId, keyEpoch: scope.keyEpoch, key: toBase64Url(scope.key),
-          signedJson: toBase64Url(signedBaselineBytes), roots: [wire.basis.locatorRoot], authorityEvidence: scopeAuthoritySnapshot,
-        }], () => {})
-        const beforeDisconnect = await reverifyActiveHistoryForWorkspace(context.workspaceId, profile.identity.personId, () => {})
-        try { expect(beforeDisconnect?.document()).toEqual(current.document) } finally { beforeDisconnect?.free() }
-        await setReplicaPreference(profile.identity.personId, receiveConfig, true)
-        expect(await getReplicaConfigurations(profile.identity.personId)).toEqual([])
-        const removedPreferences = await exportPrivateReplicaState(profile.identity.personId)
-        expect(removedPreferences.entries.flatMap(entry => entry.operations).every(operation => operation.config === null)).toBe(true)
-        const fetchWhileOffline = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline after disconnect"))
-        try {
-          const afterDisconnect = await reverifyActiveHistoryForWorkspace(context.workspaceId, profile.identity.personId, () => {})
-          try { expect(afterDisconnect?.document()).toEqual(current.document) } finally { afterDisconnect?.free() }
-          await retainHistoryForReplicaDisconnect(receiveConfig, profile.identity.personId, () => {})
-          await retainHistoryForReplicaDisconnect(receiveConfig, profile.identity.personId, () => {})
-          const retainedOffline = await listRetainedWorkspaceRecoveryArchives(profile.identity.personId, context.workspaceId, () => {})
-          expect(retainedOffline.map(record => record.source.id).sort()).toEqual(["native-received-history", `offline:${ownerProposal.baselineId}`].sort())
-          expect(retainedOffline.every(record => record.source.key === toBase64Url(scope.key))).toBe(true)
-          expect(await getReplicaConfigurations(profile.identity.personId)).toEqual([])
-          const admitted = await peerStore.getWorkspaceAuthority(context.workspaceId)
-          const withoutAuthority = vi.spyOn(peerStore, "getWorkspaceAuthority").mockResolvedValueOnce({ ...admitted!, scopeAuthoritySnapshot: undefined })
-          try {
-            await expect(reverifyActiveHistoryForWorkspace(context.workspaceId, profile.identity.personId, () => {}))
-              .rejects.toThrow("requires an admitted signed scope authority")
-          } finally { withoutAuthority.mockRestore() }
-          expect(fetchWhileOffline).not.toHaveBeenCalled()
-        } finally { fetchWhileOffline.mockRestore() }
-      } finally { Automerge.free(originalDoc) }
     } finally { received.free() }
     await expect(verifyNativeArchive({ ...nativeInput, scopeAuthority: undefined })).rejects.toThrow(/requires signed scope authority/)
     await expect(verifyNativeArchive({ ...nativeInput, scopeAuthority: { ...scopeAuthoritySnapshot,

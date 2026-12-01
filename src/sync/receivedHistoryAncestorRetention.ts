@@ -8,8 +8,8 @@ import { readVerifiedHistoryAncestors, type VerifiedHistoryAncestors } from "./v
 const equal = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, index) => byte === b[index])
 function matches(row: StoredReceivedHistoryBaseline, candidate: ReceivedHistoryCandidate) {
   return row.workspaceId === candidate.workspaceId && row.baselineId === candidate.baselineId &&
-    row.scopeId === candidate.scopeId && row.keyEpoch === candidate.keyEpoch &&
-    canonicalizeJson(row.pinnedStorage) === canonicalizeJson(candidate.pinnedStorage) &&
+    row.scopeId === candidate.storage?.scopeId && row.keyEpoch === candidate.storage?.keyEpoch &&
+    canonicalizeJson(row.pinnedStorage ?? null) === canonicalizeJson(candidate.storage?.pinnedStorage ?? null) &&
     equal(row.signedJson, candidate.signedJson) && equal(row.document, candidate.document)
 }
 
@@ -20,9 +20,11 @@ export function retainHistoryAncestorRows(store: IDBObjectStore, existing: Store
     const rows = existing.filter(row => row.baselineId === candidate.baselineId)
     if (rows.some(row => !matches(row, candidate))) throw new Error("Retained history predecessor differs from its verified source")
     if (rows.length) continue
-    const row: StoredReceivedHistoryBaseline = { ...candidate, id: `${candidate.workspaceId}:baseline:${candidate.baselineId}`,
-      stageId: crypto.randomUUID(), state: "restored", expectedSnapshot: null, createdAt: new Date().toISOString() }
-    store.add(row)
+    const { storage, ...evidence } = candidate
+    const row = { ...evidence, id: `${candidate.workspaceId}:baseline:${candidate.baselineId}`,
+      stageId: crypto.randomUUID(), state: "restored" as const, expectedSnapshot: null, createdAt: new Date().toISOString() }
+    const record: StoredReceivedHistoryBaseline = storage ? { ...row, ...storage } : row
+    store.add(record)
   }
 }
 

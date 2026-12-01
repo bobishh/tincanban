@@ -157,9 +157,6 @@ export type StoredReceivedHistoryBaseline = {
   encryptedObjects: Array<{ ciphertextId: string; object: unknown }>
   /** Bounded plaintext proof objects from an authenticated peer bootstrap. This proves public owner authority, not ciphertext correspondence. */
   peerProofs?: { version: 1; objects: Array<{ objectId: string; bytes: Uint8Array }> }
-  scopeId: string
-  keyEpoch: number
-  pinnedStorage: Record<string, unknown>
   expectedSnapshot: StoredWorkspaceSnapshot | null
   expectedWorkspaceRevision?: string
   expectedFrontier?: unknown
@@ -173,7 +170,9 @@ export type StoredReceivedHistoryBaseline = {
   activationRevision?: string
   activatedSnapshotMetadata?: Omit<StoredWorkspaceSnapshot, "bytes">
   createdAt: string
-}
+} & (HistoryStorageBinding | { scopeId?: never; keyEpoch?: never; pinnedStorage?: never })
+
+export type HistoryStorageBinding = { scopeId: string; keyEpoch: number; pinnedStorage: Record<string, unknown> }
 
 
 const localJournalQueues = new Map<string, Promise<unknown>>()

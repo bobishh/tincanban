@@ -1,3 +1,4 @@
+import type { HistoryStorageBinding } from "../storageJournalRecords"
 import * as Automerge from "@automerge/automerge/slim"
 import { WasmStateCore, type WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
 import { captureEncryptedArchiveObject, type EncryptedArchiveObject } from "@meta-uber/mesh-replication/history-archive-crypto"
@@ -173,7 +174,7 @@ async function matchingBasisObjects(input: WorkspaceHistoryRecoveryAdmissionInpu
 }
 
 async function verifyEncryptedBasisSource(source: Extract<HistoryRecoveryRecord, { kind: "archive-source" }>,
-  input: WorkspaceHistoryRecoveryAdmissionInput, stored: StoredReceivedHistoryBaseline, wire: ReturnType<typeof parseWireHistoryBaseline>,
+  input: WorkspaceHistoryRecoveryAdmissionInput, stored: StoredReceivedHistoryBaseline & HistoryStorageBinding, wire: ReturnType<typeof parseWireHistoryBaseline>,
   pointerId: string, trustedScope: unknown, objects: Map<string, EncryptedArchiveObject>): Promise<WasmVerifiedReceivedHistoryBaseline> {
   const key = encodedBytes(source.key, 32)
   if (key.length !== 32) throw new Error("Invalid compact basis reading key")
@@ -199,7 +200,7 @@ async function verifyEncryptedBasisSource(source: Extract<HistoryRecoveryRecord,
 }
 
 async function verifyEncryptedBasisSources(sources: Extract<HistoryRecoveryRecord, { kind: "archive-source" }>[],
-  input: WorkspaceHistoryRecoveryAdmissionInput, stored: StoredReceivedHistoryBaseline, wire: ReturnType<typeof parseWireHistoryBaseline>,
+  input: WorkspaceHistoryRecoveryAdmissionInput, stored: StoredReceivedHistoryBaseline & HistoryStorageBinding, wire: ReturnType<typeof parseWireHistoryBaseline>,
   pointerId: string, trustedScope: unknown, objects: Map<string, EncryptedArchiveObject>): Promise<WasmVerifiedReceivedHistoryBaseline> {
   let failure: unknown
   for (const source of sources) {
@@ -232,6 +233,7 @@ async function receiveBackupBasisRow(input: WorkspaceHistoryRecoveryAdmissionInp
     }
     return candidate
   }
+  if (stored.scopeId === undefined) throw new Error("Recovery archive has no encrypted storage binding")
   const wire = parseWireHistoryBaseline(stored.wire)
   if (!sameBytes(encodedBytes(wire.signedJson, 256 * 1024), stored.signedJson)) throw new Error("Recovery basis signature differs from its original descriptor")
   const sources = matchingBasisSources(input, stored, wire)
@@ -265,13 +267,15 @@ export async function admitWorkspaceHistoryRecovery(inputValue: WorkspaceHistory
       const stored = recoverySnapshotHistoryBasis(journal, original)!
       const peer = (stored as StoredReceivedHistoryBaseline & { peerProofs?: StoredPeerHistoryProofs }).peerProofs !== undefined
       const native = nativeCandidate(basis)
-      const row: StoredReceivedHistoryBaseline = { id: stored.id, stageId: stored.stageId, workspaceId: input.workspaceId, state: "active",
+      const recovered = { id: stored.id, stageId: stored.stageId, workspaceId: input.workspaceId, state: "active" as const,
         signedJson: native.originalJson(), document: native.document(), controlJson: native.controlJson(),
         ...(peer ? { peerProofs: { version: 1 as const, objects: [...native.plaintextObjects()].map(([objectId, bytes]) => ({ objectId, bytes: bytes.slice() })) } } :
           { wire: parseWireHistoryBaseline(stored.wire) }),
         encryptedObjects: [...native.encryptedObjects()].map(([ciphertextId, object]) => ({ ciphertextId, object: structuredClone(object) })),
-        scopeId: stored.scopeId, keyEpoch: stored.keyEpoch, pinnedStorage: structuredClone(stored.pinnedStorage), expectedSnapshot: null,
+        expectedSnapshot: null,
         baselineId: native.envelope().payload.baselineId as string, createdAt: stored.createdAt }
+      const row: StoredReceivedHistoryBaseline = stored.scopeId === undefined ? recovered : {
+        ...recovered, scopeId: stored.scopeId, keyEpoch: stored.keyEpoch, pinnedStorage: structuredClone(stored.pinnedStorage) }
       const index = receivedBaselines.findIndex(value => value.id === row.id)
       if (index >= 0) receivedBaselines[index] = { id: row.id, value: row }
       else receivedBaselines.push({ id: row.id, value: row })

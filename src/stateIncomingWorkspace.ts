@@ -314,6 +314,11 @@ async function prepareAuthorizedWorkspace(
     local = await mergeAuthorizationBase(id, remote, storage, transaction)
     if (!currentFormat && (!local || local.formatVersion !== 3))
       throw invalidWorkspaceReceived({ code: "unsupported_format", message: "Workspace owner must reopen this board in updated tincanban before sharing it." })
+    if (receivedBasis && receivedHistoryBasisIdentity(receivedBasis)?.baselineId !== transaction?.capturedBaselineId) {
+      // A verified checkpoint replaces the old graph. Activation separately proves that it covers the stored heads.
+      return { phase: "ready", remote, local, receivedBasis,
+        admission: await evaluateIncomingWorkspaceAdmission(undefined, remote, authorization, [], receivedBasis) }
+    }
     const opened = await openAdmissionInputs(id, remote, authorization, local, storage, receivedBasis, transaction)
     if (opened.reused && local) return { phase: "unchanged", remote, local, ...opened.reused, receivedBasis: opened.basis }
     return { phase: "ready", remote, local, receivedBasis: opened.basis,
