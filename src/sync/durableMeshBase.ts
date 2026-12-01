@@ -69,7 +69,6 @@ export type MeshPeerView = {
   workspaceId: string
   personId: string
   deviceId: string
-  instances?: number
   role: WorkspacePeerRecord["role"]
   endpoint: string
   online: boolean

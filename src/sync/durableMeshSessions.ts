@@ -480,7 +480,6 @@ export class DurableMeshSessions extends DurableMeshHandshake {
         workspaceId: peer.workspaceId, personId: peer.personId, deviceId: peer.deviceId, role: peer.role,
         endpoint: peer.endpoint, lastSeen: peer.lastSeen, revokedAt: peer.revokedAt,
         online,
-        instances: Math.max(1, peer.instances?.length ?? 0),
         ...(payload?.deviceName ? { deviceName: payload.deviceName } : {}),
         ...(payload?.userAgent ? { userAgent: payload.userAgent } : {}),
       }

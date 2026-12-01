@@ -22,12 +22,7 @@
 .mesh-device-details { min-width: 0; color: var(--muted); font-size: .8rem; }
 .mesh-device-details code { display: block; margin-block: var(--space-2); font-size: .7rem; white-space: normal; overflow-wrap: anywhere; }
 .mesh-device-details small { display: block; }
-.mesh-device-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
-.mesh-device-actions > :deep(div) { min-width: 0; max-width: 100%; }
-.mesh-device-actions :deep(.button) { min-height: var(--control-size-compact); padding: var(--space-1) var(--space-2); font-size: .8rem; }
 .mesh-device small { color: var(--muted); font: 700 .8rem/1.3 var(--site-font-sans); }
-.mesh-device-platform, .mesh-device-status { display: block; }
-.mesh-device-status { color: var(--ink) !important; font-weight: 700 !important; }
 .sync-checkbox-item { display: flex; align-items: center; gap: var(--space-2); min-height: var(--control-size); padding: var(--space-2) var(--space-3); border: 2px solid var(--line); cursor: pointer; font-weight: 700; }
 .sync-workspace-detail { display: block; overflow-wrap: anywhere; font-size: .8rem; font-weight: 400; }
 .sync-primary-actions { justify-content: flex-start; margin-top: var(--space-4); }

@@ -6,11 +6,10 @@ import OwnershipRecoveryPanel from "./OwnershipRecoveryPanel.vue"
 import type { BlindReplicationController } from "../app/blindReplication"
 import { deviceDisplayName, syncDeviceRoster, type MeshMemberView } from "../ui/deviceInfo"
 import EnrollmentRequest from "./EnrollmentRequest.vue"
-import DeviceRemovalControl from "./DeviceRemovalControl.vue"
-import MyDeviceRemovalControl from "./MyDeviceRemovalControl.vue"
+import MemberDeviceAccess from "./MemberDeviceAccess.vue"
 import OwnerReconnectDialog from "./OwnerReconnectDialog.vue"
 import DialogWindow from "./DialogWindow.vue"
-import { myDeviceRemovalComplete, type useMyDeviceRemoval } from "../app/useMyDeviceRemoval"
+import type { useMyDeviceRemoval } from "../app/useMyDeviceRemoval"
 import { syncDialogConnectionStatus } from "./syncDialogConnectionStatus"
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import type { SyncStep, SuccessionView, OwnerReconnectReview } from "../app/syncTypes"
@@ -133,9 +132,7 @@ const keepLocalCopy = ref(true)
 const confirmingReconnect = ref(false)
 const reconnectCancelled = ref(false)
 watch(() => props.step, () => { reconnectCancelled.value = false })
-const removedDeviceRecords = computed(() => props.myDeviceRemoval?.jobs.value.filter(myDeviceRemovalComplete) ?? [])
-const peopleMembers = computed(() => syncDeviceRoster(props.meshMembers ?? [], props.blindReplication?.registeredDevices.value ?? [],
-  new Set(removedDeviceRecords.value.map(job => job.deviceId)), props.localDeviceId))
+const peopleMembers = computed(() => syncDeviceRoster(props.meshMembers ?? []))
 watch(peopleMembers, members => {
   if (confirmingRemoval.value && !members.some(member => member.personId === confirmingRemoval.value)) confirmingRemoval.value = ""
 }, { immediate: true })
@@ -180,12 +177,18 @@ function selectPairingLink(event: FocusEvent | MouseEvent) {
   ;(event.target as HTMLTextAreaElement).select()
 }
 
-function deviceConnectionLabel(device: { deviceId: string; online: boolean; reconnecting: boolean }) { return device.deviceId === props.localDeviceId ? "Open in this tab" : device.online ? "Connected to this tab" : device.reconnecting ? "Checking link to this tab" : "No live link to this tab" }
+function browserCount(count: number, self: boolean) {
+  if (!count) return "No browsers connected"
+  return `${count} ${count === 1 ? 'browser' : 'browsers'} ${self ? 'open' : 'connected'}`
+}
+
 function reviewRejectedSource(trigger: EventTarget | null) {
   const personId = rejectedSource.value?.member?.personId
   if (!personId) return
   const people = (trigger as HTMLElement | null)?.closest(".sync-people")
   const card = people?.querySelector<HTMLElement>(`.mesh-member[data-person-id="${CSS.escape(personId)}"]`)
+  const access = card?.querySelector<HTMLDetailsElement>(".member-device-access")
+  if (access) access.open = true
   card?.scrollIntoView({ block: "nearest" })
   card?.focus()
 }
@@ -240,42 +243,27 @@ function reviewRejectedSource(trigger: EventTarget | null) {
           >
             <div class="mesh-member-summary">
             <ParticipantAvatar :person-id="member.personId" :avatar-data="memberAvatars?.[member.personId]" /><span class="mesh-member-presence" :class="member.online ? 'is-online' : member.reconnecting ? 'is-reconnecting' : 'is-offline'" aria-hidden="true"></span>
-            <span class="mesh-member-name"><strong>{{ member.name }}</strong><small>{{ member.devices }} {{ member.self ? (member.devices === 1 ? 'device record · You' : 'device records · You') : (member.devices === 1 ? 'device' : 'devices') }}</small>
+            <span class="mesh-member-name"><strong>{{ member.name }}</strong><small>{{ browserCount(member.onlineDevices, member.self) }}{{ member.self ? ' · You' : '' }}</small>
               <span class="mesh-member-role">{{ member.role }}{{ member.personId === succession?.successorPersonId ? ' · Named successor' : '' }}</span>
             </span>
             </div>
         <section class="mesh-member-action" :aria-label="`Details and actions for ${member.name}`">
-          <ul class="mesh-device-list" role="list" :aria-label="`Devices for ${member.name}`">
-            <li v-for="device in member.deviceList" :key="device.deviceId" class="mesh-device">
+          <ul v-if="member.connectedBrowsers.length" class="mesh-device-list" role="list" :aria-label="`Connected browsers for ${member.name}`">
+            <li v-for="device in member.connectedBrowsers" :key="device.deviceId" class="mesh-device">
               <div class="mesh-device-head">
-                <span class="mesh-device-presence" :class="device.online ? 'is-online' : device.reconnecting ? 'is-reconnecting' : 'is-offline'" aria-hidden="true"></span>
-                <strong>{{ deviceDisplayName(device) }}</strong>
-              </div>
-              <div class="mesh-device-actions">
-                <small class="mesh-device-status">{{ deviceConnectionLabel(device) }}</small>
-                <MyDeviceRemovalControl v-if="member.self && device.deviceId !== localDeviceId && myDeviceRemoval"
-                  :device-id="device.deviceId" :name="deviceDisplayName(device)" :workspace-id="activeWorkspaceId" :controller="myDeviceRemoval" />
-                <DeviceRemovalControl v-else-if="!member.self && device.deviceId !== localDeviceId && canManageMesh"
-                  :person-id="member.personId" :device-id="device.deviceId" :name="deviceDisplayName(device)" :active-workspace-id="activeWorkspaceId"
-                  :removable-device-workspaces="removableDeviceWorkspaces" :remove-device="removeDevice" />
+                <span class="mesh-device-presence is-online" aria-hidden="true"></span>
+                <strong>{{ device.deviceId === localDeviceId ? 'This browser' : deviceDisplayName(device) }}</strong>
               </div>
               <div class="mesh-device-details">
-                <small>{{ device.description || 'Browser / OS unknown' }}</small>
+                <small>{{ device.description }}</small>
                 <code>{{ device.deviceId }}</code>
-                <small v-if="device.registeredAt">Registered {{ new Date(device.registeredAt).toLocaleDateString() }}</small>
-                <small v-if="device.tabs">{{ device.tabs }} known {{ device.tabs === 1 ? 'browser session' : 'browser sessions' }}</small><small v-if="device.lastSeen && !device.online && !device.reconnecting">Last seen {{ new Date(device.lastSeen).toLocaleString() }}</small>
-                <small v-if="device.tabs">Session counts may include closed tabs.</small>
               </div>
             </li>
           </ul>
-          <div v-if="member.self && removedDeviceRecords.length" class="removed-device-history">
-            <strong>Removed device records ({{ removedDeviceRecords.length }})</strong>
-            <p class="dialog-copy">Kept separately from active devices on this browser. Signed workspace and server revocations remain authoritative; catalog records on other devices can still contain this device.</p>
-            <div v-for="record in removedDeviceRecords" :key="record.deviceId" class="mesh-device">
-              <strong>{{ deviceDisplayName(record) }}</strong><code>{{ record.deviceId.slice(0, 8) }}</code>
-              <MyDeviceRemovalControl v-if="myDeviceRemoval" :device-id="record.deviceId" :name="deviceDisplayName(record)" :workspace-id="activeWorkspaceId" :controller="myDeviceRemoval" />
-            </div>
-          </div>
+          <MemberDeviceAccess :member="member" :workspace-id="activeWorkspaceId" :local-device-id="localDeviceId"
+            :registered-devices="member.self ? blindReplication?.registeredDevices.value : undefined"
+            :my-device-removal="myDeviceRemoval" :can-manage-mesh="canManageMesh"
+            :removable-device-workspaces="removableDeviceWorkspaces" :remove-device="removeDevice" />
           <OwnershipRecoveryPanel mode="member" :members="peopleMembers" :selected-person-id="member.personId" :has-mesh="hasMesh" :succession="succession"
             :current-role="currentRole" :current-person-id="currentPersonId" :can-manage-mesh="canManageMesh" :can-claim-succession="canClaimSuccession"
             @set-successor="emit('setSuccessor', $event)" @vote-successor="emit('voteSuccessor', $event)" @claim-succession="emit('claimSuccession')" />

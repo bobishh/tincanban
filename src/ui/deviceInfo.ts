@@ -1,5 +1,4 @@
 import { isGeneratedDeviceName, unprovidedDisplayName } from "../chat/names"
-import type { RegisteredDevice } from "../domain/model"
 
 export function keeperDisplayName(name: string): string {
   const trimmed = name.trim()
@@ -53,23 +52,15 @@ export type MeshMemberView = {
       lastSeen: string
       userAgent?: string
       description: string
-      registeredAt?: string
-      tabs: number
     }>
   }
 
-export function syncDeviceRoster(members: MeshMemberView[], registered: RegisteredDevice[], removed: ReadonlySet<string>, localDeviceId?: string) {
-  const byId = new Map(registered.map(device => [device.deviceId, device]))
+export function syncDeviceRoster(members: MeshMemberView[]) {
   return members.filter(member => !member.deviceList.length || !member.deviceList.every(device => isKeeper(device.userAgent))).map(member => {
     const deviceList = member.deviceList.filter(device => !isKeeper(device.userAgent))
-    if (member.self) for (const device of registered) {
-      if (!deviceList.some(known => known.deviceId === device.deviceId)) deviceList.push({ deviceId: device.deviceId, name: device.displayName,
-        online: device.deviceId === localDeviceId, reconnecting: false, lastSeen: "", description: describeUserAgent(), tabs: 0 })
-    }
-    const active = member.self ? deviceList.filter(device => !removed.has(device.deviceId))
-      .map(device => ({ ...device, registeredAt: byId.get(device.deviceId)?.addedAt })) : deviceList
-    return { ...member, deviceList: active, devices: active.length, onlineDevices: active.filter(device => device.online).length,
-      online: active.some(device => device.online), reconnecting: active.some(device => device.reconnecting) }
+    const connectedBrowsers = deviceList.filter(device => device.online)
+    return { ...member, deviceList, connectedBrowsers, devices: deviceList.length, onlineDevices: connectedBrowsers.length,
+      online: connectedBrowsers.length > 0, reconnecting: deviceList.some(device => device.reconnecting) }
   })
 }
 

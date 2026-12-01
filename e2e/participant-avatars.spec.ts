@@ -12,7 +12,7 @@ async function settings(page: Page) {
   return page.getByRole("dialog", { name: "Settings", exact: true })
 }
 
-test("Given a long participant name, when the participant list narrows, then name and device count remain readable inside the row", async ({ page }) => {
+test("Given a long participant name, when the participant list narrows, then name and browser count remain readable inside the row", async ({ page }) => {
   await page.goto("/")
   await ensureJobSearchWorkspace(page)
   const profile = await settings(page)
@@ -24,7 +24,7 @@ test("Given a long participant name, when the participant list narrows, then nam
   const row = page.getByRole("dialog", { name: "Device sync" }).locator(".mesh-member").first()
   for (const width of [1280, 390, 320]) {
     await page.setViewportSize({ width, height: 844 })
-    await expect(row.getByText(/^\d+ device records? · You$/)).toBeVisible()
+    await expect(row.getByText(/^\d+ browsers? open · You$/)).toBeVisible()
     expect(await row.evaluate(element => {
       const bounds = element.getBoundingClientRect()
       return [...element.querySelectorAll<HTMLElement>("strong, small, .mesh-member-role")].every(text => {
