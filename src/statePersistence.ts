@@ -98,6 +98,7 @@ export async function prepareLocalState(storage = defaultStorage, diagnosticCont
     console.info("[tincanban.startup] prepare", "identity")
     stateRuntime.currentProfile = await step("identity-load", bootstrapIdentity);
     const recoveryProfile = stateRuntime.currentProfile;
+    console.info("[tincanban.startup] prepare", "workspace-recovery")
     await step("workspace-backup-recovery", async () => {
       const { resumeWorkspaceHistoryRecoveryProjection } = await import("./sync/workspaceHistoryRecoveryProjection");
       await resumeWorkspaceHistoryRecoveryProjection(recoveryProfile.identity.personId, () => {

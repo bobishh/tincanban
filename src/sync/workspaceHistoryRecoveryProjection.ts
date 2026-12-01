@@ -6,8 +6,6 @@ import { registerWorkspaceInCurrentRoot } from "../statePersonalRoot"
 import { readWorkspaceCatalogRecords } from "../storageCatalog"
 import { openWorkspaceJournal } from "../storageJournal"
 import { peerStore, type WorkspaceAuthorityRecord, type WorkspaceMeshCredential } from "./peerStore"
-import { readIdentityDeviceTransfer } from "./identityDeviceTransfer"
-import { activateIdentityDeviceTransfer } from "./identityDeviceActivation"
 
 const DATABASE = "tincanban-private-workspace-recovery-v1"
 const STORE = "records"
@@ -130,6 +128,10 @@ export async function prepareWorkspaceHistoryRecoveryProjection(input: Projectio
 async function project(intent: ProjectionIntent, ensureCurrent: () => void): Promise<void> {
   const profile = await assertCurrent(intent.personId, ensureCurrent)
   if (!await hasCommittedRecovery(intent.workspaceId, intent.recoveryId, ensureCurrent)) return
+  const [{ readIdentityDeviceTransfer }, { activateIdentityDeviceTransfer }] = await Promise.all([
+    import("./identityDeviceTransfer"), import("./identityDeviceActivation"),
+  ])
+  await assertCurrent(intent.personId, ensureCurrent)
   const transfer = await readIdentityDeviceTransfer(intent.manifest, intent.personId)
   await assertCurrent(intent.personId, ensureCurrent)
   if (!await hasCommittedRecovery(intent.workspaceId, intent.recoveryId, ensureCurrent)) return

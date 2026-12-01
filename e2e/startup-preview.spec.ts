@@ -1,6 +1,17 @@
 import { expect, test } from "./support/coverage"
 import { createJobSearchWorkspace } from "./support/workspaces"
 
+test("Given a saved board without pending recovery, when the recovery transfer module is unavailable, then the board opens for editing", async ({ page }) => {
+  await page.goto("/")
+  await createJobSearchWorkspace(page, "Saved board without recovery")
+  await page.route("**/src/sync/identityDeviceTransfer.ts", route => route.abort())
+
+  await page.reload()
+  await expect(page.getByRole("region", { name: "Saved board without recovery", exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Add lead to Lead", exact: true })).toBeEnabled()
+  await expect(page.getByRole("alert", { name: "Board status" })).toHaveCount(0)
+})
+
 test("Given a saved admitted board, When a fresh tab reloads unchanged state, Then editing becomes ready without sending history to the admission worker", async ({ page }) => {
   await page.goto("/")
   await createJobSearchWorkspace(page, "Saved admission")
