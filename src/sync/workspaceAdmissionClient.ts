@@ -138,8 +138,8 @@ function installOnlineWarmup() {
 
 export async function runWorkspaceAdmission(input: WorkspaceAdmissionInput): Promise<WorkspaceAdmissionResult> {
   // The opaque Native baseline handle cannot cross the browser Worker boundary.
-  // Keep compact-history admission on the same Native policy implementation.
-  if (input.history.kind === "basis") {
+  // A retained frontier can still carry a baseline for policy checks.
+  if (input.history.kind === "basis" || input.receivedBasis) {
     const { computeWorkspaceAdmission } = await import("../product-replica")
     return computeWorkspaceAdmission(input, meshRustRuntime().state)
   }

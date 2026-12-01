@@ -52,6 +52,36 @@ it.each(["import", "append"] as const)("Given a board for %s, when sending it to
   await expect(checking).resolves.toEqual(result)
 })
 
+it("keeps a received archive basis in its native runtime when a retained frontier is also available", async () => {
+  const runtime = { state: {} }
+  const compute = vi.fn<(input: WorkspaceAdmissionInput, policy: unknown) => WorkspaceAdmissionResult>(() => result)
+  vi.doMock("@meta-uber/mesh-replication/runtime", () => ({ meshRustRuntime: () => runtime }))
+  vi.doMock("../product-replica", () => ({ computeWorkspaceAdmission: compute }))
+  try {
+    const { runWorkspaceAdmission } = await import("./workspaceAdmissionClient")
+    class VerifiedBasis {
+      envelope() { return {} }
+    }
+    const receivedBasis = new VerifiedBasis() as WorkspaceAdmissionInput["receivedBasis"]
+    const source = { ...input(), receivedBasis }
+    const outcome = runWorkspaceAdmission(source).then(value => ({ value }), error => ({ error: (error as Error).message }))
+    if (workers[0]) {
+      const worker = workers[0]
+      worker.ready()
+      await vi.waitFor(() => expect(worker.requests).toHaveLength(1))
+      const packet = worker.requests[0]!
+      worker.reply({ id: packet.id, error: "Workspace basis must be Native-verified" })
+    }
+    await expect(outcome).resolves.toEqual({ value: result })
+    expect(workers).toHaveLength(0)
+    expect(compute.mock.calls[0]?.[0]).toBe(source)
+    expect(compute).toHaveBeenCalledWith(source, runtime.state)
+  } finally {
+    vi.doUnmock("@meta-uber/mesh-replication/runtime")
+    vi.doUnmock("../product-replica")
+  }
+})
+
 it("Given verified history in a warm worker, When checking access, Then the same worker validates rights without another WASM instance", async () => {
   const client = await import("./workspaceAdmissionClient")
   const admission = client.runWorkspaceAdmission(input())
