@@ -81,7 +81,9 @@ export function usePublicBoardAccess(input: PublicBoardAccessInput) {
     timers.status = undefined
     if (input.owner() && input.origin()) {
       void ctx.refresh()
-      timers.status = setInterval(() => { if (input.owner()) void ctx.refresh() }, 15_000)
+      timers.status = setInterval(() => {
+        if (input.owner() && !busy.value && !timers.retry) void ctx.refresh()
+      }, 15_000)
     }
   }, { immediate: true })
   watch(() => input.connected(), connected => {

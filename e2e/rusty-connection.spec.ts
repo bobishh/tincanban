@@ -193,6 +193,8 @@ test("Given a phone reopens a cached board, when Rusty is delayed or unreachable
     unavailable = true
     gate.resolve()
     await expect(freshness).toHaveText("Rusty check failed")
+    await expect(dialog.getByRole("region", { name: "Rusty", exact: true })
+      .getByText("Board: Rusty returned HTTP 503. Retry sync.", { exact: true })).toBeVisible()
     await expect(search).toBeVisible()
     expect((await toolbar.boundingBox())!.height).toBe(pendingHeight)
     unavailable = false

@@ -153,7 +153,7 @@ test("Given a blank workspace, when invalid settings are repaired, then one appl
   })
 })
 
-test("Given an imported inert priority policy, when automation is added in settings JSON, then policy and card values survive apply and reload", async ({ page }) => {
+test("Given an imported inert priority policy, when card preview and automation settings change, then policy and card values survive reload", async ({ page }) => {
   await page.goto("/")
   const fixture = await importLegacyPriorityWorkspace(page)
   const openCard = page.getByRole("button", { name: /Open Example Co — Backend Engineer/ })
@@ -164,6 +164,21 @@ test("Given an imported inert priority policy, when automation is added in setti
 
   await page.getByRole("button", { name: "Settings" }).click()
   const dialog = page.getByRole("dialog", { name: "Settings" })
+  await dialog.getByRole("tab", { name: "Workspace", exact: true }).click()
+
+  await test.step("Change the board card preview while retaining the existing priority policy", async () => {
+    await dialog.getByRole("button", { name: "Card preview", exact: true }).click()
+    const preview = page.getByRole("dialog", { name: "Card preview", exact: true })
+    await preview.getByLabel("Description", { exact: true }).uncheck()
+    await expect(preview.getByRole("alert")).toBeHidden()
+    await preview.getByRole("button", { name: "Review changes", exact: true }).click()
+    await page.getByRole("dialog", { name: "Preview schema changes" })
+      .getByRole("button", { name: "Confirm apply", exact: true }).click()
+    await expect(preview).toBeHidden()
+    await expect(page.locator(".item-card", { hasText: "Example Co — Backend Engineer" })).not.toContainText("Existing card description")
+  })
+
+  await page.getByRole("button", { name: "Settings" }).click()
   await dialog.getByRole("tab", { name: "Workspace", exact: true }).click()
   await dialog.getByText("settings.json", { exact: true }).click()
   const editor = dialog.getByLabel("Workspace settings JSON")
@@ -189,6 +204,7 @@ test("Given an imported inert priority policy, when automation is added in setti
 
   await page.reload()
   await expect(page.getByRole("button", { name: /Open Example Co — Backend Engineer/ })).toBeVisible()
+  await expect(page.locator(".item-card", { hasText: "Example Co — Backend Engineer" })).not.toContainText("Existing card description")
   await page.getByRole("button", { name: /Open Example Co — Backend Engineer/ }).click()
   const restoredCard = page.getByRole("dialog", { name: "Item overview" })
   await expect(restoredCard.getByText("Retained source text", { exact: true })).toBeVisible()

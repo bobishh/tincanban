@@ -86,10 +86,19 @@ async function exclusive<T>(workspaceId: string, action: () => Promise<T>): Prom
 }
 
 export async function ensureChatProfile(workspaceId: string, options: { updateName?: boolean } = {}) {
-  return exclusive(workspaceId, async () => {
-    const { bootstrapIdentity } = await import("../domain/identity")
+  const { bootstrapIdentity } = await import("../domain/identity")
+  const readOwnProfile = async (personId: string) =>
+    (await chatStore.loadProfiles(await readScope(workspaceId))).find(profile => profile.personId === personId)
+  // Routine sends and exports only need an existing profile. Serialize profile
+  // creation and explicit renames, and check again after acquiring the lock.
+  if (!options.updateName) {
     const profile = await bootstrapIdentity()
-    const own = (await chatStore.loadProfiles(await readScope(workspaceId))).find(p => p.personId === profile.identity.personId)
+    const own = await readOwnProfile(profile.identity.personId)
+    if (own) return own
+  }
+  return exclusive(workspaceId, async () => {
+    const profile = await bootstrapIdentity()
+    const own = await readOwnProfile(profile.identity.personId)
     // Background synchronization adopts the admitted shared profile; local names are not rename commands.
     if (own && (!options.updateName || own.name === profile.identity.displayName)) return own
     const value = member(await signed(workspaceId, "chat-profile", profile.identity.displayName, (own?.revision ?? 0) + 1))
@@ -112,11 +121,18 @@ export async function sendChatMessage(workspaceId: string, body: string, context
   const timestampMs = Date.now()
   const text = body.trim()
   if (!text || [...text].length > 8000) throw new Error("Message must contain 1–8,000 characters")
+  const preparationStarted = performance.now()
   await ensureChatProfile(workspaceId)
+  const signingStarted = performance.now()
   const value = message(await signed(workspaceId, "chat-message", text, 0, normalized))
-  meshTrace("chat.submit", { workspaceId, recordId: value.id, timestampMs })
+  const appendStarted = performance.now()
+  meshTrace("chat.submit", { workspaceId, recordId: value.id, timestampMs,
+    contextMs: Math.round(preparationStarted - started), profileMs: Math.round(signingStarted - preparationStarted),
+    signingMs: Math.round(appendStarted - signingStarted) })
   if (await chatStore.append(value)) {
-    meshTrace("chat.persisted", { workspaceId, recordId: value.id, elapsedMs: performance.now() - started, phase: "local" })
+    const persistedAt = performance.now()
+    meshTrace("chat.persisted", { workspaceId, recordId: value.id, elapsedMs: persistedAt - started,
+      appendMs: Math.round(persistedAt - appendStarted), phase: "local" })
     publish({ workspaceId, added: [value], remote: false, history: false })
     return value
   }

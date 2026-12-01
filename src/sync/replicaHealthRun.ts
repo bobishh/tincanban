@@ -35,7 +35,10 @@ function recordReplicaFailure(config: PrivateReplicaConfig, statuses: Ref<Record
   cause: unknown, lastSyncedAt: number | undefined, deviceIssues?: Ref<Record<string, string>>): string | undefined {
   const key = replicaKey(config)
   if (isRustyRequestFailure(cause)) {
-    const failure = connectionFailure(cause)
+    const status = "status" in cause && typeof cause.status === "number" ? cause.status : undefined
+    const failure = connectionFailure(cause, status)
+    meshTrace("rusty.sync.failed", { workspaceId: "workspaceId" in config ? config.workspaceId : "",
+      scopeKind: config.purpose ?? "workspace", errorKind: failure.errorKind, status }, "warn")
     statuses.value = { ...statuses.value, [key]: { phase: "error", lastSyncedAt, ...failure } }
     return failure.error
   }
@@ -53,10 +56,14 @@ async function retryReplicaSync(operation: () => Promise<boolean | void>): Promi
   }
 }
 
-function connectionFailure(cause: Error): Pick<ReplicaHealth, "error" | "errorKind"> {
-  const status = "status" in cause && typeof cause.status === "number" ? cause.status : undefined
+function connectionFailure(cause: Error, status: number | undefined): Required<Pick<ReplicaHealth, "error" | "errorKind">> {
   if (status === 401 || status === 403) return { errorKind: "access", error: "Rusty access needs attention. Check device access." }
-  if (status !== undefined && status < 500) return { errorKind: "response", error: "Rusty response could not be accepted. Retry sync." }
+  if (cause.name === "TimeoutError" || cause.cause instanceof Error && cause.cause.name === "TimeoutError") {
+    return { errorKind: "timeout", error: "A Rusty request timed out. Retry sync." }
+  }
+  if (status !== undefined) return status < 500
+    ? { errorKind: "response", error: "Rusty response could not be accepted. Retry sync." }
+    : { errorKind: "server", error: `Rusty returned HTTP ${status}. Retry sync.` }
   return { errorKind: "unavailable", error: "Rusty connection unavailable. Retry sync." }
 }
 

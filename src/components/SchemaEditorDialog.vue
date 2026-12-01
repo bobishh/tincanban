@@ -156,7 +156,7 @@ function updateEntityDraft(nextDraft: BoardSchemaDraft) {
 }
 
 function validateCurrentDraft() {
-  validationErrors.value = validateBoardSchemaDraft(draft.value).errors;
+  validationErrors.value = validateBoardSchemaDraft(draft.value, props.doc).errors;
 }
 
 function reviewEntityChanges() {

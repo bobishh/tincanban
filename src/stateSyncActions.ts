@@ -119,8 +119,8 @@ async function readWorkspaceBytes(
   id: string,
   storage = defaultStorage,
 ): Promise<Uint8Array> {
-  const evidence = await storage.loadCausalEvidence(id)
-  if (evidence) return new Uint8Array(evidence.bytes)
+  const bytes = await storage.loadCausalBytes(id)
+  if (bytes) return bytes
   const lease = await readWorkspaceDocLease(id, storage);
   try { return Automerge.save(lease.doc) }
   finally { if (lease.owned) Automerge.free(lease.doc) }

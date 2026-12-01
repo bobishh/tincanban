@@ -160,6 +160,23 @@ describe("public board owner access", () => {
     expect(access.revision.value).not.toBe(99)
   })
 
+  it("Given a slow public access check, when periodic ticks pass, then accept its result without starting a duplicate check", async () => {
+    const response = Promise.withResolvers<{ revision: number; published: boolean }>()
+    mocks.read.mockReturnValueOnce(response.promise)
+    const access = create()
+    await vi.waitFor(() => expect(mocks.read).toHaveBeenCalledOnce())
+    await vi.advanceTimersByTimeAsync(31_000)
+    expect(access.progress.value?.phase).toBe("checking")
+    response.resolve({ revision: 0, published: false })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(access.checked.value).toBe(true)
+    expect(access.progress.value).toBeNull()
+    expect(mocks.read).toHaveBeenCalledOnce()
+
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(mocks.read).toHaveBeenCalledTimes(2)
+  })
+
   it("updates a changed projection automatically and skips an unchanged projection", async () => {
     const access = create()
     await vi.waitFor(() => expect(access.published.value && !access.busy.value).toBe(true))

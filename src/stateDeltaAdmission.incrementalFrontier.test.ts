@@ -12,6 +12,7 @@ import { durableAdmittedFrontierCredential, importIncomingWorkspaceHistory, expo
 import { reusableDeltaAdmission } from "./stateDeltaAdmission"
 import { recognizeAdmittedIncrementalFrontier } from "./stateIncomingWorkspace"
 import { WorkspaceStorage } from "./storage"
+import { createSyncActions } from "./stateSyncActions"
 import { readWorkspaceBasisSnapshot } from "./storageJournal"
 import type { WorkspaceAuthorityRecord } from "./sync/peerStore"
 import * as admissionClient from "./sync/workspaceAdmissionClient"
@@ -89,6 +90,39 @@ it("Given an admitted incremental frontier, when authority, proofs, heads, or ev
     expect(await readWorkspaceBasisSnapshot(admitted.id)).toEqual(admitted.basis)
     expect(await readWorkspaceBasisSnapshot(revoked.id)).toEqual(revoked.basis)
   } finally { Automerge.free(remote); release(admitted); release(revoked); policy.mockRestore() }
+})
+
+it("Given a verified delta journal, when peer reads repeat across a local commit, then assemble each unchanged revision only once", async () => {
+  const admitted = await admittedDelta()
+  const { storage, id, local, profile } = admitted
+  const read = () => createSyncActions().readWorkspaceBytes(id, storage)
+  const save = vi.mocked(Automerge.save)
+  const persistDeltaCommand = (await import("./stateDeltaAdmission")).persistDeltaCommand
+  let edited: Automerge.Doc<WorkspaceDocumentV2> | undefined
+  try {
+    save.mockClear()
+    const first = await read()
+    const callerBytes = await read()
+    expect(callerBytes).toEqual(first)
+    callerBytes.fill(0)
+    expect(await read()).toEqual(first)
+    expect(save).toHaveBeenCalledTimes(1)
+
+    const result = await executeCommand(local, { kind: "renameWorkspace", title: "Next saved revision" }, profile)
+    if (!result.ok) throw new Error(result.error.message)
+    edited = result.value.newDoc
+    const changes = Automerge.getLastLocalChange(edited)!
+    const authorizations = await prepareLocalChangeAuthorizations(edited, profile, [result.value.receipt.changeHash])
+    expect(await storage.withWorkspaceTransaction(id, transaction => persistDeltaCommand(
+      local, result.value, changes, authorizations, profile, transaction, "owner"))).toBe(edited)
+    save.mockClear()
+    const second = await read()
+    expect(await read()).toEqual(second)
+    expect(save).toHaveBeenCalledTimes(1)
+    const received = Automerge.load<WorkspaceDocumentV2>(second)
+    try { expect(received.title).toBe("Next saved revision") }
+    finally { Automerge.free(received) }
+  } finally { if (edited) Automerge.free(edited); release(admitted) }
 })
 
 it("Given a matching incremental packet, when authority changes after that check, then validation asks for a retry", async () => {

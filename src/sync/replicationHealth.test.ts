@@ -57,7 +57,7 @@ test("Given board and profile scopes on one Rusty origin, when only board has a 
 
 test("Given a personal scope, when its pass fails or expires, then the single server status reports the delivery failure", () => {
  expect(rustyConnectionStates([board], [personal], { [replicaKey(personal)]: { phase: "error", error: "offline" } }, "board", true, now)[0])
-   .toMatchObject({ status: "Unavailable", errors: ["offline"] })
+   .toMatchObject({ status: "Unavailable", errors: ["Profile: offline"] })
  expect(rustyConnectionStates([board], [personal], { [replicaKey(personal)]: healthy, [replicaKey(board)]: healthy }, "board", true, now + 60_000)[0].status)
    .toBe("Check overdue")
  expect(rustyConnectionStates([board], [{ ...personal, removalPending: true }], { [replicaKey(personal)]: healthy }, "board", true, now)[0].status)

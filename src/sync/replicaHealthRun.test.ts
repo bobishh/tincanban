@@ -55,7 +55,7 @@ test("Given an actual transport failure, when sync stops, then show a safe serve
   expect(issues.value).toEqual({})
 })
 
-test("Given an SDK response parsing failure, when sync reports it, then classify only the HTTP failure as Rusty-originated", async () => {
+test("Given Rusty replies with a server error, when sync reports it, then show the HTTP failure without calling the connection unavailable", async () => {
   const { isRustyRequestFailure } = await import("./replicationErrors")
   const responseFailure = new RustyResponseError("Rusty returned HTTP 503", { status: 503 })
   expect(isRustyRequestFailure(responseFailure)).toBe(true)
@@ -64,8 +64,24 @@ test("Given an SDK response parsing failure, when sync reports it, then classify
   const statuses = ref<Record<string, ReplicaHealth>>({})
   const issues = ref<Record<string, string>>({})
   await recordReplicaHealth(config, statuses, async () => { throw responseFailure }, () => true, issues)
-  expect(statuses.value[replicaKey(config)]).toMatchObject({ phase: "error", error: "Rusty connection unavailable. Retry sync." })
+  expect(statuses.value[replicaKey(config)]).toMatchObject({ phase: "error", error: "Rusty returned HTTP 503. Retry sync." })
+  expect(replicaStatus(config, statuses.value[replicaKey(config)], Date.now())).toBe("Server error")
   expect(issues.value).toEqual({})
+})
+
+test("Given Rusty sync times out, when reporting failure, then distinguish that timeout from a network connection failure", async () => {
+  const { rustyRequestFailure } = await import("./replicationErrors")
+  const statuses = ref<Record<string, ReplicaHealth>>({})
+  clearMeshTrace()
+  await recordReplicaHealth(config, statuses, async () => {
+    throw rustyRequestFailure(new DOMException("Private request details", "TimeoutError"))
+  }, () => true)
+  expect(statuses.value[replicaKey(config)]).toMatchObject({ phase: "error", error: "A Rusty request timed out. Retry sync." })
+  expect(replicaStatus(config, statuses.value[replicaKey(config)], Date.now())).toBe("Timed out")
+  expect(meshTraceSnapshot()).toContainEqual(expect.objectContaining({
+    event: "rusty.sync.failed", workspaceId: "board", errorKind: "timeout",
+  }))
+  expect(JSON.stringify(meshTraceSnapshot())).not.toContain("Private request details")
 })
 
 test("Given a competing writer commits first, when the sync operation rereads durable progress, then retry safely and clear the device issue", async () => {

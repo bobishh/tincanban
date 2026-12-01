@@ -5,7 +5,7 @@ import { openWorkspaceJournal } from "./storageJournal"
 import { WorkspaceDeltaJournal, createDeltaWorkspaceDocument, type StoredWorkspaceDelta, type WorkspaceDeltaFrontier } from "./workspaceDeltaJournal"
 
 type Checked = NonNullable<Awaited<ReturnType<WorkspaceDeltaJournal["read"]>>>
-type Entry = { checked: Checked; document: Automerge.Doc<WorkspaceDocumentV2> }
+type Entry = { checked: Checked; document: Automerge.Doc<WorkspaceDocumentV2>; bytes?: Uint8Array }
 
 export class StorageDeltaRepository {
   private entries = new Map<string, Entry>()
@@ -29,7 +29,21 @@ export class StorageDeltaRepository {
   }
 
   async read(workspaceId: string): Promise<Checked | undefined> {
+    return this.readChecked(workspaceId, await this.frontier(workspaceId))
+  }
+
+  /** Reuse one local serialization per durably admitted revision. */
+  async readAdmittedBytes(workspaceId: string): Promise<Uint8Array | undefined> {
     const frontier = await this.frontier(workspaceId)
+    if (!frontier?.revision || frontier.invalidated) return
+    const checked = await this.readChecked(workspaceId, frontier)
+    const entry = this.entries.get(workspaceId)
+    if (!entry || entry.checked !== checked || entry.checked.frontier.invalidated) return
+    entry.bytes ??= Automerge.save(entry.document)
+    return entry.bytes.slice()
+  }
+
+  private async readChecked(workspaceId: string, frontier: WorkspaceDeltaFrontier | undefined): Promise<Checked | undefined> {
     if (!frontier) { this.forget(workspaceId); return }
     const cached = this.entries.get(workspaceId)
     if (cached && canonicalizeJson(cached.checked.frontier) === canonicalizeJson(frontier)) return cached.checked

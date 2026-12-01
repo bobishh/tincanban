@@ -12,11 +12,11 @@ it("Given board and Identity delivery share a Rusty, when displaying connections
   }, "workspace", true, now)).toMatchObject([{ origin: board.origin, status: "Synced", lastSyncedAt: now }])
 })
 
-it("Given a board is saved but delivery is failing, when displaying its server, then do not claim synchronized", () => {
+it("Given a confirmed board and a failed profile, when displaying their Rusty, then report partial sync and identify the failed profile", () => {
   expect(rustyConnectionStates([board], [identity], {
     [`${board.origin}/board`]: confirmed,
     [`${board.origin}/identity`]: { phase: "error", error: "Server unavailable", errorKind: "unavailable" },
-  }, "workspace", true, now)).toMatchObject([{ status: "Unavailable", errors: ["Server unavailable"] }])
+  }, "workspace", true, now)).toMatchObject([{ status: "Partial sync", errors: ["Profile: Server unavailable"] }])
 })
 
 it("Given a participant's shared board, when their own Identity has no Rusty, then shared delivery still confirms", () => {

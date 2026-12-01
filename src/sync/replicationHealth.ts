@@ -1,11 +1,13 @@
 import type { BlindReplicaConfig } from "./blindReplication"
 export type BoardReplicaRead = { phase: "checked"; checkedAt: number } | { phase: "catching-up" | "unavailable" }
 export type BoardFreshness = BoardReplicaRead | { phase: "unknown" | "checking" | "overdue" }
-export type ReplicaHealth = { phase: "syncing" | "catching-up" | "synced" | "paused" | "error"; lastSyncedAt?: number; error?: string; errorKind?: "unavailable" | "access" | "response" }
+export type ReplicaHealth = { phase: "syncing" | "catching-up" | "synced" | "paused" | "error"; lastSyncedAt?: number; error?: string; errorKind?: "unavailable" | "timeout" | "server" | "access" | "response" }
 export type ConnectionPresence = "connected" | "reconnecting" | "offline" | "empty"
 export const replicaConfirmationLifetime = 45_000
 export const replicaKey = (config: Pick<BlindReplicaConfig, "origin" | "scopeId">) => `${config.origin}/${config.scopeId}`
 export const syncTime = (timestamp: number) => new Date(timestamp).toLocaleTimeString()
+const failureStatus = { unavailable: "Unavailable", timeout: "Timed out", server: "Server error",
+  access: "Access required", response: "Response rejected" } satisfies Record<NonNullable<ReplicaHealth["errorKind"]>, string>
 
 export function replicaStatus(config: Pick<BlindReplicaConfig, "removalPending">, health: ReplicaHealth | undefined, now: number): string {
   if (config.removalPending) return "Removal pending"
@@ -13,7 +15,7 @@ export function replicaStatus(config: Pick<BlindReplicaConfig, "removalPending">
   if (health.phase === "syncing") return "Syncing"
   if (health.phase === "catching-up") return "Catching up"
   if (health.phase === "paused") return "Sync paused"
-  if (health.phase === "error") return health.errorKind === "access" ? "Access required" : health.errorKind === "response" ? "Response rejected" : "Unavailable"
+  if (health.phase === "error") return failureStatus[health.errorKind ?? "unavailable"]
   return health.lastSyncedAt && now - health.lastSyncedAt <= replicaConfirmationLifetime ? "Synced" : "Check overdue"
 }
 

@@ -9,7 +9,7 @@ export type RustyConnectionState = {
   errors: string[]
 }
 
-const priority = ["Removal pending", "Access required", "Response rejected", "Unavailable", "Sync paused",
+const priority = ["Removal pending", "Access required", "Response rejected", "Server error", "Timed out", "Unavailable", "Sync paused",
   "Setup required", "Not connected", "Not checked", "Syncing", "Catching up", "Check overdue", "Synced"]
 
 /** One server indicator; every required delivery must confirm before it says Synced. */
@@ -27,8 +27,13 @@ export function rustyConnectionStates(boards: readonly BoardConnection[], identi
     else if (owner && !board.some(config => config.boardAccess) && !privateDelivery.length) states.push("Setup required")
     const timestamps = configs.map(config => health[replicaKey(config)]?.lastSyncedAt)
       .filter((value): value is number => value !== undefined)
-    return { origin, status: priority.find(status => states.includes(status)) ?? "Not checked",
+    const errors = [...new Set(configs.flatMap(config => {
+      const message = health[replicaKey(config)]?.error
+      return message ? [`${privateDelivery.includes(config) ? "Profile" : "Board"}: ${message}`] : []
+    }))]
+    const status = priority.find(status => states.includes(status)) ?? "Not checked"
+    return { origin, status: states.includes("Synced") && errors.length && status !== "Removal pending" ? "Partial sync" : status,
       ...(timestamps.length ? { lastSyncedAt: Math.min(...timestamps) } : {}),
-      errors: [...new Set(configs.flatMap(config => health[replicaKey(config)]?.error ? [health[replicaKey(config)]!.error!] : []))] }
+      errors }
   })
 }

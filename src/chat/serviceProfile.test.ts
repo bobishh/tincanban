@@ -77,6 +77,17 @@ async function useDevice(profile: LocalProfile, store: ChatStore) {
 }
 
 describe("shared chat profile intent across certified devices", () => {
+  it("Given a saved profile, when the profile write lock is unavailable, then a message still saves locally", async () => {
+    await ensureChatProfile(workspace)
+    const request = vi.spyOn(navigator.locks, "request")
+      .mockRejectedValue(new Error("Another tab holds the chat profile write lock"))
+
+    await expect(sendChatMessage(workspace, "Save while another tab writes the profile"))
+      .resolves.toMatchObject({ body: "Save while another tab writes the profile" })
+    expect(request).not.toHaveBeenCalledWith(`tincanban-chat-write:${workspace}`, expect.anything())
+    expect((await firstStore.load(workspace)).messages).toHaveLength(1)
+  })
+
   it("Given a saved chat profile and retained message history, when typing presence is signed, then publish it without reading message history", async () => {
     const scope = `${workspace}-typing-history`
     await ensureChatProfile(scope)

@@ -296,6 +296,10 @@ export abstract class StorageDeltaAccess {
     return Boolean((await this.loadCausalEvidence(workspaceId))?.decisions.some(decision => decision.status.type !== "admitted"))
   }
 
+  async loadCausalBytes(workspaceId: string): Promise<Uint8Array | undefined> {
+    return await this.delta.readAdmittedBytes(workspaceId) ?? (await this.loadCausalEvidence(workspaceId))?.bytes
+  }
+
   async loadCausalEvidence(workspaceId: string): Promise<StoredCausalEvidence | null> {
     const snapshot = await readWorkspaceSnapshot(workspaceId)
     const evidence = cloneCausalEvidence(snapshot?.causalEvidence)
