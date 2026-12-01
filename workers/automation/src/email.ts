@@ -63,6 +63,9 @@ export function emailApplicationIdentity(mail: Pick<ForwardedMail, 'subject' | '
     add(roles, match[1]); add(companies, match[2]);
   }
   const folded = text.replace(/\s+/g, ' ');
+  for (const match of folded.matchAll(/\b(?:applying (?:to|for) (?:our|the) (?:open )?(?:position|role|vacancy) as|Bewerbung auf (?:unsere|die) (?:offene )?Stelle als)\s+(.{2,200}?)(?=[.!?](?:\s|$)|$)/gi)) {
+    add(roles, match[1]);
+  }
   for (const match of folded.matchAll(/\breceived your application for (?:the )?(.{2,200}?)(?=,?\s+and\s+(?:are|will|look forward)\b|[.!?](?:\s|$)|$)/gi)) {
     const title = match[1].trim();
     // The existing company-and-role pattern handles receipts with an explicit employer suffix.

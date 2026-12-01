@@ -3776,16 +3776,22 @@ const applicationReceipts = [
   { provider: "company and role in subject", company: "Example & Co", title: "Backend Engineer - Platform (f/m/d)",
     subject: "Thank you for applying to Example & Co as Backend Engineer - Platform (f/m/d)",
     text: "Thank you for your interest in joining our awesome team! We have received your application." },
+  { provider: "bilingual Personio", company: "Example Health", title: "Lead Software Engineer, Ruby on Rails (m/w/d)",
+    subject: "Deine Bewerbung bei Example Health / Your application to Example Health",
+    text: "Vielen Dank für deine Bewerbung auf unsere Stelle als Lead Software Engineer, Ruby on Rails (m/w/d). Wir freuen uns.\n\nThank you for applying to our position as Lead Software Engineer, Ruby on Rails (m/w/d). We appreciate your interest in Example Health." },
 ];
 
 it.each(applicationReceipts.flatMap(receipt => [
   { existing: 0, applied: true, role: true }, { existing: 1, applied: true, role: true }, { existing: 2, applied: true, role: true },
   { existing: 0, applied: false, role: true }, { existing: 0, applied: true, role: false },
 ].map(scenario => ({ ...receipt, ...scenario }))))(
-  "Given a $provider application receipt with $existing matching cards, Applied scope $applied, role $role and no posting page, When processed and redelivered, Then create once, append notes, or review ambiguity", async ({ company, title, subject, text: receiptText, existing, applied, role }) => {
+  "Given a $provider application receipt with $existing matching cards, Applied scope $applied, role $role and no posting page, When processed and redelivered, Then create once, append notes, or review ambiguity", async ({ provider, company, title, subject, text: receiptText, existing, applied, role }) => {
   const data = await typedFixture(undefined, true, 2, applied);
   data.packet.transport = capturedRuntimeTransport();
   let replica = await AutomationReplica.activate(data.packet, data.automation);
+  const unrelated = provider === "bilingual Personio" ? await replica.createLead("other-vacancy-at-employer",
+    { company, role: "Security Engineer", source: { origin: "website" } }, {}) : undefined;
+  const otherCount = unrelated ? 1 : 0;
   for (let index = 0; index < existing; index++) await replica.createLead(`receipt-existing-${index}`,
     { company, role: title, source: { origin: "website" } }, {});
   const text = role ? receiptText + "\n\n" + "Full receipt detail. ".repeat(450).trim() : `Your application has been received. Thank you for your interest in joining ${company}!`;
@@ -3809,11 +3815,11 @@ it.each(applicationReceipts.flatMap(receipt => [
     if (existing > 1 || !applied || !role) {
       expect(outcome).toMatchObject({ status: "review" });
       if (!applied) expect(outcome).toMatchObject({ result: { reason: "Creating an application receipt requires an approved Applied column" } });
-      expect(replica.candidates()).toHaveLength(existing);
+      expect(replica.candidates()).toHaveLength(existing + otherCount);
     } else {
       expect(outcome).toMatchObject({ status: "applied", result: { action: { kind: existing ? "moved-application" : "created-lead" } } });
-      expect(replica.candidates()).toHaveLength(1);
-      const card = replica.candidates()[0]!;
+      expect(replica.candidates()).toHaveLength(1 + otherCount);
+      const card = replica.candidates().find(candidate => candidate.cardId !== unrelated?.cardId)!;
       if (!existing) {
         expect(card).toMatchObject({ company, role: title, columnId: data.packet.bindings.columns.applied });
         expect(card.sources).toHaveLength(1);
@@ -3830,8 +3836,9 @@ it.each(applicationReceipts.flatMap(receipt => [
         classification: { ...input.classification, source: { ...input.classification.source, messageId: "<second-forward@example.test>" } } });
       await coordinator.alarm();
       expect(coordinator.getItemCommandResult("B".repeat(43), ctx.id.name!)).toMatchObject({ status: "applied", result: { action: { kind: "noted-application", cardId: card.cardId } } });
-      expect(replica.candidates()).toHaveLength(1);
+      expect(replica.candidates()).toHaveLength(1 + otherCount);
     }
+    if (unrelated) expect(replica.candidates().find(candidate => candidate.cardId === unrelated.cardId)?.columnId).toBe(data.packet.bindings.columns.lead);
     await ctx.storage.deleteAlarm();
   });
 });
