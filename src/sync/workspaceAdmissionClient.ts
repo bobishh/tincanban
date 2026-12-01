@@ -137,18 +137,14 @@ function installOnlineWarmup() {
 }
 
 export async function runWorkspaceAdmission(input: WorkspaceAdmissionInput): Promise<WorkspaceAdmissionResult> {
+  const { history, receivedBasis, ...source } = input
   // The opaque Native baseline handle cannot cross the browser Worker boundary.
-  // Keep compact-history admission on the same Native policy implementation.
-  if (input.history.kind === "basis") {
+  // Starting from the compact basis still needs the handle on this side.
+  if (history.kind === "basis" || typeof window === "undefined") {
     const { computeWorkspaceAdmission } = await import("../product-replica")
-    return computeWorkspaceAdmission(input, meshRustRuntime().state)
+    return computeWorkspaceAdmission({ ...source, history, receivedBasis }, meshRustRuntime().state)
   }
-  // Non-browser callers (CLI/unit fixtures) use the identical pure algorithm.
-  if (typeof window === "undefined") {
-    const { computeWorkspaceAdmission } = await import("../product-replica")
-    return computeWorkspaceAdmission(input, meshRustRuntime().state)
-  }
-  const result = await runPolicyRequest(input, "admission")
+  const result = await runPolicyRequest({ ...source, history }, "admission")
   if (typeof result === "string") throw new Error("Workspace admission response has the wrong type")
   return result
 }

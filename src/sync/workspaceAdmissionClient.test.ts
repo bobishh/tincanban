@@ -52,6 +52,21 @@ it.each(["import", "append"] as const)("Given a board for %s, when sending it to
   await expect(checking).resolves.toEqual(result)
 })
 
+it("Given an archived board with a retained frontier, when checking its next change, then send only the frontier to the worker", async () => {
+  const { runWorkspaceAdmission } = await import("./workspaceAdmissionClient")
+  const receivedBasis = { __wbg_ptr: 42 } as unknown as NonNullable<WorkspaceAdmissionInput["receivedBasis"]>
+  const source = { ...input(), receivedBasis }
+  const checking = runWorkspaceAdmission(source)
+  const worker = workers[0]!
+  worker.ready()
+  await vi.waitFor(() => expect(worker.requests).toHaveLength(1))
+  const request = worker.requests[0]!
+  worker.reply({ id: request.id, result })
+  expect(request.input).toMatchObject({ history: source.history })
+  expect(request.input).not.toHaveProperty("receivedBasis")
+  await expect(checking).resolves.toEqual(result)
+})
+
 it("Given verified history in a warm worker, When checking access, Then the same worker validates rights without another WASM instance", async () => {
   const client = await import("./workspaceAdmissionClient")
   const admission = client.runWorkspaceAdmission(input())
