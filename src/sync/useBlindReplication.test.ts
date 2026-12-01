@@ -253,17 +253,19 @@ it.each(["textarea", "input", "contenteditable"])("Given a focused %s editor, wh
 })
 
 it.each([
-  { baselineId: null, tailSize: 1, shouldArchive: true },
-  { baselineId: "B".repeat(43), tailSize: 1, shouldArchive: false },
-  { baselineId: "B".repeat(43), tailSize: 251_000, shouldArchive: true },
-])("Given a large basis $baselineId and $tailSize tail characters, when sync completes, then archive only current history pressure", async ({ baselineId, tailSize, shouldArchive }) => {
+  { baselineId: null, rootSize: 251_000, tailSize: 1, shouldArchive: false },
+  { baselineId: null, rootSize: 1, tailSize: 501_000, shouldArchive: false },
+  { baselineId: null, rootSize: 251_000, tailSize: 251_000, shouldArchive: true },
+  { baselineId: "B".repeat(43), rootSize: 251_000, tailSize: 1, shouldArchive: false },
+  { baselineId: "B".repeat(43), rootSize: 251_000, tailSize: 251_000, shouldArchive: true },
+])("Given basis $baselineId with $rootSize initial and $tailSize later characters, when sync completes, then archive only accumulated history", async ({ baselineId, rootSize, tailSize, shouldArchive }) => {
   const f = await fixture()
   await setReplicaPreference(f.personId, f.workspace)
   const root = Automerge.change(Automerge.init<{ id: string; text: string; tail?: string }>(), {
     message: JSON.stringify({ kind: baselineId ? "workspace-history-basis" : "ordinary-change" }),
   }, draft => {
     draft.id = f.workspace.workspaceId
-    draft.text = "a".repeat(251_000)
+    draft.text = "a".repeat(rootSize)
   })
   const doc = Automerge.change(root, draft => { draft.tail = "b".repeat(tailSize) })
   f.activeDocument.value = doc

@@ -173,15 +173,21 @@ function createActiveHistoryCompaction(input: { workspaceId: () => string; archi
     if (prior?.baselineId === baselineId) return prior.exceedsLimit
     const operations = stats(doc).numOps
     const exceedsLimit = operations >= activeHistoryOperationLimit &&
-      (baselineId === null || operations - compactBasisOperations(doc) >= activeHistoryOperationLimit)
+      operations - historyOperationAllowance(doc, baselineId) >= activeHistoryOperationLimit
     operationPressure.set(doc, { baselineId, exceedsLimit })
     return exceedsLimit
   }
   return { automatic, pending: () => pending, compact }
 }
 
-function compactBasisOperations(doc: Doc<unknown>): number {
-  const roots = getChangesMetaSince(doc, []).filter(change => change.deps.length === 0)
+function historyOperationAllowance(doc: Doc<unknown>, baselineId: string | null): number {
+  const changes = getChangesMetaSince(doc, [])
+  // A bulk import can account for most operations in the current board.
+  // For uncheckpointed history, use operations outside the largest change as the trigger.
+  if (baselineId === null) {
+    return changes.reduce((largest, change) => Math.max(largest, change.maxOp - change.startOp + 1), 0)
+  }
+  const roots = changes.filter(change => change.deps.length === 0)
   const root = roots[0]
   // The persisted basis and the visible document can advance at different times.
   // Only subtract a recognized compact genesis; otherwise wait for them to agree.
