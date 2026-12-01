@@ -92,7 +92,7 @@
     "lightningcss": "1.33.0",
     "postcss": "^8.5.30",
     "size-limit": "14.0.0",
-    "terser": "^5.51.2",
+    "terser": "^5.51.4",
     "typescript": "~5.8.3",
     "typescript-eslint": "8.70.0",
     "v8-to-istanbul": "9.3.0",
@@ -101,6 +101,6 @@
     "vue-tsc": "^2.2.12"
   },
   "overrides": {
-    "minimatch": "11.0.1"
+    "minimatch": "11.0.10"
   }
 }
