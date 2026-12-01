@@ -6,21 +6,30 @@ sdk="$root/vendor/meta-mesh"
 . "$sdk/formal/tla-tools-pin.env"
 work=$(mktemp -d "${TMPDIR:-/tmp}/tincanban-sdk-core.XXXXXX")
 trap 'rm -rf "$work"' EXIT HUP INT TERM
-jar=${META_MESH_TLC_JAR:-"$work/tla2tools.jar"}
 java=${JAVA_HOME:+"$JAVA_HOME/bin/"}java
 
 if [ -z "${META_MESH_TLC_JAR:-}" ]; then
-  curl -fL --retry 3 -o "$jar" \
-    "https://github.com/tlaplus/tlaplus/releases/download/v${TOOLS_VERSION}/tla2tools.jar"
-fi
-if command -v sha256sum >/dev/null 2>&1; then
-  actual=$(sha256sum "$jar" | awk '{print $1}')
+  # The SDK models need parameterized edge labels. Build the verified tool
+  # revision because the upstream preview replaces its published jar in place.
+  revision=40a7882d69f4d99c29b431d53345417a17812625
+  source="$work/tlaplus"
+  git init --quiet "$source"
+  git -C "$source" fetch --quiet --no-tags --depth=1 https://github.com/tlaplus/tlaplus.git "$revision"
+  git -C "$source" checkout --quiet --detach "$revision"
+  tools="$source/tlatools/org.lamport.tlatools"
+  (cd "$tools" && ant -q -f customBuild.xml compile compile-test dist)
+  jar="$tools/dist/tla2tools.jar"
 else
-  actual=$(shasum -a 256 "$jar" | awk '{print $1}')
-fi
-if [ "$actual" != "$TOOLS_SHA256" ]; then
-  printf 'SDK TLC checksum mismatch: expected %s, got %s\n' "$TOOLS_SHA256" "$actual" >&2
-  exit 1
+  jar="$META_MESH_TLC_JAR"
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual=$(sha256sum "$jar" | awk '{print $1}')
+  else
+    actual=$(shasum -a 256 "$jar" | awk '{print $1}')
+  fi
+  if [ "$actual" != "$TOOLS_SHA256" ]; then
+    printf 'SDK TLC checksum mismatch: expected %s, got %s\n' "$TOOLS_SHA256" "$actual" >&2
+    exit 1
+  fi
 fi
 
 generate_graph() {
