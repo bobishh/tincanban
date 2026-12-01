@@ -12,7 +12,7 @@ import { computeWorkspaceAdmission, type IncomingAuthorizationBundle, type Works
   parseWireHistoryBaseline, type AttachmentLocator, type HistoryBaselineFetchPort, type WireHistoryBaseline,
   type WorkspaceChangeAuthorization } from "../../../src/product-replica";
 import { importWorkspaceHistory } from "../../../src/product-replica/workspaceHistoryImport";
-import { mergeAuthorizationRecords } from "../../../src/product-replica/workspaceAuthorizationRecords";
+import { authorityCertificateEvidence, mergeAuthorizationRecords } from "../../../src/product-replica/workspaceAuthorizationRecords";
 import { admissionAuthorityIdentity, extendAutomationAdmission } from "../../../src/product-replica/workspaceAdmission";
 import { admitHistoricalAutomationAuthority, issuerAtAdmittedEpoch } from "../../../src/product-replica/historicalAutomationAuthority";
 import { executeOwnedCommand } from "../../../src/domain/commands";
@@ -559,12 +559,14 @@ export class AutomationReplica {
     if (!persist) throw new Error("Automation restore requires durable replica persistence");
     if (new TextEncoder().encode(serialized).byteLength > 32 * 1024 * 1024) throw new Error("Serialized automation replica is too large");
     const value = JSON.parse(serialized) as SerializedReplica;
+    const storedAuthority = value.authority;
     const admission = await validateSerialized(value, profile, "restore");
     const basis = await restoreSerializedHistory(value, () => assertLegacyGrantCurrent(value.grant));
     const replica = new AutomationReplica(profile, value.workspaceId, value.blind, value.grant,
       value.bindings, value.authority, value.blind?.cursor ?? 0, value.blind?.lastUploaded ?? "",
       persist, transport, value);
     replica.historyBasis = basis;
+    if (value.authority !== storedAuthority) replica.contentRevision = crypto.randomUUID();
     replica.rememberAdmission(admission);
     if (replica.mesh) replica.assertActive();
     else await replica.confirmStorageAccess();
@@ -576,7 +578,8 @@ export class AutomationReplica {
     }
     replica.controlForRuntime();
     if (!replica.mesh) await replica.validateStoredProgress();
-    if (value.admissionCache?.payload.version === 1) {
+    if (value.authority !== storedAuthority) await replica.persistState();
+    else if (value.admissionCache?.payload.version === 1) {
       await replica.refreshAdmissionCheckpoint();
       if (replica.sealedAdmission) await persist(replica.serialize());
     }
@@ -2081,8 +2084,27 @@ async function validateSerialized(value: SerializedReplica, profile: LocalProfil
     purpose === "restore" && value.grant.payload.accessEpoch !== value.authority.currentEpoch) {
     throw new Error("Serialized automation authority is invalid or expired");
   }
-  await verifyExecutionGrant(value.grant, value.workspaceId, profile.identity.personId, owner, value.blind, value.definition);
-  if (value.definition) await validateDefinitionProof(value.definition, value.workspaceId, value.grant, owner);
+  const verifyGrant = (issuer: typeof owner) =>
+    verifyExecutionGrant(value.grant, value.workspaceId, profile.identity.personId, issuer, value.blind, value.definition);
+  let verifiedOwner = owner;
+  try { await verifyGrant(owner); }
+  catch (error) {
+    if (purpose !== "restore" || !isMembershipGrant(value.grant)) throw error;
+    // The local checkpoint already sealed the ownership evidence. Older
+    // replicas could drop a signing device from the current owner's list.
+    const retained = issuerAtAdmittedEpoch(value.authority, epoch);
+    if (retained.personId !== owner.personId || retained.publicKey !== owner.publicKey) throw error;
+    const certificates = new Map([...owner.certificates, ...retained.certificates]
+      .map(certificate => [certificate.signature, certificate]));
+    if (certificates.size <= owner.certificates.length) throw error;
+    verifiedOwner = { ...owner, certificates: [...certificates.values()] };
+    await verifyGrant(verifiedOwner);
+  }
+  if (value.definition) await validateDefinitionProof(value.definition, value.workspaceId, value.grant, verifiedOwner);
+  if (verifiedOwner !== owner) {
+    value.authority = { ...value.authority, currentOwner: verifiedOwner };
+    admission.authorityIdentity = admissionAuthorityIdentity(value.authority);
+  }
   return admission;
 }
 
@@ -2129,14 +2151,18 @@ function prepareAuthority(incoming: WorkspaceWriteAuthorityEvidence, known: Work
   const document = Automerge.load<WorkspaceDocumentV2>(documentBytes);
   try {
     if (document.id !== workspaceId) throw new Error("Automation snapshot workspace mismatch");
-    return WasmStateCore.prepareWriteEvidence({ incoming, known, records: [], genesisPersonId: document.ownerPersonId,
+    return WasmStateCore.prepareWriteEvidence({ incoming, known, records: retainedOwnerEvidence(incoming, known), genesisPersonId: document.ownerPersonId,
       remoteOwnerPersonId: document.ownerPersonId }) as WorkspaceWriteAuthorityEvidence;
   } finally { Automerge.free(document); }
 }
 
 function mergeAuthority(incoming: WorkspaceWriteAuthorityEvidence, known: WorkspaceWriteAuthorityEvidence | null): WorkspaceWriteAuthorityEvidence {
-  return WasmStateCore.prepareWriteEvidence({ incoming, known, records: [], genesisPersonId: incoming.genesisOwner.personId,
+  return WasmStateCore.prepareWriteEvidence({ incoming, known, records: retainedOwnerEvidence(incoming, known), genesisPersonId: incoming.genesisOwner.personId,
     remoteOwnerPersonId: incoming.currentOwner.personId }) as WorkspaceWriteAuthorityEvidence;
+}
+
+function retainedOwnerEvidence(incoming: WorkspaceWriteAuthorityEvidence, known: WorkspaceWriteAuthorityEvidence | null) {
+  return authorityCertificateEvidence([], known ? [incoming.currentOwner, known.currentOwner] : [incoming.currentOwner]);
 }
 
 function normalizeBundle(bundle: IncomingAuthorizationBundle, records: WorkspaceChangeAuthorization[]): IncomingAuthorizationBundle {

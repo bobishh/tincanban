@@ -1564,10 +1564,14 @@ it("Given an expired participant, when its owner applies Mesh membership, then m
   const transport = capturedRuntimeTransport();
   transport.inventory = async () => { throw new Error("Recovered Mesh participant attempted Rusty storage"); };
   let available = true;
+  const secondDevice = await profileFromIdentitySeedForDevice(new Uint8Array(32).fill(7), "Owner", new Uint8Array(32).fill(11));
+  const olderOwner = { ...initial.authorization.authority.currentOwner, certificates: [secondDevice.certificate] };
+  let useOlderOwnerEvidence = false;
   transport.mesh = async (input, store, action) => {
     if (!available) throw new Error("Peer is offline");
     expect(input.grant).toEqual(grant);
-    return action({ authority: input.authority, async publish() {
+    const authority = useOlderOwnerEvidence ? { ...input.authority, currentOwner: olderOwner } : input.authority;
+    return action({ authority, async publish() {
       sent.push(await blindHash(await store.read(input.workspaceId)));
       return { kind: "mesh-workspace-delivery", peerDeviceId: data.owner.device.deviceId, snapshotHash: sent.at(-1)! };
     } });
@@ -1585,6 +1589,18 @@ it("Given an expired participant, when its owner applies Mesh membership, then m
     await expect(upgraded.moveCard("applied-email", original.cardId, column, expected)).resolves.toEqual({ cardId: original.cardId, duplicate: false });
     await upgraded.sync();
     expect(JSON.parse(upgraded.serialize()).pending).toBeUndefined();
+    const damaged = JSON.parse(upgraded.serialize());
+    damaged.authority.currentOwner = olderOwner;
+    const checkpoint = await recoverFixtureAdmission(damaged, data.automation, transport);
+    const repaired: string[] = [];
+    const reopened = await AutomationReplica.restore(checkpoint, data.automation, async next => { repaired.push(next); }, transport);
+    expect(repaired).toHaveLength(1);
+    expect(JSON.parse(repaired[0]!).authority.currentOwner.certificates).toContainEqual(data.owner.certificate);
+    expect(reopened.candidates()).toMatchObject([{ cardId: original.cardId, columnId: column }]);
+    useOlderOwnerEvidence = true;
+    await reopened.sync();
+    expect(JSON.parse(reopened.serialize()).authority.currentOwner.certificates).toContainEqual(data.owner.certificate);
+    useOlderOwnerEvidence = false;
     const restored = await AutomationReplica.restore(upgraded.serialize(), data.automation, async () => {}, transport);
     await expect(restored.moveCard("applied-email", original.cardId, column, expected)).resolves.toEqual({ cardId: original.cardId, duplicate: true });
     expect(restored.candidates()).toMatchObject([{ cardId: original.cardId, columnId: column }]);
