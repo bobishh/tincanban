@@ -129,7 +129,9 @@ test("Given an owner-approved blind workspace, when Worker intake and forwarded 
     await syncFromBlindRusty(page)
     await expectStatusColumn(page, "Rejected", "Nacre Light Integration GmbH — Principal Systems Engineer")
     await page.getByRole("button", { name: /Open Nacre Light Integration GmbH — Principal Systems Engineer/ }).click()
-    await expect(page.getByRole("dialog", { name: "Item overview", exact: true })).toContainText(staleInterviewText)
+    const detail = page.getByRole("dialog", { name: "Item overview", exact: true })
+    await detail.getByRole("tab", { name: "Materials", exact: true }).click()
+    await expect(detail.getByRole("tabpanel", { name: "Materials", exact: true })).toContainText(staleInterviewText)
 
     const stored = await readRustyObjects(rustyDirectory)
     expect(stored.length).toBeGreaterThan(0)

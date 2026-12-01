@@ -348,8 +348,11 @@ test.describe("Workspaces and Generic Board UI (Outer Scenarios)", () => {
     await page.getByRole("button", { name: "Close detail" }).click()
 
     // Move Child 1 from Parent A to Parent B
+    const detail = page.getByRole("dialog", { name: "Item overview", exact: true })
+    const materials = detail.getByRole("tab", { name: "Materials", exact: true })
     await page.getByRole("button", { name: "Open Parent A" }).click()
-    await page.getByRole("button", { name: "Move Child 1" }).click()
+    await materials.click()
+    await detail.getByRole("button", { name: "Move Child 1" }).click()
     const moveDialog = page.getByRole("dialog", { name: "Move item" })
     await moveDialog.getByLabel("New parent").selectOption({ label: "Parent B" })
     await moveDialog.getByRole("button", { name: "Confirm move" }).click()
@@ -357,11 +360,13 @@ test.describe("Workspaces and Generic Board UI (Outer Scenarios)", () => {
 
     // Verify Child 1 is no longer under Parent A but is under Parent B
     await page.getByRole("button", { name: "Open Parent A" }).click()
-    await expect(page.getByText("Child 1")).toHaveCount(0)
+    await materials.click()
+    await expect(detail.getByText("Child 1", { exact: true })).toHaveCount(0)
     await page.getByRole("button", { name: "Close detail" }).click()
 
     await page.getByRole("button", { name: "Open Parent B" }).click()
-    await expect(page.getByText("Child 1")).toBeVisible()
+    await materials.click()
+    await expect(detail.getByText("Child 1", { exact: true })).toBeVisible()
   })
 
   test("Gate A evidence: Reading board with Author field and nested item alongside Job search, with reload and export", async ({ page }) => {
@@ -421,7 +426,9 @@ test.describe("Workspaces and Generic Board UI (Outer Scenarios)", () => {
     await expect(page.getByRole("heading", { name: "Reading board" })).toBeVisible()
     await expect(page.getByText("Dune")).toBeVisible()
     await page.getByRole("button", { name: "Open Dune" }).click()
-    await expect(page.getByText("Chapter 1")).toBeVisible()
+    const detail = page.getByRole("dialog", { name: "Item overview", exact: true })
+    await detail.getByRole("tab", { name: "Materials", exact: true }).click()
+    await expect(detail.getByText("Chapter 1", { exact: true })).toBeVisible()
     await page.getByRole("button", { name: "Close detail" }).click()
 
     // 7. Switch back to Job search board
