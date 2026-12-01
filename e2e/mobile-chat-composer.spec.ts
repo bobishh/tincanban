@@ -3,6 +3,21 @@ import { createJobSearchWorkspace } from "./support/workspaces"
 
 test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
 
+test("Given an empty chat already open, when the network drops, then the first saved message is readable", async ({ page, context }) => {
+  await page.goto("/")
+  await createJobSearchWorkspace(page, "Offline chat")
+  await page.getByRole("button", { name: "Workspace chat", exact: true }).click()
+  const chat = page.getByRole("dialog", { name: "Workspace chat", exact: true })
+  await expect(chat.getByRole("log", { name: "Messages" })).toBeVisible()
+
+  await context.setOffline(true)
+  await chat.getByRole("textbox", { name: "Message", exact: true }).fill("**First offline message**")
+  await chat.getByRole("button", { name: "Send message", exact: true }).click()
+  const log = chat.getByRole("log", { name: "Messages" })
+  await expect(log.locator("strong", { hasText: "First offline message" })).toBeVisible()
+  await expect(log.getByText("Saving locally…", { exact: true })).toHaveCount(0)
+})
+
 test("Given mobile chat, When typing with saved history, Then messages own the height and existing timestamps are not reformatted per keystroke", async ({ page }, info) => {
   await page.goto("/")
   await createJobSearchWorkspace(page, "Compact chat")

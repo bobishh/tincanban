@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { MarkdownContent } from "../ui/markdownContent"
 import { ref, computed, watch, nextTick, onMounted } from "vue"
 import SpatialWindow from "./SpatialWindow.vue"
+import MarkdownContent from "./MarkdownContent.vue"
 import type { ReferenceChoice } from "../chat/referenceChoices"
 import ParticipantAvatar from "./ParticipantAvatar.vue"
 import MessageLinkAction from "./MessageLinkAction.vue"
