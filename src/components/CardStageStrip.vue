@@ -18,14 +18,14 @@ const pendingMoves = ref(0)
 const error = ref("")
 let selectionVersion = 0
 
-const activeColumnId = computed(() => isItemArchived(props.item)
-  ? props.columns.find(column => isArchiveColumn(column, props.board ?? undefined))?.id
-  : props.item.placement.parentId)
+const archiveColumnId = computed(() => props.columns.find(column => isArchiveColumn(column, props.board ?? undefined))?.id)
+const activeColumnId = computed(() => isItemArchived(props.item) ? archiveColumnId.value : props.item.placement.parentId)
 const buttons = computed(() => {
   const columns = new Map(props.columns.map(column => [column.id, column]))
   const shortcuts = cardStageButtons(props.board, props.columns)
-  const active = activeColumnId.value && columns.get(activeColumnId.value)
-  if (active && !shortcuts.some(button => button.columnId === active.id)) shortcuts.push({ columnId: active.id })
+  for (const id of [activeColumnId.value, archiveColumnId.value]) {
+    if (id && columns.has(id) && !shortcuts.some(button => button.columnId === id)) shortcuts.push({ columnId: id })
+  }
   return shortcuts.flatMap(button => {
     const column = columns.get(button.columnId)
     return column ? [{ id: column.id, title: button.label || column.title }] : []

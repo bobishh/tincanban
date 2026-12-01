@@ -1,9 +1,9 @@
 import { columnColors } from "../domain/columnColors"
-import { computed, nextTick, watch } from "vue"
+import { computed, nextTick, watch, type Ref } from "vue"
 import type { useAppCore } from "./useAppCore"
 import { useBoardDragController } from "./useBoardDrag"
 import { activeFilterCount, defaultBoardFilters, matchesItemFilters } from "../filters"
-import { isArchiveColumn, isItemArchived } from "../domain/archive"
+import { archivedItemsForBoard, isArchiveColumn, isItemArchived } from "../domain/archive"
 import { createEntityHistoryProjection } from "../domain/history"
 import { isItem, type AttachedDocument, type Item } from "../domain/model"
 import { noteColors, readStickyNote, sheetKind, stickyColor, type NoteColor } from "../domain/cardPaper"
@@ -101,8 +101,9 @@ function useBoardPresentation(core: AppBoardContext) {
     })]))
   })
   const itemsForColumn = (column: { id: string; items: Item[] }) => itemsByColumn.value.get(column.id) ?? []
-  const totalItems = computed(() => tincanban.genericColumns.value.reduce((total, column) => total + column.items.length, 0))
-  const visibleItems = computed(() => tincanban.genericColumns.value.reduce((total, column) => total + itemsForColumn(column).length, 0))
+  const { statusColumns, archiveItems, archiveMatches, openArchive } = useBoardArchive(core, normalizedSearch, searchableTextByItem)
+  const totalItems = computed(() => tincanban.genericColumns.value.reduce((total, column) => total + column.items.length, archiveItems.value?.length ?? 0))
+  const visibleItems = computed(() => tincanban.genericColumns.value.reduce((total, column) => total + itemsForColumn(column).length, archiveMatches.value?.length ?? 0))
   const hasFilters = computed(() => Boolean(normalizedSearch.value) || activeFilterCount(filters.value) > 0)
   const filteredResultsChanged = computed(() => filteredBoardResultsChanged(
     tincanban.genericColumns.value, orderedItemsByColumn.value, itemsByColumn.value,
@@ -139,7 +140,41 @@ function useBoardPresentation(core: AppBoardContext) {
     highlightTimer = setTimeout(() => { movedItemId.value = null; movedColumnId.value = null }, 700)
   }
   const clearHighlightTimer = () => { if (highlightTimer) clearTimeout(highlightTimer) }
-  return { workspaceLabel, entityName, addItemLabel, itemFormColumns, itemFormParentValue, computedItemFieldIds, cardNotes, cardFields, cardSummaryFields, cardNoteColorCounts, cardNoteSearchMatch, columnColor, columnStatus, itemsForColumn, totalItems, visibleItems, hasFilters, expandFilteredCards, workspacePresenceSummary, visibleColumns, clearFilters, trackBoardScroll, resetBoardScroll, highlightMoved, clearHighlightTimer }
+  return { workspaceLabel, entityName, addItemLabel, itemFormColumns, itemFormParentValue, computedItemFieldIds, statusColumns, archiveMatches, openArchive, cardNotes, cardFields, cardSummaryFields, cardNoteColorCounts, cardNoteSearchMatch, columnColor, columnStatus, itemsForColumn, totalItems, visibleItems, hasFilters, expandFilteredCards, workspacePresenceSummary, visibleColumns, clearFilters, trackBoardScroll, resetBoardScroll, highlightMoved, clearHighlightTimer }
+}
+
+function useBoardArchive(core: AppBoardContext, normalizedSearch: Readonly<Ref<string>>,
+  searchableTextByItem: Readonly<Ref<ReadonlyMap<string, { text: string }>>>) {
+  const { tincanban, filters, isEditingBoard, search } = core
+  const archiveColumn = computed(() => tincanban.genericColumns.value.find(column => isArchiveColumn(column)))
+  const archiveFilter = computed(() => {
+    if (archiveColumn.value) return archiveColumn.value
+    let id = "archive-view"
+    while (tincanban.genericColumns.value.some(column => column.id === id)) id += "-"
+    return { id, title: "Archive" }
+  })
+  const statusColumns = computed(() => archiveColumn.value ? tincanban.genericColumns.value : [...tincanban.genericColumns.value, archiveFilter.value])
+  const showArchiveList = computed(() => !isEditingBoard.value && !archiveColumn.value && filters.value.columnId === archiveFilter.value.id)
+  const archiveItems = computed(() => {
+    if (!showArchiveList.value) return null
+    void tincanban.docVersion.value
+    const doc = tincanban.getActiveDoc()
+    const board = tincanban.activeBoard.value
+    return doc && board ? archivedItemsForBoard(doc, board.id) : []
+  })
+  const archiveMatches = computed(() => {
+    if (!archiveItems.value) return null
+    const query = normalizedSearch.value
+    const searchable = query ? searchableTextByItem.value : null
+    return archiveItems.value.filter(item => (!query || searchable?.get(item.id)?.text.includes(query) === true)
+      && matchesItemFilters(item, archiveFilter.value.id, filters.value))
+  })
+  const openArchive = () => {
+    search.value = ""
+    filters.value = { ...defaultBoardFilters(), columnId: archiveFilter.value.id }
+    core.notice.value = ""
+  }
+  return { statusColumns, archiveItems, archiveMatches, openArchive }
 }
 
 function useCardSummary(tincanban: AppBoardContext["tincanban"]) {

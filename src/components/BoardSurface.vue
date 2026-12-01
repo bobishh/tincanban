@@ -22,6 +22,7 @@ type CardPresentation = {
 
 withDefaults(defineProps<{
   columns: ColumnType[]
+  archiveItems?: ItemType[] | null
   itemsForColumn: (column: ColumnType) => ItemType[]
   columnColor: (id: string) => string | undefined
   columnStatus: (id: string) => string | null
@@ -52,7 +53,7 @@ const boardElement = ref<HTMLElement | null>(null)
 
 <template>
   <section :ref="element => { boardElement = element as HTMLElement | null; onElement?.(boardElement) }"
-    class="board" :class="{ 'board-editing': isEditingBoard, 'board-filtered': hasFilters, 'board-single-column': columns.length === 1 }"
+    class="board" :class="{ 'board-editing': isEditingBoard, 'board-filtered': hasFilters, 'board-single-column': archiveItems || columns.length === 1 }"
     tabindex="0" :aria-label="boardTitle ?? 'Board'" @scroll="emit('scroll', $event)">
     <BoardPan :board="boardElement" />
     <BoardColumns :visible-columns="columns" :items-for-column="itemsForColumn" :column-color="columnColor" :column-status="columnStatus"
@@ -66,6 +67,13 @@ const boardElement = ref<HTMLElement | null>(null)
       </template>
       <template #add-item="slotProps"><slot name="add-item" v-bind="slotProps" /></template>
     </BoardColumns>
-    <slot name="empty" />
+    <section v-if="archiveItems" class="column column-archived" aria-label="Archive">
+      <div class="card-stack">
+        <header class="column-header"><h2>Archive</h2></header>
+        <button v-for="item in archiveItems" :key="item.id" class="button" type="button" :aria-label="`Open ${item.title}`" @click="emit('select', item)">{{ item.title }}</button>
+        <p v-if="!archiveItems.length" class="empty-column">No archived cards match.</p>
+      </div>
+    </section>
+    <slot v-else name="empty" />
   </section>
 </template>

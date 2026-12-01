@@ -107,7 +107,7 @@ const { toggleMobileMenu, closeMobileMenu } = uiControls
 const {
   workspaceLabel, entityName, addItemLabel, itemFormColumns, itemFormParentValue,
   computedItemFieldIds, visibleItems, hasFilters, workspacePresenceSummary,
-  visibleColumns, clearFilters, cardNotes, cardFields, cardSummaryFields, cardNoteColorCounts, cardNoteSearchMatch, expandFilteredCards, columnColor, columnStatus, itemsForColumn,
+  visibleColumns, clearFilters, statusColumns, archiveMatches, openArchive, cardNotes, cardFields, cardSummaryFields, cardNoteColorCounts, cardNoteSearchMatch, expandFilteredCards, columnColor, columnStatus, itemsForColumn,
   trackBoardScroll, selectedItem, subitemsForSelectedItem,
   readSelectedItemHistory, editingItem, candidateParentsForMove, archivedHistoryLoading, archivedHistoryError,
   archivedHistoryNotice, archivedHistoryHasMore, loadEarlierItemHistory,
@@ -251,7 +251,7 @@ function saveProfile(draft: { name?: string; avatarData?: string | null; revisio
       :can-review="uiReady && canEditItems" :review-change="reviewCausalChange"
       :dismiss-change="dismissCausalChange" :restore-change="restoreCausalChange" />
 
-    <BoardToolbar v-if="boardVisible" v-model:search="search" v-model:filters="filters" :columns="genericColumns" :fields="boardFields"
+    <BoardToolbar v-if="boardVisible" v-model:search="search" v-model:filters="filters" :columns="statusColumns" :fields="boardFields"
       :placeholder="'Search cards'" :inert="!boardVisible || undefined">
       <SaveState :state="saveState" :settled-label="workspacePresenceSummary" aria-label="Workspace presence" />
     </BoardToolbar>
@@ -357,9 +357,9 @@ function saveProfile(draft: { name?: string; avatarData?: string | null; revisio
         <span>{{ storageError }}</span>
         <button type="button" class="notice-dismiss" aria-label="Dismiss storage notice" @click="storageError = ''">×</button>
       </div>
-      <div v-if="notice" :key="notice" class="notice" role="status">
-        <span>{{ notice }}</span>
+      <div v-if="notice" :key="notice" class="notice" role="status"><span>{{ notice }}</span>
         <button v-if="archiveUndo && (notice === 'Item archived' || notice.startsWith('Restore failed'))" type="button" class="notice-undo" :disabled="undoSaving" @click="undoArchive">{{ undoSaving ? 'Restoring…' : 'Undo' }}</button>
+        <button v-if="notice === 'Item archived'" type="button" class="notice-undo" @click="openArchive">View archive</button>
         <button type="button" class="notice-dismiss" aria-label="Dismiss notice" @click="notice = ''">×</button>
       </div>
     </TransitionGroup>
@@ -369,7 +369,7 @@ function saveProfile(draft: { name?: string; avatarData?: string | null; revisio
       <button class="button button-small button-quiet" type="button" @click="clearFilters">Clear search and filters</button>
     </div>
 
-    <BoardSurface :key="boardRenderKey" :columns="visibleColumns" :items-for-column="itemsForColumn"
+    <BoardSurface :key="boardRenderKey" :columns="visibleColumns" :items-for-column="itemsForColumn" :archive-items="archiveMatches"
       :column-color="columnColor" :column-status="columnStatus" :is-column-collapsed="isColumnCollapsed"
       :has-filters="hasFilters" :entity-name="entityName" :board-title="activeWorkspace.title"
       :can-edit-items="canEditItems" :is-editing-board="isEditingBoard" :moved-column-id="movedColumnId"
