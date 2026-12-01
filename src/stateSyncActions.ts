@@ -6,7 +6,7 @@ import type * as IncomingWorkspace from "./stateIncomingWorkspace"
 import { publishCommittedWorkspace, refreshCausalReview, refreshAvailableWorkspaces, updateReactiveState } from "./statePersistence"
 import { addWorkspaceToPersonalRoot, requireProfile, switchWorkspace } from "./stateWorkspaceActions"
 import { defaultStorage, type WorkspaceStorage } from "./storage"
-import { WorkspaceUnavailableError } from "./workspaceAvailability"
+import { WorkspaceBoundaryPendingError, WorkspaceUnavailableError } from "./workspaceAvailability"
 import { effectiveWorkspaceOwner } from "./sync/changeAuthorization"
 
 export function createSyncActions() {
@@ -52,7 +52,8 @@ async function publishReclassifiedWorkspace(id: string, storage: WorkspaceStorag
       await refreshCausalReview(storage, id)
     }
   } catch (error) {
-    stateRuntime.causalReviewError.value = "Access update pending. Workspace history could not be reclassified; reload to retry."
+    stateRuntime.causalReviewError.value = error instanceof WorkspaceBoundaryPendingError ? error.message :
+      "Access update pending. Workspace history could not be reclassified; reload to retry."
     throw error
   } finally {
     if (result?.doc && !transferred) Automerge.free(result.doc)

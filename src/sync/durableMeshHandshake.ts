@@ -398,7 +398,7 @@ export abstract class DurableMeshHandshake extends DurableMeshAuthority {
     const current = await this.store.getWorkspaceCredential(workspaceId) ?? credential
     const profile = await this.options.getProfile()
     if (!hasLeftWorkspace(current, profile.identity.personId, current.localGrant as WorkspaceGrant | undefined)) {
-      await this.reclassifyWorkspaceAuthority(workspaceId)
+      await this.reclassifyReceivedWorkspaceAuthority(workspaceId)
     }
     this.identityPreferenceCredentials.set(current, request.capabilities?.includes("identity-device-preferences-v1") ?? false)
     return current

@@ -10,6 +10,7 @@ import { admissionProofIdentity, authorityCertificateEvidence, orderedDeviceCert
   type WorkspaceChangeAuthorization } from "./workspaceAuthorizationRecords"
 import { workspaceEntitiesAtHeads } from "../crdtHistory"
 import { explainWorkspaceBoundaryFailure } from "./workspaceBoundaryDiagnostic"
+import { WorkspaceBoundaryPendingError } from "../workspaceAvailability"
 
 export type WorkspaceWriteAuthorityEvidence = {
   genesisOwner: WorkspaceAuthority
@@ -203,6 +204,7 @@ function frontierForAuthority(base: WorkspaceAdmissionBase, authority: Workspace
 
 function rewindFrontier(base: WorkspaceAdmissionBase, boundaries: string[][], authorityIdentity: string,
   raw: Automerge.Doc<WorkspaceDocumentV2>): WorkspaceAdmissionBase | undefined {
+  if (boundaries.some(heads => !Automerge.hasHeads(raw, heads))) throw new WorkspaceBoundaryPendingError()
   const headIdentity = canonicalizeJson([...base.heads].sort())
   if (boundaries.every(heads => canonicalizeJson([...heads].sort()) === headIdentity)) return { ...base, authorityIdentity }
   const document = Automerge.load<WorkspaceDocumentV2>(base.document)
@@ -232,7 +234,7 @@ function rewindFrontier(base: WorkspaceAdmissionBase, boundaries: string[][], au
 }
 
 function containsAdmittedFrontier(raw: Automerge.Doc<WorkspaceDocumentV2>, boundary: string[], retainedHeads: string[]) {
-  if (!Automerge.hasHeads(raw, boundary) || !Automerge.hasHeads(raw, retainedHeads)) return false
+  if (!Automerge.hasHeads(raw, retainedHeads)) return false
   const outside = new Set(Automerge.getChangesMetaSince(raw, boundary).map(change => change.hash))
   return retainedHeads.every(hash => !outside.has(hash))
 }

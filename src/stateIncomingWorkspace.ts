@@ -24,6 +24,7 @@ import { matchesWorkspaceAdmissionAuthority, packetMatchingVerifiedAuthority } f
 import { hasOnlyStoredAdmissionProofs } from "./sync/workspaceAdmissionCheckpoint"
 import { incomingWorkspaceChangeHashes } from "./sync/workspaceAdmissionReuse"
 import type { WorkspaceDeltaFrontier } from "./workspaceDeltaJournal"
+import { WorkspaceBoundaryPendingError } from "./workspaceAvailability"
 
 export async function mergeAuthorizedWorkspace(
   id: string,
@@ -45,8 +46,17 @@ export async function commitReceivedWorkspace(
   receivedBasis?: WasmVerifiedReceivedHistoryBaseline,
   ensureCurrent?: () => Promise<void>,
 ): Promise<ReceivedWorkspaceCommit> {
-  return storage.withWorkspaceTransaction(id, transaction =>
+  const pendingCheck = stateRuntime.workspaceAdmissionChecks.get(id)
+  const committed = await storage.withWorkspaceTransaction(id, transaction =>
     commitCapturedWorkspace(id, bytes, authorization, storage, receivedBasis, transaction, ensureCurrent))
+  if (committed.phase === "committed") {
+    void pendingCheck?.catch(error => {
+      if (error instanceof WorkspaceBoundaryPendingError && stateRuntime.workspaceAdmissionChecks.get(id) === pendingCheck) {
+        stateRuntime.workspaceAdmissionChecks.delete(id)
+      }
+    })
+  }
+  return committed
 }
 
 async function commitCapturedWorkspace(

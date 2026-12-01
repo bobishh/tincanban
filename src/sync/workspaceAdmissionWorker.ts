@@ -4,6 +4,7 @@ import { computeWorkspaceAdmission } from "../product-replica"
 import { importWorkspaceHistory } from "../product-replica/workspaceHistoryImport"
 import type { WorkspaceAdmissionRequest, WorkspaceAdmissionResponse } from "./workspaceAdmissionWorkerContract"
 import { decideWorkspaceAccessInWorker } from "./workspaceAccessWorker"
+import { WorkspaceBoundaryPendingError } from "../workspaceAvailability"
 
 const scope = globalThis as unknown as {
   onmessage: ((event: MessageEvent<WorkspaceAdmissionRequest>) => void) | null
@@ -38,6 +39,7 @@ async function handleAdmission(request: WorkspaceAdmissionRequest) {
     response = { id, result }
   } catch (error) {
     response = { id, error: error instanceof Error ? error.message : String(error) }
+    if (error instanceof WorkspaceBoundaryPendingError) response.boundaryPending = true
   }
   scope.postMessage(response)
 }

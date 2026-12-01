@@ -16,6 +16,7 @@ import { isEnvelope, isGrantRevoked } from "./durableMeshBase"
 import { mergeSuccessionState, persistScopeAuthoritySnapshot } from "./durableMeshOwnershipScope"
 import { clearMeshTrace, meshTraceSnapshot } from "./meshTrace"
 import { WorkspaceConnectionConflict } from "./identityWorkspaceRouteRecovery"
+import { WorkspaceBoundaryPendingError } from "../workspaceAvailability"
 import type { SyncConnection, SyncNode } from "./transport"
 import type { WorkspaceMeshCredential, WorkspacePeerRecord } from "./peerStore"
 import type { LocalProfile } from "../domain/identity"
@@ -322,6 +323,23 @@ describe("DurableMesh peer catalog gossip", () => {
     await internal.reclassifyWorkspaceAuthority("workspace")
     expect(reclassify).toHaveBeenCalledTimes(4)
     await mesh.dispose()
+  })
+  it("Given a peer sends an access update ahead of its history, when reclassifying the board, then allow delivery and retry the unchanged control", async () => {
+    const authority = { version: 1, workspaceId: "workspace", ownerPersonId: "owner", ownerPublicKey: "key",
+      ownerCertificates: [], epoch: 1, updatedAt: "2026-10-09T11:00:00Z", catalog: {} }
+    const reclassify = vi.fn().mockRejectedValueOnce(new WorkspaceBoundaryPendingError())
+      .mockRejectedValueOnce(new Error("History validation failed")).mockResolvedValue(undefined)
+    const mesh = new DurableMesh({ transport: {} as never, workspace: {} as never,
+      workspaceStore: { reclassify } as never, getProfile: async () => ({} as never),
+      store: { getWorkspaceAuthority: async () => authority } as never })
+    const incoming = mesh as unknown as { reclassifyReceivedWorkspaceAuthority: (workspaceId: string) => Promise<void> }
+    try {
+      await expect(incoming.reclassifyReceivedWorkspaceAuthority("workspace")).resolves.toBeUndefined()
+      await expect(incoming.reclassifyReceivedWorkspaceAuthority("workspace")).rejects.toThrow("History validation failed")
+      await expect(incoming.reclassifyReceivedWorkspaceAuthority("workspace")).resolves.toBeUndefined()
+      await expect(incoming.reclassifyReceivedWorkspaceAuthority("workspace")).resolves.toBeUndefined()
+      expect(reclassify).toHaveBeenCalledTimes(3)
+    } finally { await mesh.dispose() }
   })
   it("Given mesh stops during a dial, when route selection aborts, then cancellation does not become a reconnect error", async () => {
     const onDiagnostic = vi.fn()

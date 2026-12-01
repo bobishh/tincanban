@@ -8,7 +8,7 @@ import type { WorkspaceChangeAuthorization } from "./workspaceAuthorizationRecor
 
 beforeAll(async () => { await Automerge.initializeWasm(await readFile("node_modules/@automerge/automerge/dist/automerge.wasm")) })
 
-test.each(["unchanged", "reordered certificates", "reordered certificates for one device", "owner proof metadata", "changed proof", "changed authority"] as const)(
+test.each(["unchanged", "reordered certificates", "reordered certificates for one device", "owner proof metadata", "changed proof", "changed authority", "missing departure boundary"] as const)(
   "Given an admitted board and %s, when a new change arrives, then only verified unchanged history can be reused", scenario => {
     const original = Automerge.from<WorkspaceDocumentV2>({ id: "workspace", title: "Board", entities: {} } as WorkspaceDocumentV2)
     const document = Automerge.change(Automerge.clone(original), draft => { draft.title = "Edited" })
@@ -23,7 +23,9 @@ test.each(["unchanged", "reordered certificates", "reordered certificates for on
     const oldDecision = { hash: oldHash!, status: { type: "admitted", role: "owner" } } as const
     const currentProof = scenario === "changed proof" ? { ...prior, publicKey: "other" } :
       scenario === "owner proof metadata" ? { ...prior, ownerPublicKey: "already-accounted-for" } : prior
-    const currentAuthority = scenario === "changed authority" ? { ...authority, currentEpoch: 2 } :
+    const currentAuthority = scenario === "missing departure boundary" ? { ...authority,
+      departures: [{ record: { payload: { workspaceHeads: ["a".repeat(64)] } }, authority: authority.currentOwner }] } :
+      scenario === "changed authority" ? { ...authority, currentEpoch: 2 } :
       scenario.startsWith("reordered") ? { ...authority, currentOwner: { ...authority.currentOwner,
         certificates: [...authority.currentOwner.certificates].reverse() } } : authority
     const plan = { verifiedAuthorizations: [currentProof, newProof], authorizedDocument: Automerge.save(document),
@@ -48,7 +50,8 @@ test.each(["unchanged", "reordered certificates", "reordered certificates for on
         expect(full).not.toHaveBeenCalled()
         expect(result.profile).toMatchObject({ evaluatedChanges: 1, reusedChanges: 1 })
       } else {
-        expect(receive).toThrow(/Workspace admission requires recovery/)
+        expect(receive).toThrow(scenario === "missing departure boundary"
+          ? /Waiting for board history referenced by an access update/ : /Workspace admission requires recovery/)
         expect(full).not.toHaveBeenCalled()
         expect(extension).not.toHaveBeenCalled()
       }

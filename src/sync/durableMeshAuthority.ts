@@ -14,6 +14,7 @@ import { defaultStorage, isWorkspaceAuthorityMutation, type WorkspaceAuthorityMu
 import { hasLeftWorkspace, deviceRevocations, uniqueCertificates, meshCatalog, revocations, ownershipTransfers, successionPolicy, successionVotes, ownerAuthorities, isDeviceRevoked, type MeshExport, type ScopeAuthoritySnapshot } from "./durableMeshBase"
 import { DurableMeshCredentials, type InvitationInstallOptions } from "./durableMeshCredentials"
 import { meshTrace } from "./meshTrace"
+import { WorkspaceBoundaryPendingError } from "../workspaceAvailability"
 import { assertKeeperGrantGeneration, emptyRevocationGeneration, reconcilePriorPersonRevocation } from "./revocationGeneration"
 import { runKeeperRevocationActions } from "./keeperRevocationActions"
 import { nextKeeperRevocationEpoch } from "./keeperGrantEpoch"
@@ -77,13 +78,21 @@ export abstract class DurableMeshAuthority extends DurableMeshCredentials {
     await this.traceSlowPhase("authority-snapshot.persist", workspaceId, {},
       () => defaultStorage.withWorkspaceAuthorityMutation(workspaceId, context =>
         persistScopeAuthoritySnapshot(this.store, workspaceId, scopeImport.snapshot, context.write)))
-    await this.reclassifyWorkspaceAuthority(workspaceId)
+    await this.reclassifyReceivedWorkspaceAuthority(workspaceId)
     if (actions.includes("notify"))
       await this.traceSlowPhase("effect.notify", workspaceId, {}, effects.notify!)
   }
   protected async reclassifyWorkspaceAuthority(workspaceId: string): Promise<void> {
     return this.authorityClassifications.classifyStored(workspaceId, this.store, this.options.workspaceStore,
       () => this.trace("workspace.reclassify.reused", { workspaceId }))
+  }
+  protected async reclassifyReceivedWorkspaceAuthority(workspaceId: string): Promise<void> {
+    try { await this.reclassifyWorkspaceAuthority(workspaceId) }
+    catch (error) {
+      if (!(error instanceof WorkspaceBoundaryPendingError)) throw error
+      // The signed control is retained. Keep authenticated peers reachable so they can deliver its missing history.
+      this.trace("workspace.reclassify.waiting-for-history", { workspaceId })
+    }
   }
   protected async mergePeerBundles(credential: WorkspaceMeshCredential, bundles: WorkspaceMemberBundle[], options: InvitationInstallOptions = {}) {
     for (const [index, bundle] of bundles.entries()) {

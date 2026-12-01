@@ -3,6 +3,7 @@ import type { WorkspaceAdmissionInput, WorkspaceAdmissionResult, WorkspaceAdmiss
 import type { WorkspaceAdmissionRequest, WorkspaceAdmissionResponse } from "./workspaceAdmissionWorkerContract"
 import type { WorkspaceAccessInput } from "./workspaceAccessInput"
 import type { WorkspaceRole } from "../domain/permissions"
+import { WorkspaceBoundaryPendingError } from "../workspaceAvailability"
 
 type PolicyResult = WorkspaceAdmissionResult | WorkspaceRole
 type PolicyJob = { request: WorkspaceAdmissionRequest; resolve(result: PolicyResult): void; reject(error: Error): void;
@@ -59,7 +60,7 @@ function admissionWorker(): Worker {
     const job = active
     active = undefined
     clearTimeout(job.timer)
-    if ("error" in response) job.reject(new Error(response.error))
+    if ("error" in response) job.reject(response.boundaryPending ? new WorkspaceBoundaryPendingError() : new Error(response.error))
     else job.resolve("role" in response ? response.role : response.result)
     dispatchNext(target)
   }

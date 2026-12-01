@@ -10,4 +10,4 @@ export type WorkspaceAdmissionResponse =
   | { type: "initialization-error"; error: string }
   | { id: number; result: WorkspaceAdmissionResult }
   | { id: number; role: WorkspaceRole }
-  | { id: number; error: string; fatal?: boolean }
+  | { id: number; error: string; fatal?: boolean; boundaryPending?: true }
