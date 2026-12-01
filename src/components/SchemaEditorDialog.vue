@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref, useId, useSlots, watch } from
 import "./SchemaEditorDialog.css";
 import DialogWindow from "./DialogWindow.vue";
 import SettingsIdentitySection from "./SettingsIdentitySection.vue";
+import SchemaCardPreviewSection from "./schema-editor/SchemaCardPreviewSection.vue";
 import SchemaEntitySection from "./schema-editor/SchemaEntitySection.vue";
 import SchemaPreviewDialog from "./schema-editor/SchemaPreviewDialog.vue";
 import SchemaPrioritySection from "./schema-editor/SchemaPrioritySection.vue";
@@ -45,7 +46,7 @@ const props = defineProps<{
   heads?: Heads;
   saveError?: string;
   saving?: boolean;
-  mode: "entity" | "templates";
+  mode: "entity" | "card-preview" | "templates";
 }>();
 
 const emit = defineEmits<{
@@ -123,6 +124,9 @@ watch(workspaceSettings, () => {
 const editorEntityName = computed(
   () => draft.value.entityName || props.board.entityName || "item",
 );
+const editingSchema = computed(() => props.mode !== "templates");
+const editorTitle = computed(() => props.mode === "entity" ? `Edit ${editorEntityName.value}` : props.mode === "card-preview" ? "Card preview" : "Settings");
+const windowId = computed(() => props.mode === "entity" ? "entity-settings" : props.mode === "card-preview" ? "card-preview" : "workspace-settings");
 const supportsAutomaticPriority = computed(() => props.fields.some(field => field.valueType === "select" && !field.archivedAt));
 const priorityPolicy = computed(
   () => workspaceSettings.value.board.priorityPolicy ?? null,
@@ -280,10 +284,12 @@ function invalidJsonError(error: unknown): SchemaValidationError {
 </script>
 
 <template>
-  <DialogWindow :window-id="mode === 'entity' ? 'entity-settings' : 'workspace-settings'" :workspace-id="workspaceId ?? 'local'" :title="mode === 'entity' ? `Edit ${editorEntityName}` : 'Settings'" :aria-label="mode === 'entity' ? `Edit ${editorEntityName}` : 'Settings'" :initial-width="mode === 'entity' ? 760 : 1120" :initial-height="mode === 'entity' ? 720 : 820" :modal="mode !== 'entity'" close-label="Dismiss" :busy="saving || showPreview" @close="emit('close')">
+  <DialogWindow :window-id="windowId" :workspace-id="workspaceId ?? 'local'" :title="editorTitle"
+    :initial-width="editingSchema ? 760 : 1120" :initial-height="editingSchema ? 720 : 820"
+    :modal="!editingSchema" close-label="Dismiss" :busy="saving || showPreview" @close="emit('close')">
     <section
       class="dialog dialog-window-content schema-editor-dialog"
-      :class="{ 'schema-entity-dialog': mode === 'entity', 'settings-dialog': mode === 'templates' }"
+      :class="{ 'schema-entity-dialog': editingSchema, 'settings-dialog': mode === 'templates' }"
       :inert="showPreview"
     >
       <div
@@ -305,6 +311,9 @@ function invalidJsonError(error: unknown): SchemaValidationError {
         :model-value="draft"
         @update:model-value="updateEntityDraft"
       />
+
+      <SchemaCardPreviewSection v-else-if="mode === 'card-preview'" :model-value="draft" :disabled="readOnly"
+        @update:model-value="updateEntityDraft" />
 
       <div v-else class="settings-layout">
         <nav class="settings-nav" role="tablist" aria-label="Settings views" :aria-orientation="compactSettings ? 'horizontal' : 'vertical'" @keydown="navigateSettings">
@@ -341,7 +350,7 @@ function invalidJsonError(error: unknown): SchemaValidationError {
       </div>
 
       <footer
-        v-if="mode === 'entity'"
+        v-if="editingSchema"
         class="dialog-actions schema-dialog-actions"
       >
         <button
@@ -354,7 +363,7 @@ function invalidJsonError(error: unknown): SchemaValidationError {
         <button
           class="button button-primary"
           type="button"
-          :disabled="validationErrors.length > 0"
+          :disabled="readOnly || validationErrors.length > 0"
           @click="reviewEntityChanges"
         >
           Review changes

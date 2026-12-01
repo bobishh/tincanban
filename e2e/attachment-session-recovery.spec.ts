@@ -86,11 +86,13 @@ test("Given a shared board uses Iroh relay, when WebRTC becomes available, then 
       name: attachmentName, mimeType: "text/plain", buffer: Buffer.from("Private attachment fixture"),
     })
     await form.getByRole("button", { name: "Attach" }).click()
+    await item.getByRole("tab", { name: "Materials", exact: true }).click()
     await expect(item.getByRole("group", { name: attachmentTitle })).toBeVisible()
     await item.getByRole("button", { name: "Close detail", exact: true }).click()
 
     await pairWorkspace(page, guest)
     await guest.getByRole("button", { name: "Open Relay-only attachment — Engineer" }).click()
+    await guest.getByRole("dialog", { name: "Item overview" }).getByRole("tab", { name: "Materials", exact: true }).click()
     await guest.getByRole("group", { name: attachmentTitle }).getByRole("button", { name: "Preview" }).click()
     await expect(guest.getByRole("dialog", { name: "Document preview" })
       .getByText("File unavailable from Rusty and connected devices. Retry when a connection is available.")).toBeVisible({ timeout: 20_000 })
@@ -122,6 +124,7 @@ test("Given a multi-chunk attachment transfer loses its stream, when the recipie
     buffer: fileBytes,
   })
   await attachmentForm.getByRole("button", { name: "Attach" }).click()
+  await item.getByRole("tab", { name: "Materials", exact: true }).click()
   await expect(item.getByRole("group", { name: attachmentTitle })).toBeVisible()
   await item.getByRole("button", { name: "Close detail", exact: true }).click()
 
@@ -206,6 +209,7 @@ test("Given a multi-chunk attachment transfer loses its stream, when the recipie
   try {
     await pairWorkspace(page, guest)
     await guest.getByRole("button", { name: "Open Attachment recovery — Engineer" }).click()
+    await guest.getByRole("dialog", { name: "Item overview" }).getByRole("tab", { name: "Materials", exact: true }).click()
     const remoteAttachment = guest.getByRole("group", { name: attachmentTitle })
     const expectedPreview = fileBytes.subarray(0, 32 * 1024).toString("utf8")
     await guest.evaluate(() => {
@@ -406,8 +410,9 @@ test("Given an owner with two archived history generations, when adding my phone
     await phone.getByRole("button", { name: "Open Enrolled history — Latest position", exact: true }).click()
     const phoneDetail = phone.getByRole("dialog", { name: "Item overview" })
 
+    await phoneDetail.getByRole("tab", { name: "History", exact: true }).click()
     const phoneHistory = phoneDetail.getByRole("region", { name: "Item history", exact: true })
-    const original = phoneHistory.locator(".item-history-entry").filter({ hasText: "createItem" })
+    const original = phoneHistory.locator(".item-history-entry").filter({ hasText: "Create item" })
     const historyEntries = phoneHistory.locator(".item-history-entry")
     for (let page = 0; page < 4 && !(await original.count()); page++) {
       const before = await historyEntries.count()

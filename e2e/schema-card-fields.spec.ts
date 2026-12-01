@@ -39,6 +39,8 @@ for (const width of [1440, 390]) {
     const detail = page.getByRole("dialog", { name: "Item overview", exact: true })
     await expect(detail).toContainText('{"decision": not JSON, just text')
     await expect(detail.getByText("Source snapshot", { exact: true })).toHaveCount(0)
+    await expect(detail.getByRole("heading", { name: "Payload", exact: true })).toHaveCount(0)
+    await detail.getByRole("tab", { name: "Materials", exact: true }).click()
     const payload = detail.locator("pre").filter({ hasText: '"approved":false' })
     await expect(detail.getByRole("heading", { name: "Payload", exact: true })).toBeVisible()
     await expect(payload).toBeVisible()
@@ -52,11 +54,16 @@ for (const width of [1440, 390]) {
     await page.reload()
     await page.getByRole("button", { name: "Open Release checklist", exact: true }).click()
     const restoredDetail = page.getByRole("dialog", { name: "Item overview", exact: true })
+    const materials = restoredDetail.getByRole("tab", { name: "Materials", exact: true })
+    await expect(restoredDetail.getByText("3 gates left", { exact: true })).toBeVisible()
+    await expect(restoredDetail.getByRole("heading", { name: "Source text", exact: true })).toHaveCount(0)
+    await materials.click()
+    await restoredDetail.getByLabel("Find material").selectOption({ label: "Source text" })
     const source = restoredDetail.getByText(/^Release readiness notes/)
     await expect(restoredDetail.getByRole("heading", { name: "Source text", exact: true })).toBeVisible()
     await expect(source).toBeVisible()
     const fields = restoredDetail.locator(".configured-card-field")
-    await expect(fields).toHaveCount(4)
+    await expect(fields).toHaveCount(3)
     const rendered = await fields.evaluateAll(elements => elements.map(element => ({ title: element.querySelector("dt")?.textContent, wide: element.classList.contains("configured-card-field-wide") })))
     const schemaOrder = await page.evaluate(async () => {
       const { useTincanban } = await import("/src/test/stateFixture.ts")
@@ -64,8 +71,13 @@ for (const width of [1440, 390]) {
       const app = useTincanban()
       return projectBoardSchema(app.getActiveDoc()!, app.activeBoard.value!.id).fields.map(field => field.title)
     })
-    expect(rendered.map(field => field.title)).toEqual(["Summary", ...schemaOrder.filter(title => title !== "Summary")])
-    expect(Object.fromEntries(rendered.map(field => [field.title, field.wide]))).toEqual({ "Source text": true, Payload: true, Snippet: true, Summary: false })
+    expect(rendered.map(field => field.title)).toEqual(schemaOrder.filter(title => title !== "Summary"))
+    expect(Object.fromEntries(rendered.map(field => [field.title, field.wide]))).toEqual({ "Source text": true, Payload: true, Snippet: true })
+    await restoredDetail.getByRole("button", { name: "Open full-screen canvas", exact: true }).click()
+    const canvas = restoredDetail.getByRole("region", { name: "Card canvas" })
+    await restoredDetail.getByLabel("Find a block").selectOption({ label: "Source text" })
+    await canvas.getByRole("button", { name: "Open Source text", exact: true }).click()
+    await expect(canvas.getByText(/^Release readiness notes/)).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     if (width === 1440) await page.screenshot({ path: testInfo.outputPath("release-checklist-detail.png") })
   })
@@ -127,12 +139,13 @@ for (const width of [1440, 390]) {
     const detail = page.getByRole("dialog", { name: "Item overview", exact: true })
     const grid = detail.locator(".passport-fields")
     const fields = detail.locator(".configured-card-field")
-    await expect(fields).toHaveCount(10)
-    const rendered = await fields.evaluateAll(elements => elements.map(element => ({
+    const readFields = () => fields.evaluateAll(elements => elements.map(element => ({
       id: element.getAttribute("data-field-id"),
       title: element.querySelector("dt")?.textContent,
       wide: element.classList.contains("configured-card-field-wide"),
     })))
+    await expect(fields).toHaveCount(7)
+    const overviewFields = await readFields()
     const schemaOrder = await page.evaluate(async () => {
       const { useTincanban } = await import("/src/test/stateFixture.ts")
       const { projectBoardSchema } = await import("/src/domain/schema.ts")
@@ -142,13 +155,9 @@ for (const width of [1440, 390]) {
         .filter(field => field.title !== "Unassigned").map(field => ({ id: field.id, title: field.title }))
     })
     const longFields = new Set(["Payload", "Snippet", "Release notes"])
-    expect(rendered.map(({ id, title }) => ({ id, title }))).toEqual([
-      ...schemaOrder.filter(field => !longFields.has(field.title)),
-      ...schemaOrder.filter(field => longFields.has(field.title)),
-    ])
-    expect(Object.fromEntries(rendered.map(field => [field.title, field.wide]))).toEqual({
-      Owner: false, Payload: true, Snippet: true, "Release notes": true, "Ticket count": false,
-      Published: false, Target: false, "Source URL": true, Deadline: false, Kickoff: false,
+    expect(overviewFields.map(({ id, title }) => ({ id, title }))).toEqual(schemaOrder.filter(field => !longFields.has(field.title)))
+    expect(Object.fromEntries(overviewFields.map(field => [field.title, field.wide]))).toEqual({
+      Owner: false, "Ticket count": false, Published: false, Target: false, "Source URL": true, Deadline: false, Kickoff: false,
     })
     await expect(grid.locator('[data-field-id]').filter({ has: page.getByText("Published", { exact: true }) })).toContainText("No")
     await expect(grid.locator('[data-field-id]').filter({ has: page.getByText("Ticket count", { exact: true }) })).toContainText("0")
@@ -157,9 +166,15 @@ for (const width of [1440, 390]) {
     await expect(grid.getByText("Production", { exact: true })).toBeVisible()
     const link = grid.locator('[data-field-id]').filter({ has: page.getByText("Source URL", { exact: true }) }).locator("a")
     await expect(link).toHaveAttribute("href", longUrl)
+    expect(await grid.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
+    await expect(detail.getByRole("heading", { name: "Release notes", exact: true })).toHaveCount(0)
+    await detail.getByRole("tab", { name: "Materials", exact: true }).click()
+    await expect(fields).toHaveCount(3)
+    const materialsFields = await readFields()
+    expect(materialsFields.map(({ id, title }) => ({ id, title }))).toEqual(schemaOrder.filter(field => longFields.has(field.title)))
+    expect(materialsFields.every(field => field.wide)).toBe(true)
     await expect(detail.getByRole("heading", { name: "Release notes", exact: true })).toBeVisible()
     await expect(detail.getByRole("link", { name: "smoke run", exact: true })).toHaveAttribute("href", "https://example.test/smoke")
-    expect(await grid.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     if (width === 1440) {
       await page.getByRole("button", { name: "Dismiss notice" }).click()

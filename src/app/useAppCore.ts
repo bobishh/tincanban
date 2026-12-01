@@ -45,7 +45,7 @@ function useAppUiState() {
   const historyRestoreNotice = ref("")
   const isArchiveOpen = ref(false)
   const showWorkspaces = ref(false)
-  const showEntitySettings = ref(false)
+  const boardEditor = ref<"entity" | "card-preview" | null>(null)
   const isEditingBoard = ref(false)
   const newBoardColumnTitle = ref("")
   const boardRef = ref<HTMLElement | null>(null)
@@ -74,7 +74,7 @@ function useAppUiState() {
   return {
     detailDialog, importInput, search, filters, notice,
     archiveUndo, undoSaving, archiveError, historyRestoreSaving, historyRestoreError, historyRestoreNotice,
-    isArchiveOpen, showWorkspaces, showEntitySettings, isEditingBoard,
+    isArchiveOpen, showWorkspaces, boardEditor, isEditingBoard,
     newBoardColumnTitle, boardRef, boardRenderKey, movedItemId, movedColumnId,
     showItemForm, itemFormParentId, itemFormError, savingItem, editingColumn, selectedItemId, editingItemId,
     itemToMove, showMoveDialog, storageError, quickNoteDraft, quickNoteSaving, quickNoteError,
@@ -270,7 +270,7 @@ function useWorkspacePolicy(tincanban: ReturnType<typeof useTincanban>, ui: Retu
     const access = workspaceAccess.value[id]
     return Boolean(access && !access.blocked && canWorkspace(access.role, "workspace.rename"))
   }
-  watch(canEditBoard, allowed => { if (!allowed) { ui.isEditingBoard.value = false; ui.editingColumn.value = null; ui.showEntitySettings.value = false } })
+  watch(canEditBoard, allowed => { if (!allowed) { ui.isEditingBoard.value = false; ui.editingColumn.value = null; ui.boardEditor.value = null } })
   watch(canEditItems, allowed => { if (!allowed) closeRestrictedEditors(ui) })
   return { confirmedRole, currentRole, currentWorkspaceOwnerId, workspaceAccess, workspaceAccessErrors, workspaceRoleStatus, keeperOwnedWorkspaces, canEditItems, canEditBoard, canManageAccess, canImportWorkspace, canRenameWorkspace }
 }

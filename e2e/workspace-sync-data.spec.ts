@@ -57,6 +57,7 @@ test("Given a workspace attachment, when another peer opens it, then verified by
     await guestDialog.getByRole("button", { name: "Close", exact: true }).first().click()
 
     await guest.getByRole("button", { name: "Open Architecture" }).click()
+    await guest.getByRole("dialog", { name: "Item overview" }).getByRole("tab", { name: "Materials", exact: true }).click()
     const remoteAttachment = guest.getByRole("group", { name: "Mesh design" })
     await remoteAttachment.getByRole("button", { name: "Preview" }).click()
     await expect(guest.getByRole("dialog", { name: "Document preview" }))

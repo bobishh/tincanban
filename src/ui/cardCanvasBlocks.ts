@@ -3,8 +3,8 @@ import type { NoteColor } from "../domain/cardPaper"
 import type { Document } from "../types"
 import type { FieldDefinition } from "../domain/entitySchemas"
 
-export type CardContentBlock = { id: string; title: string; count?: number } & (
-  { kind: "description" | "files" | "subitems" | "fields" | "correspondence" | "originals" | "history" } |
+export type CardContentBlock = { id: string; title: string; count?: number; overview?: boolean } & (
+  { kind: "description" | "files" | "subitems" | "fields" | "correspondence" | "originals" } |
   { kind: "field"; field: FieldDefinition } |
   { kind: "sticky" | "sheet" | "file"; document: Document; color?: NoteColor }
 )
@@ -12,7 +12,7 @@ export type CardContentBlock = { id: string; title: string; count?: number } & (
 export type CardCanvasNode = CardContentBlock | { id: string; title: string; kind: "group"; blocks: CardContentBlock[] }
 
 export function defaultPaperFigure(node: CardCanvasNode): PaperFigure | undefined {
-  if (node.kind === "sheet" || node.kind === "field" || node.kind === "history" || node.kind === "originals") return "strip"
+  if (node.kind === "sheet" || node.kind === "field" || node.kind === "originals") return "strip"
   if (node.kind === "correspondence") return "envelope"
   if (node.kind === "group" && node.blocks.every(block => block.kind === "file" || block.kind === "sheet")) return "folder"
 }

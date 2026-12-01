@@ -67,8 +67,9 @@ for (const width of [390, 1440]) test(`Given an anonymous reader at ${width}px, 
   await expect(cardDialog).toHaveClass(/spatial-window/)
   const closeCard = cardDialog.getByRole("button", { name: "Dismiss", exact: true })
   await expect(cardDialog.getByRole("button", { name: "Edit", exact: true })).toBeDisabled()
-  await expect(cardDialog.getByText("Nested card", { exact: true })).toBeVisible()
   await expect(cardDialog.getByText("Public body")).toBeVisible()
+  await cardDialog.getByRole("tab", { name: "Materials", exact: true }).click()
+  await expect(cardDialog.getByText("Nested card", { exact: true })).toBeVisible()
   await expect(cardDialog.getByText("Attached documents", { exact: true })).toBeVisible()
   await expect(cardDialog.getByRole("button", { name: "+ File", exact: true })).toHaveCount(0)
   await expect(cardDialog.getByRole("group", { name: "Handout", exact: true }).getByRole("button", { name: "Preview", exact: true })).toBeVisible()
@@ -82,6 +83,7 @@ for (const width of [390, 1440]) test(`Given an anonymous reader at ${width}px, 
   await expect(page.getByRole("button", { name: /Reply|Post/ })).toHaveCount(0)
   await expect(page.getByRole("button", { name: /Invite/ })).toHaveCount(0)
   await page.getByRole("button", { name: "Open Public card", exact: true }).click()
+  await cardDialog.getByRole("tab", { name: "Materials", exact: true }).click()
   const documentDownload = cardDialog.getByRole("link", { name: "Download Handout", exact: true })
   await expect(documentDownload).toHaveAttribute("download", "handout.txt")
   if (browserName !== "webkit") {

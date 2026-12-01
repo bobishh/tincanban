@@ -7,6 +7,7 @@ import CanvasPaperFigure from "./CanvasPaperFigure.vue"
 
 const props = defineProps<{
   canvasOpen: boolean
+  listView: "overview" | "materials"
   blocks: CardContentBlock[]
   layout?: Layout
   focusNotes?: boolean
@@ -35,7 +36,8 @@ const canvasBlocks = computed(() => props.blocks.filter(block => block.kind !== 
 const nodes = computed(() => groupCardBlocks(canvasBlocks.value, layout.value?.groups ?? []))
 const listNodes = computed(() => {
   const arranged = groupCardBlocks(props.blocks, props.layout?.groups ?? [])
-  return arranged.filter(node => node.kind !== "file")
+  if (props.listView === "overview") return arranged.filter(node => node.kind !== "group" && node.overview)
+  return arranged.filter(node => node.kind === "group" || (node.kind !== "file" && !node.overview))
 })
 const ungrouped = computed(() => nodes.value.filter(node => node.kind !== "group"))
 const appearanceOptions = computed(() => nodes.value.flatMap(node => node.kind === "group" ? [node, ...node.blocks] : [node]))
@@ -64,6 +66,14 @@ async function revealNotes() {
 }
 onMounted(() => { if (props.focusNotes) void revealNotes() })
 watch(() => props.focusNotes, visible => { if (visible) void revealNotes() })
+
+function findMaterial(event: Event) {
+  const select = event.target as HTMLSelectElement
+  const destination = root.value?.querySelector<HTMLElement>(`[data-card-material="${CSS.escape(select.value)}"]`)
+  destination?.focus({ preventScroll: true })
+  destination?.scrollIntoView({ block: "start" })
+  select.value = ""
+}
 
 function begin() {
   if (!props.save || !canvas.value || saving.value || moving.value) return
@@ -176,16 +186,23 @@ function setFigure(shape: (typeof paperStyles.value)[number][0]) {
 <template>
   <div ref="root" class="card-content-layout" :class="{ 'card-content-full': canvasOpen }" data-card-content-layout @tincanban:reveal-source="emit('revealList', ($event as CustomEvent<string>).detail)" @tincanban:reveal-notes="revealNotes">
 
-    <section v-if="!canvasOpen" class="card-content-list" aria-label="Card details">
-      <template v-for="node in listNodes" :key="node.id">
-        <section v-if="node.kind === 'group'" class="card-list-group">
+    <section v-if="!canvasOpen" class="card-content-list" :aria-label="listView === 'overview' ? 'Card details' : 'Card materials'">
+      <div v-if="listView === 'materials' && listNodes.length > 1" class="card-materials-index">
+        <select class="paper-toolbar-select" aria-label="Find material" @change="findMaterial">
+          <option value="">Find material</option>
+          <option v-for="node in listNodes" :key="node.id" :value="node.id">{{ node.title }}</option>
+        </select>
+      </div>
+      <div v-for="node in listNodes" :key="node.id" :class="{ 'card-list-group': node.kind === 'group' }"
+        :data-card-material="listView === 'materials' ? node.id : undefined" :tabindex="listView === 'materials' ? -1 : undefined">
+        <template v-if="node.kind === 'group'">
           <h3>{{ node.title }}</h3>
           <div v-for="block in node.blocks" :key="block.id" class="card-list-member">
             <slot :block="block" :compact="false" />
           </div>
-        </section>
+        </template>
         <slot v-else :block="node" :compact="false" />
-      </template>
+      </div>
       <slot name="actions" :in-canvas="false" />
     </section>
 
@@ -244,7 +261,10 @@ function setFigure(shape: (typeof paperStyles.value)[number][0]) {
 <style scoped>
 .card-content-layout, .card-content-list { display: grid; gap: var(--space-2); min-width: 0; }
 .card-content-list { width: min(100%, 74ch); gap: var(--space-4); font-family: var(--site-font-sans), sans-serif; }
-.card-content-list > :deep(.card-reading-field + .card-reading-field) { border-block-start: 1px solid var(--soft); padding-block-start: var(--space-3); }
+.card-materials-index { position: sticky; inset-block-start: 0; z-index: 1; background: var(--panel); padding-block-end: var(--space-2); }
+.card-materials-index select { width: min(100%, 20rem); }
+[data-card-material] { min-width: 0; scroll-margin-block-start: calc(var(--control-size-compact) + var(--space-2)); }
+[data-card-material] + [data-card-material] { border-block-start: 1px solid var(--soft); padding-block-start: var(--space-3); }
 .card-content-full { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; gap: 0; }
 .canvas-save-status, .canvas-move-error { color: #852f25; font-size: .75rem; margin: 0; }
 .canvas-save-status { flex-basis: 100%; }

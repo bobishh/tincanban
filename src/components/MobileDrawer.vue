@@ -19,6 +19,7 @@ const emit = defineEmits<{
   (e: "signIn"): void
   (e: "toggleBoardEdit"): void
   (e: "openEntitySettings"): void
+  (e: "openCardPreview"): void
   (e: "openSync"): void
   (e: "openExport"): void
   (e: "openImport"): void
@@ -100,6 +101,10 @@ function handleAction(event: () => void) {
             </button>
             <button v-if="isEditingBoard" class="drawer-item-btn" type="button" @click="handleAction(() => emit('openEntitySettings'))">
               <span>Edit {{ entityName }}</span>
+              <span class="drawer-item-arrow" aria-hidden="true">→</span>
+            </button>
+            <button v-if="isEditingBoard && canEditBoard !== false" class="drawer-item-btn" type="button" @click="handleAction(() => emit('openCardPreview'))">
+              <span>Card preview</span>
               <span class="drawer-item-arrow" aria-hidden="true">→</span>
             </button>
           </div>

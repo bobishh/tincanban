@@ -269,7 +269,7 @@ function useBoardSelection(core: AppBoardContext) {
   const candidateParentsForMove = computed(() => itemParents(core))
   watch(core.selectedItemId, async itemId => { if (itemId) { await nextTick(); core.detailDialog.value?.focus() } })
   watch(core.selectedItemId, () => { core.quickNoteDraft.value = ""; core.quickNoteError.value = "" })
-  return { selectedItem, subitemsForSelectedItem, selectedItemHistory, editingItem, candidateParentsForMove, ...archiveHistory }
+  return { selectedItem, subitemsForSelectedItem, readSelectedItemHistory: () => selectedItemHistory.value, editingItem, candidateParentsForMove, ...archiveHistory }
 }
 
 function readSelectedItem(core: AppBoardContext) {

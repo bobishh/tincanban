@@ -16,7 +16,7 @@ defineSlots<{ default(props: { block: CardContentBlock }): unknown }>()
         :data-paper-color="block.kind === 'sticky' ? block.color : undefined">
         <CanvasPaperSurface :title="block.title" :figure="figureFor(block)" :unfolded="block.id === unfoldedMember"
           :count="block.kind === 'correspondence' ? block.count : undefined" @unfold="emit('open', block.id)" @motion="emit('motion', $event)">
-          <CanvasPaperHeading :title="block.title" :can-discuss="canDiscuss && block.kind !== 'history' && block.kind !== 'originals'" member @discuss="emit('discuss', block)" />
+          <CanvasPaperHeading :title="block.title" :can-discuss="canDiscuss && block.kind !== 'originals'" member @discuss="emit('discuss', block)" />
           <div class="canvas-member-content"><slot :block="block" /></div>
         </CanvasPaperSurface>
       </section>

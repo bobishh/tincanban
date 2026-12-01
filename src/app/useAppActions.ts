@@ -11,7 +11,7 @@ import type { useAppBoard } from "./useAppBoard"
 import type { BoardSchemaDraft } from "../domain/schema"
 import type { WorkspaceCreationDraft } from "../domain/seeds"
 import { projectWorkspaceSettings, type WorkspaceSettingsDraft } from "../domain/workspaceSettings"
-import { isArchiveColumn } from "../domain/archive"
+import { isArchiveColumn, isItemArchived } from "../domain/archive"
 import { isInlineNarrativeNote, type NarrativeNoteSource } from "../domain/narrative"
 import type { NarrativeFoldSources } from "../domain/commandTypes"
 import { isItem, type AttachedDocument, type Column, type FieldValue, type Heads, type Item } from "../domain/model"
@@ -136,6 +136,7 @@ function useBoardActions(core: ReturnType<typeof useAppCore>, board: ReturnType<
   const handleOpenItem = (item: Item) => { core.selectedItemId.value = item.id }
   const handleOpenItemEdit = (item: Item) => openItemEdit(core, item)
   const handleAddSubitem = (parentItemId: string) => { if (core.savingItem.value) return; core.itemFormParentId.value = parentItemId; core.itemFormError.value = ""; core.showItemForm.value = true }
+  const moveCardToColumn = (item: Item, columnId: string) => moveItemToColumn(core, item, columnId)
   const handleStartMove = (item: Item) => { core.itemToMove.value = item; core.showMoveDialog.value = true }
   const handleConfirmMove = (newParentId: string) => confirmMove(core, newParentId)
   let columnSave = Promise.resolve()
@@ -164,7 +165,7 @@ function useBoardActions(core: ReturnType<typeof useAppCore>, board: ReturnType<
     newBoardColumnArchive.value = checked
     if (checked && !core.newBoardColumnTitle.value.trim()) core.newBoardColumnTitle.value = "Archive"
   }
-  return { openBoardItem, closeDetail, openAddItem, handleSaveItem, currentDocHeads, handleApplySchema, handleApplyWorkspaceSettings, settingsSaveError, settingsSaving, handleArchiveItem, handleRestoreItem, undoArchive, handleOpenItem, handleOpenItemEdit, handleAddSubitem, handleStartMove, handleConfirmMove, handleRenameColumn, handleArchiveColumn, addBoardColumn, newBoardColumnArchive, newBoardColumnCollapsible, addingBoardColumn, addBoardColumnError, selectArchiveColumn }
+  return { openBoardItem, closeDetail, openAddItem, handleSaveItem, currentDocHeads, handleApplySchema, handleApplyWorkspaceSettings, settingsSaveError, settingsSaving, handleArchiveItem, handleRestoreItem, undoArchive, handleOpenItem, handleOpenItemEdit, handleAddSubitem, moveCardToColumn, handleStartMove, handleConfirmMove, handleRenameColumn, handleArchiveColumn, addBoardColumn, newBoardColumnArchive, newBoardColumnCollapsible, addingBoardColumn, addBoardColumnError, selectArchiveColumn }
 }
 
 type ItemSavePayload = { title: string; body: string; parentId?: string; values: Record<string, FieldValue>; foldSnapshot?: NarrativeFoldSources }
@@ -225,7 +226,7 @@ async function applySchema(core: ReturnType<typeof useAppCore>, payload: { schem
   if (!core.tincanban.activeBoard.value) return
   try {
     await core.tincanban.executeCommandAsync({ kind: "updateBoardSchema", boardId: payload.schema.boardId, schema: payload.schema, expectedHeads: payload.expectedHeads })
-    core.showEntitySettings.value = false
+    core.boardEditor.value = null
     core.notice.value = "Schema updated"
   } catch (error) { core.notice.value = `Schema update failed: ${messageFrom(error)}` }
 }
@@ -289,6 +290,24 @@ function openItemEdit(core: ReturnType<typeof useAppCore>, item: Item) {
   core.selectedItemId.value = null
   core.historyRestoreError.value = ""
   core.historyRestoreNotice.value = ""
+}
+
+async function moveItemToColumn(core: ReturnType<typeof useAppCore>, item: Item, columnId: string) {
+  const { activeBoard, activeWorkspace, genericColumns, executeCommandAsync } = core.tincanban
+  const workspaceId = activeWorkspace.id
+  const target = genericColumns.value.find(column => column.id === columnId)
+  if (!target) throw new Error("Column no longer exists")
+  const archive = isArchiveColumn(target, activeBoard.value ?? undefined)
+  if (archive && isItemArchived(item)) return
+  if (!archive && target.id === item.placement.parentId && !isItemArchived(item)) return
+  await executeCommandAsync(archive
+    ? { kind: "setEntityArchived", entityId: item.id, archived: true }
+    : { kind: "restoreAndMove", entityId: item.id, parentId: target.id, beforeId: null }, undefined, workspaceId)
+  recordUsageAction("item_move")
+  if (activeWorkspace.id !== workspaceId) return
+  if (archive) core.archiveUndo.value = { workspaceId, itemId: item.id, title: item.title }
+  else if (core.archiveUndo.value?.itemId === item.id) core.archiveUndo.value = null
+  core.notice.value = archive ? "Item archived" : "Item moved"
 }
 
 async function confirmMove(core: ReturnType<typeof useAppCore>, newParentId: string) {

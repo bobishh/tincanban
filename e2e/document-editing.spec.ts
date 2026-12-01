@@ -55,6 +55,7 @@ test("Given a real file attachment, when it is reopened, then tincanban can prev
   })
   await form.getByRole("button", { name: "Attach" }).click()
 
+  await page.getByRole("dialog", { name: "Item overview" }).getByRole("tab", { name: "Materials", exact: true }).click()
   const attachment = page.getByRole("group", { name: "Architecture notes" })
   await expect(attachment).toContainText("architecture.txt")
   await attachment.getByRole("button", { name: "Preview" }).click()
@@ -63,6 +64,7 @@ test("Given a real file attachment, when it is reopened, then tincanban can prev
 
   await page.reload()
   await page.getByRole("button", { name: "Open Docs Inc — Product Engineer" }).click()
+  await page.getByRole("dialog", { name: "Item overview" }).getByRole("tab", { name: "Materials", exact: true }).click()
   const restored = page.getByRole("group", { name: "Architecture notes" })
   const downloadStarted = page.waitForEvent("download")
   await restored.getByRole("button", { name: "Download" }).click()

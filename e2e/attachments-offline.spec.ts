@@ -40,6 +40,7 @@ test("Given file controls and streaming storage were preloaded online, when the 
       buffer: Buffer.concat([Buffer.from(prefix), Buffer.alloc(256 * 1024 + 19, 0x5a)]) })
     await attach.getByRole("button", { name: "Attach", exact: true }).click()
     await expect(page.getByText("Document attached", { exact: true })).toBeVisible()
+    await detail.getByRole("tab", { name: "Materials", exact: true }).click()
     const openPreview = detail.getByRole("group", { name: "Offline file", exact: true }).getByRole("button", { name: "Preview", exact: true })
     await openPreview.click()
     const preview = page.getByRole("dialog", { name: "Document preview" })

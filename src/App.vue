@@ -94,7 +94,7 @@ const {
   importInput, search, filters,
   notice, archiveUndo, undoSaving, archiveError, historyRestoreSaving,
   historyRestoreError, historyRestoreNotice,
-  showWorkspaces, showEntitySettings, isEditingBoard,
+  showWorkspaces, boardEditor, isEditingBoard,
   newBoardColumnTitle, boardRef, boardRenderKey, movedItemId, movedColumnId,
   showItemForm, itemFormError, savingItem, editingColumn,
   selectedItemId, editingItemId, itemToMove, showMoveDialog, storageError,
@@ -109,7 +109,7 @@ const {
   computedItemFieldIds, visibleItems, hasFilters, workspacePresenceSummary,
   visibleColumns, clearFilters, cardNotes, cardFields, cardSummaryFields, cardNoteColorCounts, cardNoteSearchMatch, expandFilteredCards, columnColor, columnStatus, itemsForColumn,
   trackBoardScroll, selectedItem, subitemsForSelectedItem,
-  selectedItemHistory, editingItem, candidateParentsForMove, archivedHistoryLoading, archivedHistoryError,
+  readSelectedItemHistory, editingItem, candidateParentsForMove, archivedHistoryLoading, archivedHistoryError,
   archivedHistoryNotice, archivedHistoryHasMore, loadEarlierItemHistory,
 } = app.board
 const { sync, chat, boardFreshness } = app.collaboration.device
@@ -147,7 +147,7 @@ const {
   handleSwitchWorkspace, handleRenameWorkspace, handleArchiveWorkspace, handleRestoreWorkspace, openAddItem,
   handleSaveItem, currentDocHeads, handleApplySchema, handleApplyWorkspaceSettings, settingsSaveError, settingsSaving,
   handleArchiveItem, handleRestoreItem, undoArchive, handleOpenItemEdit, handleAddSubitem,
-  handleStartMove, handleConfirmMove, handleRenameColumn, handleArchiveColumn, addBoardColumn, newBoardColumnArchive, newBoardColumnCollapsible, addingBoardColumn, addBoardColumnError, selectArchiveColumn,
+  moveCardToColumn, handleStartMove, handleConfirmMove, handleRenameColumn, handleArchiveColumn, addBoardColumn, newBoardColumnArchive, newBoardColumnCollapsible, addingBoardColumn, addBoardColumnError, selectArchiveColumn,
 } = app.actions
 const { publicAccess, publicDelivery } = useAppPublicBoards(app, uiReady)
 async function loadIdentityOwnerActions() {
@@ -232,7 +232,8 @@ function saveProfile(draft: { name?: string; avatarData?: string | null; revisio
         <button class="button button-quiet" type="button" @click="openConnections()">Sync</button>
         <IdentityAccountControls :portal-enabled="Boolean(identityPortalOrigin)" :signed-in="identitySignedIn" :person-id="currentIdentityProfile?.identity.personId" @sign-in="beginHeaderSignIn" @settings="showSettings = true" />
         <button v-if="canEditBoard" class="button button-quiet" type="button" :disabled="!boardAddressResolved" @click="isEditingBoard = !isEditingBoard">{{ isEditingBoard ? "Done" : "Edit board" }}</button>
-        <button v-if="isEditingBoard" class="button button-primary" type="button" :disabled="!boardAddressResolved" @click="showEntitySettings = true">Edit {{ entityName }}</button>
+        <button v-if="isEditingBoard" class="button button-primary" type="button" :disabled="!boardAddressResolved" @click="boardEditor = 'entity'">Edit {{ entityName }}</button>
+        <button v-if="isEditingBoard && canEditBoard" class="button button-quiet" type="button" :disabled="!boardAddressResolved" @click="boardEditor = 'card-preview'">Card preview</button>
         <a v-if="hasExperimentalMcp" class="button button-quiet agent-guide-desktop" href="/agent">Agent guide</a>
         <input ref="importInput" class="sr-only" type="file" accept=".tincanban,.match,application/vnd.tincanban+zip,application/vnd.match+zip" @change="importWorkspace" />
       </div>
@@ -268,7 +269,8 @@ function saveProfile(draft: { name?: string; avatarData?: string | null; revisio
       @open-workspaces="showWorkspaces = true"
       @open-settings="showSettings = true" @sign-in="beginHeaderSignIn"
       @toggle-board-edit="isEditingBoard = !isEditingBoard"
-      @open-entity-settings="showEntitySettings = true"
+      @open-entity-settings="boardEditor = 'entity'"
+      @open-card-preview="boardEditor = 'card-preview'"
       @open-sync="openConnections()"
     />
 
@@ -318,6 +320,7 @@ function saveProfile(draft: { name?: string; avatarData?: string | null; revisio
       </template>
       <template #workspace>
         <WorkspaceSettingsPanel :presence="meshPresenceLabel" :save-state="saveState" :diagnostic="sync.meshDiagnostic.value">
+          <button v-if="canEditBoard" class="button button-small" type="button" @click="showSettings = false; boardEditor = 'card-preview'">Card preview</button>
           <WorkspaceFileActions :export-workspace="exportWorkspace" :export-all-workspaces="exportAllWorkspaces" :import-workspace="openImport" :import-busy="workspaceImportState.busy" :import-error="workspaceImportState.error" />
           <WorkspaceHistoryMaintenance :controller="app.collaboration.device.blindReplication" :workspace-id="activeWorkspace.id" :owner="currentRole === 'owner'" />
           <PublicBoardControls v-if="uiReady" :access="publicAccessWithIdentity" @connect="showSettings = false; openConnections()" />
@@ -412,24 +415,22 @@ function saveProfile(draft: { name?: string; avatarData?: string | null; revisio
     </aside>
 
     <SchemaEditorDialog
-      v-if="showEntitySettings && activeBoard && getActiveDoc()"
+      v-if="boardEditor && activeBoard && getActiveDoc()"
       :workspace-id="activeWorkspace.id"
       :doc="getActiveDoc()!"
       :read-only="!canEditBoard"
-      :board="activeBoard"
-      :columns="genericColumns"
-      :fields="boardFields"
+      :board="activeBoard" :columns="genericColumns" :fields="boardFields"
       :templates="workspace.templates"
       :heads="currentDocHeads"
-      mode="entity"
-      @close="showEntitySettings = false"
+      :mode="boardEditor" :key="boardEditor"
+      @close="boardEditor = null"
       @apply="handleApplySchema"
       :save-template="handleSaveTemplate"
     />
 
     <ItemDetailDialog
       v-if="selectedItem"
-      :workspace-id="activeWorkspace.id" :item="selectedItem"
+      :workspace-id="activeWorkspace.id" :item="selectedItem" :board="activeBoard" :columns="genericColumns" :move-to-column="moveCardToColumn"
       :archived="Boolean(selectedItem && isItemArchived(selectedItem))"
       :narrative="selectedItem ? cardNotes(selectedItem) : ''"
       :narrative-field-id="activeBoard?.cardPresentation?.narrativeFieldId"
@@ -441,7 +442,7 @@ function saveProfile(draft: { name?: string; avatarData?: string | null; revisio
       :discuss-block="chatCanView && canEditItems ? conversations.discuss : undefined"
       :subitems="subitemsForSelectedItem"
       :fields="boardFields.filter(field => field.id !== activeBoard?.cardPresentation?.narrativeFieldId)"
-      :history="selectedItemHistory" :history-names="historyNames"
+      :read-history="readSelectedItemHistory" :history-names="historyNames"
       :history-loading="archivedHistoryLoading" :history-error="archivedHistoryError"
       :history-notice="archivedHistoryNotice" :history-has-more="archivedHistoryHasMore"
       :archive-error="archiveError"

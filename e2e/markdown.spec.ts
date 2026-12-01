@@ -28,6 +28,7 @@ test("Markdown descriptions and templates render consistently without executing 
   await expect(cardContainer.getByRole("checkbox").first()).toBeChecked()
   await card.click()
   const detail = page.getByRole("dialog", { name: "Item overview" })
+  await detail.getByRole("button", { name: "Read description", exact: true }).click()
   await expect(detail.getByRole("checkbox")).toHaveCount(2)
   await expect(detail.getByRole("checkbox").first()).toBeEnabled()
   await expect(detail.getByRole("checkbox").last()).toBeChecked()

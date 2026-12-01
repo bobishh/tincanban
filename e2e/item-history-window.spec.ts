@@ -4,7 +4,7 @@ import { createJobSearchWorkspace } from "./support/workspaces"
 const intakeHash = "561c9b1cbaa3e9518d18b6e0555c1f8d4d11d3a9f4198978842489ec0da45958"
 
 for (const width of [390, 1440]) {
-  test(`Given a lead at ${width}px, when inspecting history and copying hashes, then inline history preserves full values after clipboard failure`, async ({ page }, testInfo) => {
+  test(`Given a lead at ${width}px, when inspecting history and copying hashes, then a separate history tab preserves full values after clipboard failure`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
     await page.goto("/")
     await createJobSearchWorkspace(page, "History windows")
@@ -27,10 +27,13 @@ for (const width of [390, 1440]) {
     await intake.getByRole("button", { name: "Copy Hash", exact: true }).click()
     expect(await page.evaluate(() => sessionStorage.getItem("copied-code"))).toBe(intakeHash)
 
-    await expect(detail.getByRole("heading", { name: "History", exact: true })).toBeVisible()
+    await detail.getByRole("tab", { name: "History", exact: true }).click()
+    await expect(detail.getByRole("tab", { name: "History", exact: true })).toHaveAttribute("aria-selected", "true")
     const history = detail.getByRole("region", { name: "Item history", exact: true })
     const entry = history.locator(".item-history-entry").first()
-    const hash = entry.getByRole("group", { name: "Change hash", exact: true })
+    await expect(entry.getByText("Change hash", { exact: true })).toHaveCount(0)
+    await entry.getByRole("button", { name: "Inspect change", exact: true }).click()
+    const hash = history.getByRole("group", { name: "Change hash", exact: true })
     await expect(hash).toBeVisible()
     const fullHash = await hash.locator("code").innerText()
     expect(fullHash).toMatch(/^[a-f0-9]{64}$/)
@@ -47,13 +50,15 @@ for (const width of [390, 1440]) {
     expect(await hash.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
     expect(await history.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
 
+    await history.getByRole("button", { name: "Back to history", exact: true }).click()
     await history.getByRole("button", { name: "Load earlier history", exact: true }).scrollIntoViewIfNeeded()
     const load = await history.getByRole("button", { name: "Load earlier history", exact: true }).boundingBox()
     const last = await history.locator(".item-history-entry").last().boundingBox()
     expect(load!.y).toBeGreaterThanOrEqual(last!.y + last!.height)
     await detail.locator(".scroll-frame-viewport").evaluate(element => { element.scrollTop = 0 })
     await page.screenshot({ path: testInfo.outputPath("history.png"), animations: "disabled" })
-    await expect(detail.locator("summary").filter({ hasText: /^History$/ })).toHaveCount(0)
+    await detail.getByRole("tab", { name: "Overview", exact: true }).click()
+    await expect(history).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath("detail.png"), animations: "disabled" })
   })
 }

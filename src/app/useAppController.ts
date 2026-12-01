@@ -44,7 +44,7 @@ function appUi(core: ReturnType<typeof useAppCore>) {
   const {
     detailDialog, importInput, search, filters, notice, archiveUndo, undoSaving,
     archiveError, historyRestoreSaving, historyRestoreError, historyRestoreNotice, isArchiveOpen,
-    showWorkspaces, showEntitySettings, isEditingBoard,
+    showWorkspaces, boardEditor, isEditingBoard,
     newBoardColumnTitle, boardRef, boardRenderKey, movedItemId, movedColumnId,
     showItemForm, itemFormError, savingItem, editingColumn,
     selectedItemId, editingItemId, itemToMove, showMoveDialog, storageError, quickNoteDraft,
@@ -54,7 +54,7 @@ function appUi(core: ReturnType<typeof useAppCore>) {
   return { state: {
     detailDialog, importInput, search, filters, notice, archiveUndo, undoSaving,
     archiveError, historyRestoreSaving, historyRestoreError, historyRestoreNotice, isArchiveOpen,
-    showWorkspaces, showEntitySettings, isEditingBoard,
+    showWorkspaces, boardEditor, isEditingBoard,
     newBoardColumnTitle, boardRef, boardRenderKey, movedItemId, movedColumnId,
     showItemForm, itemFormError, savingItem, editingColumn,
     selectedItemId, editingItemId, itemToMove, showMoveDialog, storageError, quickNoteDraft,
@@ -179,7 +179,7 @@ function watchWorkspaceReset(core: ReturnType<typeof useAppCore>) {
   watch(() => core.tincanban.activeWorkspace.id, () => {
     core.isEditingBoard.value = false
     core.editingColumn.value = null
-    core.showEntitySettings.value = false
+    core.boardEditor.value = null
     core.showItemForm.value = false
     core.filters.value = { columnId: "", fieldValues: {}, numberRanges: {}, dateRanges: {} }
     core.search.value = ""
