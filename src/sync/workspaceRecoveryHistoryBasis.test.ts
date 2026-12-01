@@ -7,9 +7,11 @@ import type { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transp
 const firstId = "A".repeat(43), secondId = "B".repeat(43), siblingId = "C".repeat(43)
 function source(baselineId: string, state: StoredReceivedHistoryBaseline["state"] = "active") {
   const id = `board:baseline:${baselineId}`
-  return { id, value: { id, workspaceId: "board", state, baselineId,
+  const value: StoredReceivedHistoryBaseline = { id, workspaceId: "board", state, baselineId, stageId: baselineId,
     signedJson: new TextEncoder().encode(JSON.stringify({ payload: { baselineId } })), document: new Uint8Array([1]),
-    pinnedStorage: {} } }
+    expectedSnapshot: null, encryptedObjects: [], createdAt: "2026-12-01T00:00:00.000Z",
+    peerProofs: { version: 1, objects: [{ objectId: firstId, bytes: new Uint8Array([2]) }] } }
+  return { id, value }
 }
 function journal(rows: ReturnType<typeof source>[]) { return { receivedBaselines: rows } as WorkspaceRecoveryJournal }
 function snapshot(baselineId?: string) {
@@ -30,6 +32,11 @@ it("Given a snapshot pointer naming only a different retained row, Then refuse i
 })
 it("Given duplicate candidates for the exact active ID, Then refuse ambiguous original evidence", () => {
   expect(() => recoverySnapshotHistoryBasis(journal([source(secondId), source(secondId)]), snapshot(secondId))).toThrow(/ambiguous|duplicate/i)
+})
+it("Given a locally stored checkpoint without its proofs, Then recovery refuses the active basis", () => {
+  const active = source(secondId)
+  delete active.value.peerProofs
+  expect(() => recoverySnapshotHistoryBasis(journal([active]), snapshot(secondId))).toThrow(/metadata is malformed/i)
 })
 it("Given a raw snapshot with retained historical rows, Then never promote an archival row to its basis", () => {
   expect(recoverySnapshotHistoryBasis(journal([source(firstId)]), snapshot())).toBeUndefined()

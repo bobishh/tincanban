@@ -9,13 +9,15 @@ import type { WorkspaceDocumentV2 } from "../domain/model"
 import { exportApprovedAutomation } from "./automationActivation"
 
 const mocks = vi.hoisted(() => ({ prepare: vi.fn(), resolveContext: vi.fn(), exportAuthorization: vi.fn(),
-  workspaceRole: vi.fn(), admissionAuthority: vi.fn(), assertUnfrozen: vi.fn(async () => {}), freezeKey: vi.fn(async () => "freeze-key"),
+  workspaceRole: vi.fn(), admissionAuthority: vi.fn(), readSigningAuthority: vi.fn(), readOwnerHistory: vi.fn(), assertUnfrozen: vi.fn(async () => {}), freezeKey: vi.fn(async () => "freeze-key"),
   assertHistoryReader: vi.fn(async () => {}), ensureWriter: vi.fn(), savedConfigs: vi.fn() }))
 
 vi.mock("../app/automation", () => ({ prepareAutomationActivation: mocks.prepare }))
 vi.mock("../domain/localSigningContext", () => ({ resolveLocalSigningContext: mocks.resolveContext }))
 vi.mock("../sync/changeAuthorization", () => ({ exportAuthorizationBundle: mocks.exportAuthorization,
-  workspaceRole: mocks.workspaceRole, localWorkspaceAdmissionAuthority: mocks.admissionAuthority }))
+  workspaceRole: mocks.workspaceRole, localWorkspaceAdmissionAuthority: mocks.admissionAuthority,
+  readWorkspaceSigningAuthority: mocks.readSigningAuthority }))
+vi.mock("../sync/receivedHistoryBaselineRepository", () => ({ readOwnerHistorySnapshot: mocks.readOwnerHistory }))
 vi.mock("../sync/replicaCredentialFreeze", () => ({ assertReplicaCredentialsUnfrozen: mocks.assertUnfrozen,
   replicaCredentialFreezeKey: mocks.freezeKey }))
 vi.mock("./automationInstanceClient", () => ({ assertAutomationKeyHistorySupported: mocks.assertHistoryReader }))
@@ -57,7 +59,8 @@ function fixture() {
     grant: { payload: { grantId: "grant-1", accessEpoch: 7 } }, bindings: { boardId: "board-1" },
     initial: { document: "AQ", authorization: { authority: { currentOwner: { personId: profile.identity.personId,
       certificates: [{ signature: "prepared-leaf" }] } } }, chat: null } }
-  return { profile, doc, config, host, authority, packet }
+  const scopeAuthoritySnapshot = { genesis: { signature: "signed-workspace-genesis", payload: { workspaceId: doc.id } } }
+  return { profile, doc, config, host, authority, packet, scopeAuthoritySnapshot }
 }
 
 function readyMocks(state: Fixture) {
@@ -65,6 +68,8 @@ function readyMocks(state: Fixture) {
   mocks.ensureWriter.mockImplementation(async (_app: unknown, config: unknown) => config)
   mocks.workspaceRole.mockResolvedValue("owner")
   mocks.admissionAuthority.mockResolvedValue(state.authority)
+  mocks.readSigningAuthority.mockReset().mockResolvedValue({ invalid: false, authority: { scopeAuthoritySnapshot: state.scopeAuthoritySnapshot } })
+  mocks.readOwnerHistory.mockReset().mockResolvedValue(undefined)
   mocks.exportAuthorization.mockResolvedValue({ version: 1, records: [], authority: state.authority.authority })
   mocks.prepare.mockImplementation(async (input: Record<string, unknown>) => {
     const factory = input.signingContext as ((purpose: string, binding: Record<string, string | number>) => Promise<unknown>) | undefined
@@ -128,9 +133,11 @@ describe("automation activation signing boundary", () => {
     expect(mocks.assertHistoryReader).not.toHaveBeenCalled()
   })
 
-  it("Given an admitted native owner, When exporting approval, Then pass live context factory and full owner certificate evidence", async () => {
+  it("Given an admitted native owner, When exporting approval, Then pass live context factory, owner certificates and signed checkpoint", async () => {
     const state = fixture()
     readyMocks(state)
+    const checkpoint = { signedJson: "checkpoint-signature", document: "checkpoint-document", proofs: [] }
+    mocks.readOwnerHistory.mockResolvedValue(checkpoint)
     const worker = { origin: "https://worker.example.test", integrationId: "legacy-route", definitionId: "typed-definition",
       personId: "worker-person", identityPublicKey: "worker-public", deviceId: "worker-device",
       devicePublicKey: "worker-device-public", deviceCertificate: { signature: "worker-cert" } }
@@ -138,7 +145,10 @@ describe("automation activation signing boundary", () => {
       name: "Job intake", type: "job-intake", typeVersion: 1, parameters: { sources: ["email"] },
     })
     expect(JSON.parse(result)).toMatchObject({ definition: { payload: { id: "typed-definition" } },
-      initial: { authorization: { authority: { currentOwner: { certificates: expect.arrayContaining([{ signature: "prepared-leaf" }]) } } } } })
+      initial: { scopeAuthoritySnapshot: state.scopeAuthoritySnapshot, history: checkpoint,
+        authorization: { authority: { currentOwner: { certificates: expect.arrayContaining([{ signature: "prepared-leaf" }]) } } } } })
+    expect(mocks.readSigningAuthority).toHaveBeenCalledWith(state.doc.id)
+    expect(mocks.readOwnerHistory).toHaveBeenCalledWith(state.doc.id, expect.any(Function))
     expect(mocks.workspaceRole).toHaveBeenCalledWith(state.doc, state.profile)
     expect(mocks.admissionAuthority).toHaveBeenCalledWith(state.doc, state.profile)
     expect(mocks.prepare).toHaveBeenCalledWith(expect.objectContaining({ signingContext: expect.any(Function) }))
