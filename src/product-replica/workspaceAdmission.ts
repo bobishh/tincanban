@@ -316,6 +316,17 @@ function admissionRecords(bundle: IncomingAuthorizationBundle, policy: Admission
   return bundle.version === 1 ? bundle.records : bundle.pages.flat()
 }
 
+function prepareAdmissionAuthority(input: Omit<WorkspaceAdmissionSource, "local" | "remote">, policy: AdmissionPolicy,
+  records: unknown[], documentOwner: string, remoteOwner: string, retained?: WorkspaceAdmissionBase): WorkspaceWriteAuthorityEvidence {
+  const incoming = input.authorization.authority
+  const previous = retained ? JSON.parse(retained.authorityIdentity) as WorkspaceWriteAuthorityEvidence : undefined
+  // The admitted frontier already binds the original owner across a compact root.
+  const genesisPersonId = previous?.genesisOwner.personId ?? (input.receivedBasis ? incoming.genesisOwner.personId : documentOwner)
+  const authorityRecords = previous ? authorityCertificateEvidence(records, [previous.genesisOwner, previous.currentOwner]) : records
+  return policy.prepareWriteEvidence({ incoming, known: input.knownAuthority, records: authorityRecords, genesisPersonId,
+    remoteOwnerPersonId: remoteOwner }) as WorkspaceWriteAuthorityEvidence
+}
+
 function admitDocuments(input: Omit<WorkspaceAdmissionSource, "local" | "remote">, policy: AdmissionPolicy,
   local: Automerge.Doc<WorkspaceDocumentV2> | undefined, remote: Automerge.Doc<WorkspaceDocumentV2>,
   evaluate: AdmissionEvaluator, loadMs: number, retained?: WorkspaceAdmissionBase): WorkspaceAdmissionResult {
@@ -325,13 +336,8 @@ function admitDocuments(input: Omit<WorkspaceAdmissionSource, "local" | "remote"
   // This port already has an authenticated local proof journal. Native parses
   // the new or affected records in evaluateTail, after removing retained proofs.
   const incomingRecords = admissionRecords(bundle, policy, Boolean(retained))
-  const previousAuthority = retained ? JSON.parse(retained.authorityIdentity) as WorkspaceWriteAuthorityEvidence : undefined
-  const authorityRecords = previousAuthority
-    ? authorityCertificateEvidence(incomingRecords, [previousAuthority.genesisOwner, previousAuthority.currentOwner])
-    : incomingRecords
-  const authority = policy.prepareWriteEvidence({ incoming: bundle.authority, known: input.knownAuthority,
-    records: authorityRecords, genesisPersonId: input.receivedBasis ? bundle.authority.genesisOwner.personId : local?.ownerPersonId ?? remote.ownerPersonId,
-    remoteOwnerPersonId: remote.ownerPersonId }) as WorkspaceWriteAuthorityEvidence
+  const authority = prepareAdmissionAuthority(input, policy, incomingRecords, local?.ownerPersonId ?? remote.ownerPersonId,
+    remote.ownerPersonId, retained)
   // The full raw union is the evaluator's evidence source. It includes hashes
   // already known locally so late authority evidence can reclassify them.
   const merged = local ? Automerge.merge(local, remote) : remote
