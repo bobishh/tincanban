@@ -8,9 +8,12 @@ import { chatDraft } from "../ui/chatDrafts"
 import { conversationRoots, MAX_REFERENCES, MAX_MENTIONS, type Anchor, type MessageContext } from "../chat/context"
 
 const messageMarkdown = shallowRef<Component>()
-void import("./MarkdownContent.vue").then(module => { messageMarkdown.value = module.default }, () => {
-  // Saved messages remain readable while the formatter is unavailable.
-})
+void (import("./MarkdownContent.vue") as Promise<{ default: Component }>).then(
+  module => { messageMarkdown.value = module.default },
+  () => {
+    // Saved messages remain readable while the formatter is unavailable.
+  },
+)
 
 interface ChatMessage {
   id: string
