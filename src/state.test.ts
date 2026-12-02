@@ -605,8 +605,7 @@ describe("Repository-backed state and projections (Requirement 1.8)", () => {
     ])
 
     expect(tincanban.workspace.items.map(item => item.title.split(" — ")[0])).toEqual(expect.arrayContaining(["Concurrent A", "Concurrent B"]))
-    const reopened = await new WorkspaceStorage({ changes: new Map(), proofs: new Map(), receipts: new Map(),
-      snapshots: new Map(), workspaces: new Map(), personalRoots: new Map() }).loadWorkspaceDoc(workspaceId)
+    const reopened = await new WorkspaceStorage(new Map()).loadWorkspaceDoc(workspaceId)
     const titles = Object.values(reopened!.doc.entities)
       .filter(isItem)
       .map(entity => entity.title)

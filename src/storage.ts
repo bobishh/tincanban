@@ -70,28 +70,9 @@ function checkStorageFailureHook() {
   }
 }
 
-// In-memory backing store for tests or environments without IndexedDB
-type InMemoryStore = {
-  changes: Map<string, StoredChange> // key: `${workspaceId}:${changeHash}`
-  proofs: Map<string, ChangeProof> // key: `${workspaceId}:${changeHash}`
-  receipts: Map<string, TransactionReceipt> // key: `${workspaceId}:${transactionId}`
-  snapshots: Map<string, StoredWorkspaceSnapshot> // key: workspaceId
-  workspaces: Map<string, { id: string; title: string; updatedAt: string }>
-  personalRoots: Map<string, PersonalRootDocumentV1>
-}
-
-const memoryStore: InMemoryStore = {
-  changes: new Map(),
-  proofs: new Map(),
-  receipts: new Map(),
-  snapshots: new Map(),
-  workspaces: new Map(),
-  personalRoots: new Map(),
-}
-
+const memoryPersonalRoots = new Map<string, PersonalRootDocumentV1>()
 
 export class WorkspaceStorage extends StorageTransactionAccess {
-  private inMemory: InMemoryStore
   private personalRootStore: PersonalRootMapStore
   private loadedDocuments = new Map<string, Automerge.Doc<WorkspaceDocumentV2>>()
   protected checkDeltaWrites() { checkStorageFailureHook() }
@@ -99,10 +80,9 @@ export class WorkspaceStorage extends StorageTransactionAccess {
     return withWorkspaceMutation(workspaceId, operation)
   }
 
-  constructor(store = memoryStore) {
+  constructor(personalRoots = memoryPersonalRoots) {
     super()
-    this.inMemory = store
-    this.personalRootStore = new PersonalRootMapStore(store.personalRoots, checkStorageFailureHook)
+    this.personalRootStore = new PersonalRootMapStore(personalRoots, checkStorageFailureHook)
   }
 
   /** Capture a storage-owned workspace basis and keep it live through admission and commit. */
@@ -124,7 +104,6 @@ export class WorkspaceStorage extends StorageTransactionAccess {
     this.delta.forget(workspaceId)
     this.rememberDocument(workspaceId)
     this.forgetReceivedHistory(workspaceId)
-    this.inMemory.snapshots.delete(workspaceId)
   }
 
   private decodeSnapshot(snapshot: StoredWorkspaceSnapshot, reusable?: Automerge.Doc<WorkspaceDocumentV2>) {
@@ -144,13 +123,7 @@ export class WorkspaceStorage extends StorageTransactionAccess {
   }
 
   async listWorkspaceCatalog(): Promise<{ available: WorkspaceMeta[]; archived: WorkspaceMeta[] }> {
-    return partitionCatalog(await this.workspaceRecords())
-  }
-
-  private async workspaceRecords(): Promise<WorkspaceMeta[]> {
-    const records = await readWorkspaceCatalogRecords()
-    this.inMemory.workspaces = new Map(records.map(record => [record.id, record]))
-    return records
+    return partitionCatalog(await readWorkspaceCatalogRecords())
   }
 
   async removeWorkspaceCopy(workspaceId: string): Promise<void> {
@@ -207,14 +180,7 @@ export class WorkspaceStorage extends StorageTransactionAccess {
   private async purgeWorkspaceData(workspaceId: string): Promise<void> {
     this.advanceWorkspaceLifecycle(workspaceId)
     this.delta.forget(workspaceId)
-    this.inMemory.snapshots.delete(workspaceId)
     this.rememberDocument(workspaceId)
-    this.inMemory.workspaces.delete(workspaceId)
-    for (const map of [this.inMemory.changes, this.inMemory.proofs, this.inMemory.receipts]) {
-      for (const key of map.keys()) {
-        if (key.startsWith(`${workspaceId}:`)) map.delete(key)
-      }
-    }
     await deleteWorkspaceJournal(workspaceId)
   }
 
@@ -238,14 +204,16 @@ export class WorkspaceStorage extends StorageTransactionAccess {
     if (this.workspaceCommitUnchanged(prepared.committed, prepared.snapshot,
       prepared.savedCommand ? undefined : command, compactChangeHashes, prepared.causalChanged,
       prepared.checkpointChanged, prepared.incomingProofChanged)) {
-      return this.reuseCommittedWorkspace(workspaceId, prepared.committed, doc)
+      this.rememberDocument(workspaceId, doc)
+      return { proofChanged: false, causalChanged: false }
     }
     const proofChanged = await this.persistWorkspaceState(workspaceId, prepared.snapshot, prepared.committed,
       prepared.previousProofs, authorizations, command, prepared.causalChanged, prepared.checkpointChanged,
       prepared.activeTailChanges, prepared.activeTailBytes, expectedBasis, compactChangeHashes,
       ensureContextCurrent, onPhase)
     // Memory projections advance only after the durable transaction completes.
-    this.rememberCommittedSnapshot(workspaceId, prepared.snapshot, doc)
+    this.delta.forget(workspaceId)
+    this.rememberDocument(workspaceId, doc)
     onPhase?.("completed")
     return { proofChanged, causalChanged: prepared.causalChanged }
   }
@@ -331,18 +299,6 @@ export class WorkspaceStorage extends StorageTransactionAccess {
       ensureContextCurrent, (transaction, id) => this.clearDeltaRows(transaction, id), onPhase)
   }
 
-  private rememberCommittedSnapshot(workspaceId: string, snapshot: StoredWorkspaceSnapshot, doc: Automerge.Doc<WorkspaceDocumentV2>) {
-    this.delta.forget(workspaceId)
-    this.inMemory.snapshots.set(workspaceId, snapshot)
-    this.rememberDocument(workspaceId, doc)
-  }
-
-  private reuseCommittedWorkspace(workspaceId: string, snapshot: StoredWorkspaceSnapshot, doc: Automerge.Doc<WorkspaceDocumentV2>) {
-    this.inMemory.snapshots.set(workspaceId, snapshot)
-    this.rememberDocument(workspaceId, doc)
-    return { proofChanged: false, causalChanged: false }
-  }
-
   async loadWorkspaceDoc(
     workspaceId: string, reusable?: Automerge.Doc<WorkspaceDocumentV2>, trace?: StorageReadTrace,
   ): Promise<LoadedWorkspaceDocument | null> {
@@ -359,8 +315,6 @@ export class WorkspaceStorage extends StorageTransactionAccess {
     // The verified delta chain already opened the saved projection. Additional
     // legacy journal rows still need to be considered when admission was reset.
     const snapshot = incremental?.basis ?? await traceStorageRead(trace, "snapshot-read", () => readWorkspaceSnapshot(workspaceId))
-    if (snapshot && !incremental) this.inMemory.snapshots.set(workspaceId, snapshot)
-
     let doc: Automerge.Doc<WorkspaceDocumentV2> | undefined
     try {
       doc = incremental?.doc
@@ -438,55 +392,39 @@ export class WorkspaceStorage extends StorageTransactionAccess {
         await context.commitWorkspace(current.doc, Automerge.save(current.doc), [], undefined, undefined, undefined, includedHashes)
       } finally { Automerge.free(current.doc) }
     })
-    const prefix = `${workspaceId}:`
-    for (const [key, change] of this.inMemory.changes.entries()) {
-      if (key.startsWith(prefix) && includedHashes.includes(change.changeHash)) this.inMemory.changes.delete(key)
-    }
   }
 
   async listChanges(workspaceId: string): Promise<StoredChange[]> {
-    const prefix = `${workspaceId}:`
-    let results: StoredChange[]
     if (typeof indexedDB !== "undefined") {
       const database = await openWorkspaceJournal()
       const records = await recordsForWorkspace<StoredChange & { id: string }>(database, "changes", workspaceId)
-      results = records.map(record => ({
+      return records.map(record => ({
         workspaceId: record.workspaceId,
         changeHash: record.changeHash,
         bytes: new Uint8Array(record.bytes),
         addedAt: record.addedAt,
       }))
-    } else {
-      results = readLocalJournal(workspaceId).changes.map(item => ({
-        workspaceId: item.workspaceId,
-        changeHash: item.changeHash,
-        bytes: fromBase64Url(item.bytesBase64),
-        addedAt: item.addedAt,
-      }))
     }
-    for (const key of [...this.inMemory.changes.keys()]) if (key.startsWith(prefix)) this.inMemory.changes.delete(key)
-    for (const change of results) this.inMemory.changes.set(`${workspaceId}:${change.changeHash}`, change)
-    return results
+    return readLocalJournal(workspaceId).changes.map(item => ({
+      workspaceId: item.workspaceId,
+      changeHash: item.changeHash,
+      bytes: fromBase64Url(item.bytesBase64),
+      addedAt: item.addedAt,
+    }))
   }
 
   async getReceipt(workspaceId: string, transactionId: string): Promise<TransactionReceipt | null> {
     const key = `${workspaceId}:${transactionId}`
-    const receipt = typeof indexedDB === "undefined"
+    return typeof indexedDB === "undefined"
       ? readLocalJournal(workspaceId).receipts[transactionId] ?? null
       : (await this.readJournalRecord<StoredReceiptRecord>("receipts", key))?.receipt ?? null
-    if (receipt) this.inMemory.receipts.set(key, receipt)
-    else this.inMemory.receipts.delete(key)
-    return receipt
   }
 
   async getProof(workspaceId: string, changeHash: string): Promise<ChangeProof | null> {
     const key = `${workspaceId}:${changeHash}`
-    const proof = typeof indexedDB === "undefined"
+    return typeof indexedDB === "undefined"
       ? readLocalJournal(workspaceId).proofs[changeHash] ?? null
       : (await this.readJournalRecord<StoredProofRecord>("proofs", key))?.proof ?? null
-    if (proof) this.inMemory.proofs.set(key, proof)
-    else this.inMemory.proofs.delete(key)
-    return proof
   }
 
   async getProofs(workspaceId: string): Promise<StoredProofsV1> {
@@ -499,10 +437,6 @@ export class WorkspaceStorage extends StorageTransactionAccess {
         id: `${workspaceId}:${changeHash}`, workspaceId, changeHash, proof,
       }))
     }
-    const prefix = `${workspaceId}:`
-    for (const key of [...this.inMemory.proofs.keys()]) if (key.startsWith(prefix)) this.inMemory.proofs.delete(key)
-    for (const record of records) this.inMemory.proofs.set(record.id, record.proof)
-
     return {
       grants: [],
       certificates: [],

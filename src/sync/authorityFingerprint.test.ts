@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { authorityValidationFingerprint, canonicalAuthorityJson, matchesWorkspaceAdmissionAuthority, workspaceAuthorityFingerprint } from "./authorityFingerprint"
 import type { WorkspaceAuthorityRecord, WorkspaceMeshCredential } from "./peerStore"
 
@@ -15,6 +15,19 @@ const authority = (): WorkspaceAuthorityRecord => ({
   localGrant: { personId: "local", role: "editor" }, ownerHistory: [{ personId: "owner-a", publicKey: "key-a", certificates: [] }],
   catalog: { revocations: [], departures: [], deviceRevocations: [], successionPolicy: { quorum: 1 } },
   scopeAuthoritySnapshot: { genesis: { id: "genesis" }, grants: [], grantIssuers: [], revocations: [], controlTransfers: [] },
+})
+
+it("serializes a workspace's signed values once when ordering many workspace fingerprints", () => {
+  const marker = "untouched-signed-value"
+  const records = Array.from({ length: 16 }, (_, index) => ({ ...credential(), workspaceId: `board-${15 - index}`,
+    localGrant: { signature: "signed", payload: { marker: index === 8 ? marker : "unchanged" } } }))
+  const serialize = vi.spyOn(JSON, "stringify")
+  let visits: number
+  try {
+    workspaceAuthorityFingerprint(records, [])
+    visits = serialize.mock.calls.filter(([value]) => value === marker).length
+  } finally { serialize.mockRestore() }
+  expect(visits).toBe(1)
 })
 
 function fingerprint(c = credential(), a = authority()) {

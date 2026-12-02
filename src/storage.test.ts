@@ -23,6 +23,7 @@ import {
 import type { WorkspaceDocumentV2 } from "./domain/model"
 import { exportWorkspaceBundleV2, readWorkspaceBundleV2 } from "./domain/workspaceBundle"
 import * as journal from "./storageJournal"
+import * as workspaceCatalog from "./storageCatalog"
 import type { WorkspaceDeltaFrontier } from "./workspaceDeltaJournal"
 import { createAdmissionCheckpoint } from "./sync/workspaceAdmissionCheckpoint"
 import { mergeAuthorizationRecords, type WorkspaceChangeAuthorization } from "./sync/workspaceChangeProofStore"
@@ -252,8 +253,7 @@ describe("personal root map writes", () => {
 })
 
 describe("Workspace catalog across browser tabs", () => {
-  const tab = () => new WorkspaceStorage({ changes: new Map(), proofs: new Map(), receipts: new Map(),
-    snapshots: new Map(), workspaces: new Map(), personalRoots: new Map() })
+  const tab = () => new WorkspaceStorage(new Map())
 
   async function saveCatalogWorkspace(storage: WorkspaceStorage, id: string, title: string, archivedAt: string | null = null) {
     const loaded = await storage.loadWorkspaceDoc(id)
@@ -280,7 +280,7 @@ describe("Workspace catalog across browser tabs", () => {
     const storage = tab()
     await saveCatalogWorkspace(storage, id, "Available")
     await saveCatalogWorkspace(storage, `${id}-archived`, "Archived", new Date().toISOString())
-    const readRecords = vi.spyOn(storage as never, "workspaceRecords")
+    const readRecords = vi.spyOn(workspaceCatalog, "readWorkspaceCatalogRecords")
 
     const catalog = await storage.listWorkspaceCatalog()
 
@@ -573,8 +573,7 @@ describe("Document & Change-hash persistence (Requirement 1.7)", () => {
       authorizationEvidence: [{ signed: { signature: "verified-proof" } }], dismissedHashes: [], resolvedReviews: [] }
 
     await persistWorkspaceForTest(storage, doc.id, doc, raw, [], undefined, evidence)
-    const reopened = new WorkspaceStorage({ changes: new Map(), proofs: new Map(), receipts: new Map(),
-      snapshots: new Map(), workspaces: new Map(), personalRoots: new Map() })
+    const reopened = new WorkspaceStorage(new Map())
     expect(await reopened.loadCausalEvidence(doc.id)).toEqual(evidence)
 
     setStorageFailureHookForTest(true)
@@ -821,15 +820,8 @@ describe("Document & Change-hash persistence (Requirement 1.7)", () => {
       workspaces: {},
     })
 
-    // Simulate page reload: fresh storage with empty in-memory store
-    const freshStorage = new WorkspaceStorage({
-      changes: new Map(),
-      proofs: new Map(),
-      receipts: new Map(),
-      snapshots: new Map(),
-      workspaces: new Map(),
-      personalRoots: new Map(),
-    })
+    // Simulate page reload with an empty personal-root cache
+    const freshStorage = new WorkspaceStorage(new Map())
 
     // Should be able to load changes, proofs, receipts, and personal root from persistent backing
     const changes = await freshStorage.listChanges("ws_reload")

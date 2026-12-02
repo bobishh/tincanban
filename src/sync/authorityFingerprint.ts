@@ -20,10 +20,9 @@ export function workspaceAuthorityFingerprint(
     delete security.updatedAt
     return normalizeAuthorityDefaults(security)
   })
-  return canonicalJson({
-    credentials: canonicalSort(credentialState),
-    authorities: canonicalSort(authorityState),
-  })
+  const credentialsJson = sortedCanonical(credentialState).map(record => record.json).join(",")
+  const authoritiesJson = sortedCanonical(authorityState).map(record => record.json).join(",")
+  return `{"authorities":[${authoritiesJson}],"credentials":[${credentialsJson}]}`
 }
 
 /** Empty optional collections carry no grants, revocations, or prior owners. */
@@ -34,8 +33,8 @@ function normalizeAuthorityDefaults(security: Record<string, unknown>) {
     for (const key of ["departures", "deviceRevocations", "revocations", "ownershipTransfers", "successionVotes", "successionClaims"]) {
       if (Array.isArray(catalog[key]) && catalog[key].length === 0) delete catalog[key]
     }
-    security.catalog = normalizeCertificateSets(catalog)
-    if (Object.keys(security.catalog as object).length === 0) delete security.catalog
+    if (Object.values(catalog).some(value => value !== undefined)) security.catalog = catalog
+    else delete security.catalog
   }
   const scope = security.scopeAuthoritySnapshot
   if (scope && typeof scope === "object" && !Array.isArray(scope)) {
@@ -56,8 +55,8 @@ export class AuthorityFingerprintTracker {
   }
 }
 
-function canonicalSort(values: unknown[]): unknown[] {
-  return values.sort((left, right) => canonicalJson(left).localeCompare(canonicalJson(right)))
+function sortedCanonical(values: unknown[]) {
+  return values.map(value => ({ value, json: canonicalJson(value) })).sort((left, right) => left.json.localeCompare(right.json))
 }
 
 /** Omit unsigned undefined fields; certificate sets sort, while signed payloads retain their exact structure. */
@@ -68,7 +67,7 @@ export function normalizeCertificateSets<T>(value: T): T {
   if ("signature" in record && "payload" in record) return value
   return Object.fromEntries(Object.entries(record).filter(([, item]) => item !== undefined).map(([key, item]) => [key,
     Array.isArray(item) && (key === "certificates" || key === "ownerCertificates")
-      ? canonicalSort((item as unknown[]).slice()) : normalizeCertificateSets(item)])) as T
+      ? sortedCanonical(item as unknown[]).map(record => record.value) : normalizeCertificateSets(item)])) as T
 }
 
 export function canonicalAuthorityJson(value: unknown): string {
