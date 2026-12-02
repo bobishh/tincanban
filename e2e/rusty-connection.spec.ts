@@ -315,6 +315,7 @@ test("Given a phone reopens a cached board, when Rusty is delayed or unreachable
     await mobile.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })))
     await expect(freshness).toHaveText("Checking Rusty…")
     await expect(failedCheck).toBeVisible()
+    await expect(dialog.locator(".mesh-connection-summary")).toContainText("Checking sync")
     gate.resolve()
     await expect(freshness).toHaveText(/^Rusty checked \d{2}:\d{2}$/)
     await expect(failedCheck).toHaveCount(0)

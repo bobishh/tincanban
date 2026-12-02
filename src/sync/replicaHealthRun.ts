@@ -34,9 +34,8 @@ export async function recordReplicaHealth(config: PrivateReplicaConfig, statuses
 function beginReplicaCheck(statuses: Ref<Record<string, ReplicaHealth>>, key: string): number | undefined {
   const previous = statuses.value[key]
   const lastSyncedAt = previous?.lastSyncedAt
-  if (previous?.phase !== "error" && previous?.phase !== "paused") {
-    statuses.value = { ...statuses.value, [key]: { phase: "syncing", lastSyncedAt } }
-  }
+  statuses.value = { ...statuses.value, [key]: previous?.phase === "error" || previous?.phase === "paused"
+    ? { ...previous, retrying: true } : { phase: "syncing", lastSyncedAt } }
   return lastSyncedAt
 }
 function recordReplicaFailure(config: PrivateReplicaConfig, statuses: Ref<Record<string, ReplicaHealth>>,

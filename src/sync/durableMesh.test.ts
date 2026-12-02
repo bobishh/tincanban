@@ -971,6 +971,27 @@ describe("DurableMesh peer catalog gossip", () => {
     await mesh.dispose()
   })
 
+  it("Given a mesh status read is still pending, when several updates arrive, then read the current authority once more after the in-flight read", async () => {
+    const first = Promise.withResolvers<never[]>()
+    const listWorkspaceCredentials = vi.fn(async () => []).mockReturnValueOnce(first.promise)
+    const listWorkspaceAuthorities = vi.fn(async () => [{ workspaceId: "updated-board" }]).mockResolvedValueOnce([])
+    const onChange = vi.fn()
+    const mesh = new DurableMesh({ transport: {} as never, workspace: {} as never, workspaceStore: {} as never,
+      getProfile: async () => ({ identity: { personId: "owner" }, device: { deviceId: "device" } } as never),
+      store: { listWorkspaceCredentials, listWorkspaceAuthorities, listPeers: async () => [] } as never, onChange,
+    })
+    const pending = [meshHooks(mesh).notify(), meshHooks(mesh).notify(), meshHooks(mesh).notify()]
+    try {
+      expect(listWorkspaceCredentials).toHaveBeenCalledOnce()
+    } finally {
+      first.resolve([])
+      await Promise.all(pending)
+      await mesh.dispose()
+    }
+    expect(listWorkspaceCredentials).toHaveBeenCalledTimes(2)
+    expect(onChange).toHaveBeenLastCalledWith([], [], [], [], expect.stringContaining("updated-board"))
+  })
+
   it("Given a session whose receive loop hangs, when publish fails and a replacement connects, then stale cleanup cannot evict the replacement", async () => {
     let rejectSnapshot!: (error: Error) => void
     let resolveOldAccept!: (stream: never) => void

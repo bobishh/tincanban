@@ -2,7 +2,7 @@ import { ref } from "vue"
 import { expect, test } from "vitest"
 import { RustyResponseError } from "@meta-uber/mesh-replication/rusty-replica"
 import { recordReplicaHealth } from "./replicaHealthRun"
-import { replicaKey, replicaStatus, type ReplicaHealth } from "./replicationHealth"
+import { replicaKey, replicaStatus, replicationPresence, type ReplicaHealth } from "./replicationHealth"
 import type { BlindReplicaConfig } from "./blindReplication"
 import { clearMeshTrace, meshTraceSnapshot } from "./meshTrace"
 
@@ -91,9 +91,11 @@ test("Given a visible Rusty timeout, when a retry waits for inventory, then keep
   const inventory = Promise.withResolvers<boolean>()
   const retry = recordReplicaHealth(config, statuses, () => inventory.promise, () => true)
   const pendingStatus = replicaStatus(config, statuses.value[key], Date.now())
+  const pendingPresence = replicationPresence("offline", [config], statuses.value, config.workspaceId, Date.now())
   inventory.resolve(true)
   await retry
   expect(pendingStatus).toBe("Timed out")
+  expect(pendingPresence).toBe("reconnecting")
   expect(replicaStatus(config, statuses.value[key], Date.now())).toBe("Synced")
 })
 

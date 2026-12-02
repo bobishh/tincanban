@@ -1,6 +1,5 @@
-import { listPendingWorkspaceDepartures } from "../storageWorkspaceDeparture"
 import { type LocalProfile} from "../domain/identity"
-import type { DeviceCertificate, WorkspaceGrant } from "../domain/model"
+import type { DeviceCertificate } from "../domain/model"
 import { MeshNetworkError, isMeshNetworkFailure, meshNetworkConnection as networkConnection, meshNetworkIO as networkIO } from "@meta-uber/mesh-transport"
 import { meshIngressBudgetProfile } from "../iroh"
 import { BrowserMeshDialScheduler, BrowserMeshOutgoingHandshake, BrowserMeshSessions } from "@meta-uber/mesh-runtime"
@@ -13,9 +12,8 @@ import { type WorkspaceMeshCredential, type WorkspacePeerRecord } from "./peerSt
 import { workspaceAuthorityFingerprint } from "./authorityFingerprint"
 import type { SyncConnection, SyncNode } from "./transport"
 import { type LiveWorkspaceSync, type PeerHistoryBaselineDescriptor} from "./workspaceSet"
-import { DurableMeshBase, MeshDialCancelled, MeshNodeRestart, CAUSAL_WRITE_ADMISSION_CAPABILITY, uniqueCertificates, ownershipTransfers, successionPolicy, successionVotes, successionClaims, ownerAuthorities, revocations, isGrantRevoked,
-  departures, hasLeftWorkspace, deviceRevocations, isDeviceRevoked,
-  type MeshPeerView, type MeshSuccessionView, type SessionEntry } from "./durableMeshBase"
+import { DurableMeshBase, MeshDialCancelled, MeshNodeRestart, CAUSAL_WRITE_ADMISSION_CAPABILITY, uniqueCertificates, ownershipTransfers, successionPolicy, successionVotes, successionClaims, ownerAuthorities, revocations,
+  departures, hasLeftWorkspace, deviceRevocations, type MeshSuccessionView, type SessionEntry } from "./durableMeshBase"
 import { DurableMeshHandshake } from "./durableMeshHandshake"
 import { participantWorkspaceSession } from "./participantWorkspaceStore"
 import type { ArchiveObjectReadBinding } from "@meta-uber/mesh-replication/history-archive"
@@ -36,6 +34,8 @@ export class DurableMeshSessions extends DurableMeshHandshake {
   private readonly workspacePublishTasks = new Map<string, Promise<void>>()
   private readonly dirtyWorkspacePublishes = new Set<string>()
   private authorityReadFailure = 0
+  private statusRead?: Promise<void>
+  private statusDirty = false
   private readonly dialRoutes = new MeshDialRouteSelector({
     connected: (workspaceId, deviceId) => this.hasDeviceSession(workspaceId, deviceId),
     trace: (event, detail) => this.trace(event, detail),
@@ -472,30 +472,6 @@ export class DurableMeshSessions extends DurableMeshHandshake {
     return cleanClose || networkFailure
   }
 
-  async views(workspaceId?: string): Promise<MeshPeerView[]> {
-    return (await this.store.listPeers(workspaceId)).map(peer => {
-      const payload = (peer.advertisement as WorkspaceMemberBundle | undefined)?.advertisement?.payload
-      const online = this.runtimeState?.connectedDevices(peer.workspaceId).includes(peer.deviceId) ?? false
-      return {
-        workspaceId: peer.workspaceId, personId: peer.personId, deviceId: peer.deviceId, role: peer.role,
-        endpoint: peer.endpoint, lastSeen: peer.lastSeen, revokedAt: peer.revokedAt,
-        online,
-        ...(payload?.deviceName ? { deviceName: payload.deviceName } : {}),
-        ...(payload?.userAgent ? { userAgent: payload.userAgent } : {}),
-      }
-    })
-  }
-
-  async revokedWorkspaceIds(credentials?: WorkspaceMeshCredential[], profile?: LocalProfile): Promise<string[]> {
-    profile ??= await this.options.getProfile()
-    const result: string[] = (await listPendingWorkspaceDepartures()).filter(entry => entry.personId === profile.identity.personId && !entry.resumed)
-      .map(entry => entry.workspaceId)
-    for (const credential of credentials ?? await this.store.listWorkspaceCredentials()) {
-      if (hasLeftWorkspace(credential, profile.identity.personId, credential.localGrant as WorkspaceGrant | undefined) || isDeviceRevoked(credential, profile.identity.personId, profile.device.deviceId) || isGrantRevoked(credential, profile.identity.personId, credential.localGrant as WorkspaceGrant | undefined)) result.push(credential.workspaceId)
-    }
-    return [...new Set(result)]
-  }
-
   async successionViews(credentials?: WorkspaceMeshCredential[]): Promise<MeshSuccessionView[]> {
     const result: MeshSuccessionView[] = []
     for (const credential of credentials ?? await this.store.listWorkspaceCredentials()) {
@@ -517,7 +493,22 @@ export class DurableMeshSessions extends DurableMeshHandshake {
     return result
   }
 
-  protected async notify() {
+  protected notify(): Promise<void> {
+    this.statusDirty = true
+    return this.statusRead ??= this.drainStatus()
+  }
+
+  private async drainStatus() {
+    try {
+      do {
+        this.statusDirty = false
+        try { await this.publishStatus() }
+        catch (error) { if (!this.statusDirty) throw error }
+      } while (this.statusDirty)
+    } finally { this.statusRead = undefined }
+  }
+
+  private async publishStatus() {
     const workspaces = [...new Set([...this.sessions.values()].map(entry => entry.workspaceId))]
     const [peers, credentials, authorityResult, profile] = await Promise.all([
       this.views(), this.store.listWorkspaceCredentials(),

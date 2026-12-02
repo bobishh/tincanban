@@ -1,7 +1,8 @@
 import type { BlindReplicaConfig } from "./blindReplication"
 export type BoardReplicaRead = { phase: "checked"; checkedAt: number } | { phase: "catching-up" | "unavailable" }
 export type BoardFreshness = BoardReplicaRead | { phase: "unknown" | "checking" | "overdue" }
-export type ReplicaHealth = { phase: "syncing" | "catching-up" | "synced" | "paused" | "error"; lastSyncedAt?: number; error?: string; errorKind?: "unavailable" | "timeout" | "server" | "access" | "response" }
+export type ReplicaHealth = { phase: "syncing" | "catching-up" | "synced" | "paused" | "error"; lastSyncedAt?: number; retrying?: boolean;
+  error?: string; errorKind?: "unavailable" | "timeout" | "server" | "access" | "response" }
 export type ConnectionPresence = "connected" | "reconnecting" | "offline" | "empty"
 export const replicaConfirmationLifetime = 45_000
 export const replicaKey = (config: Pick<BlindReplicaConfig, "origin" | "scopeId">) => `${config.origin}/${config.scopeId}`
@@ -30,7 +31,8 @@ export function replicationPresence(device: ConnectionPresence, configs: BlindRe
   const states = active.map(config => replicaStatus(config, health[replicaKey(config)], now))
   if (!states.length) return device
   if (confirmedPoll || states.includes("Synced")) return "connected"
-  if (device === "reconnecting" || states.some(state => state === "Syncing" || state === "Catching up" || state === "Not checked")) return "reconnecting"
+  if (device === "reconnecting" || active.some(config => health[replicaKey(config)]?.retrying) ||
+      states.some(state => state === "Syncing" || state === "Catching up" || state === "Not checked")) return "reconnecting"
   return "offline"
 }
 

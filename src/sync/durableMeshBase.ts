@@ -14,6 +14,7 @@ import { startPersistentNode } from "./persistentNode"
 import type { SyncAcceptor, SyncConnection, SyncNode, SyncTransport} from "./transport"
 import { publishGossipPacket, type LiveWorkspaceSync, type WorkspaceReplica, type WorkspaceSetStore } from "./workspaceSet"
 import { revocations } from "./workspaceCredentialCatalog"
+import { listPendingWorkspaceDepartures } from "../storageWorkspaceDeparture"
 export { assertRequiredMeshCapabilities, CAUSAL_WRITE_ADMISSION_CAPABILITY } from "../iroh"
 export { departures, deviceRevocations, meshCatalog, ownerAuthorities, ownershipTransfers, revocations,
   successionClaims, successionPolicy, successionVotes } from "./workspaceCredentialCatalog"
@@ -310,6 +311,31 @@ export abstract class DurableMeshBase {
     const list = (this.store as PeerStore & { listPeerInstances?: PeerStore["listPeerInstances"] }).listPeerInstances
     const peers = list ? await list.call(this.store, workspaceId) : await (this.store as PeerStore & { listPeers?: PeerStore["listPeers"] }).listPeers?.call(this.store, workspaceId) ?? []
     return this.activeWorkspaceIds === undefined ? peers : peers.filter(peer => this.activeWorkspaceIds!.has(peer.workspaceId))
+  }
+
+  async views(workspaceId?: string): Promise<MeshPeerView[]> {
+    return (await this.store.listPeers(workspaceId)).map(peer => {
+      const payload = (peer.advertisement as WorkspaceMemberBundle | undefined)?.advertisement?.payload
+      return {
+        workspaceId: peer.workspaceId, personId: peer.personId, deviceId: peer.deviceId, role: peer.role,
+        endpoint: peer.endpoint, lastSeen: peer.lastSeen, revokedAt: peer.revokedAt,
+        online: this.hasDeviceSession(peer.workspaceId, peer.deviceId),
+        ...(payload?.deviceName ? { deviceName: payload.deviceName } : {}),
+        ...(payload?.userAgent ? { userAgent: payload.userAgent } : {}),
+      }
+    })
+  }
+
+  async revokedWorkspaceIds(credentials?: WorkspaceMeshCredential[], profile?: LocalProfile): Promise<string[]> {
+    profile ??= await this.options.getProfile()
+    const result = (await listPendingWorkspaceDepartures()).filter(entry => entry.personId === profile.identity.personId && !entry.resumed)
+      .map(entry => entry.workspaceId)
+    for (const credential of credentials ?? await this.store.listWorkspaceCredentials()) {
+      const grant = credential.localGrant as WorkspaceMemberGrant | undefined
+      if (hasLeftWorkspace(credential, profile.identity.personId, grant) || isDeviceRevoked(credential, profile.identity.personId, profile.device.deviceId) ||
+          isGrantRevoked(credential, profile.identity.personId, grant)) result.push(credential.workspaceId)
+    }
+    return [...new Set(result)]
   }
 
   protected report(stage: string, error: unknown) {
