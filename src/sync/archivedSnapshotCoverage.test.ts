@@ -1,7 +1,7 @@
 import { expect, test } from "vitest"
 import { buildArchiveIndex, type ArchiveObjectStore } from "@meta-uber/mesh-replication/history-archive"
 import { sha256Base64Url } from "../domain/identity"
-import { archiveContainsHead } from "./archivedSnapshotCoverage"
+import { archiveContainsAdmittedChange, archiveContainsHead } from "./archivedSnapshotCoverage"
 
 test("Given a signed archive lists a quarantined change, when checking whether it covers an incoming head, then require an admitted original", async () => {
   const context = { workspaceId: "workspace", historyEpoch: 1, indexId: "catalogue" }
@@ -23,6 +23,7 @@ test("Given a signed archive lists a quarantined change, when checking whether i
     entries.push({ key: `change/${hash}`, objectId })
   }
   const root = await buildArchiveIndex(context, entries, store)
-  await expect(archiveContainsHead({ context, root }, hashes[0]!, store.read)).resolves.toBe(false)
-  await expect(archiveContainsHead({ context, root }, hashes[1]!, store.read)).resolves.toBe(true)
+  await expect(archiveContainsHead({ context, root }, hashes[0]!, store.read)).resolves.toBe(true)
+  await expect(archiveContainsAdmittedChange({ context, root }, hashes[0]!, store.read)).resolves.toBe(false)
+  await expect(archiveContainsAdmittedChange({ context, root }, hashes[1]!, store.read)).resolves.toBe(true)
 })

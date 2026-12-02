@@ -9,14 +9,23 @@ export type HistoryCatalogue = { context: ArchiveTreeContext; root: ArchiveIndex
 type Checkpoint = { workspaceId: string; baselineId: string; genesisHash: string; sourceHeads: string[]; archive: HistoryCatalogue;
   previousBaselineId: string | null; scopeAuthority?: { genesis: unknown } }
 
-/** A listed original covers an incoming head only if Native admitted that original. */
-export async function archiveContainsHead(catalogue: HistoryCatalogue, hash: string, read: ArchiveObjectStore["read"]): Promise<boolean> {
+async function findArchivedChange(catalogue: HistoryCatalogue, hash: string, read: ArchiveObjectStore["read"]) {
   const key = `change/${hash}`
   const { entries } = await readArchiveIndex(catalogue.context, catalogue.root, {
     read, async write() { throw new Error("Archive proofs are read only") },
   }, { prefix: key, limit: 1 })
-  const entry = entries[0]
-  if (entry?.key !== key) return false
+  return entries.find(entry => entry.key === key)
+}
+
+/** Peers prove the local original remains present in the archive when adopting a baseline. */
+export async function archiveContainsHead(catalogue: HistoryCatalogue, hash: string, read: ArchiveObjectStore["read"]): Promise<boolean> {
+  return Boolean(await findArchivedChange(catalogue, hash, read))
+}
+
+/** Advancing a storage cursor without admission requires the original admitted decision. */
+export async function archiveContainsAdmittedChange(catalogue: HistoryCatalogue, hash: string, read: ArchiveObjectStore["read"]): Promise<boolean> {
+  const entry = await findArchivedChange(catalogue, hash, read)
+  if (!entry) return false
   const limit = 256 * 1024
   const bytes = await read(entry.objectId, limit, { ...catalogue.context, objectKind: "record", partIndex: 0, partCount: 1 })
   if (!bytes || bytes.length > limit || await sha256Base64Url(bytes) !== entry.objectId) return false
@@ -106,6 +115,6 @@ async function checkCatalogue(checkpoint: Checkpoint, missing: Set<string>, read
   const signedHeads = new Set(checkpoint.sourceHeads)
   for (const hash of missing) {
     guard()
-    if (signedHeads.has(hash) || await archiveContainsHead(checkpoint.archive, hash, read)) missing.delete(hash)
+    if (signedHeads.has(hash) || await archiveContainsAdmittedChange(checkpoint.archive, hash, read)) missing.delete(hash)
   }
 }
