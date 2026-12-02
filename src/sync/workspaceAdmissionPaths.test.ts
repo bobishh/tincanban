@@ -123,3 +123,47 @@ it("Given large authorized text history, When expanded operations exceed availab
     expect(() => importWorkspaceHistory(input, policy as never)).toThrow(/Only owners and editors can rename/)
   } finally { decode.mockRestore(); Automerge.free(doc) }
 })
+
+it("Given many encoded changes, when admission indexes their operations, then decode each change before fetching the next", async () => {
+  let doc = Automerge.from<WorkspaceDocumentV2>(createWorkspaceDoc("bounded-index", "Board", "owner", "blank"))
+  doc = Automerge.change(doc, draft => { draft.title = "First title" })
+  doc = Automerge.change(doc, draft => { draft.title = "Second title" })
+  const bytes = Automerge.save(doc)
+  const changes = Automerge.getChangesMetaSince(doc, [])
+  const owner = { personId: "owner", publicKey: "public-key", certificates: [] }
+  const authority = { genesisOwner: owner, currentOwner: owner, genesisEpoch: 1, currentEpoch: 1,
+    ownershipTransfers: [], successionClaims: [], revocations: [], deviceRevocations: [], departures: [] }
+  const policy = { authorizationRecordPages: () => [], prepareWriteEvidence: () => authority,
+    evaluateCausalAdmission: () => ({ decisions: changes.map(change => ({ hash: change.hash,
+      status: { type: "admitted", role: "owner" } })), verifiedAuthorizations: [], authorizedDocument: bytes }) }
+  const original = await vi.importActual<typeof Automerge>("@automerge/automerge/slim")
+  const instrumented = new Set<ReturnType<typeof Automerge.getBackend>>()
+  const restore: Array<() => void> = []
+  let retainedBytes: Uint8Array | undefined
+  const backend = vi.spyOn(Automerge, "getBackend").mockImplementation((document) => {
+    const backend = original.getBackend(document)
+    if (!instrumented.has(backend)) {
+      instrumented.add(backend)
+      const read = backend.getChangeByHash.bind(backend)
+      const get = vi.spyOn(backend, "getChangeByHash").mockImplementation(hash => {
+        if (retainedBytes) throw new Error("An encoded change is still retained")
+        const change = read(hash)
+        retainedBytes = change ?? undefined
+        return change
+      })
+      restore.push(() => get.mockRestore())
+    }
+    return backend
+  })
+  const decode = vi.spyOn(Automerge, "decodeChange").mockImplementation(change => {
+    if (change === retainedBytes) retainedBytes = undefined
+    return original.decodeChange(change)
+  })
+  try {
+    const input = { workspaceId: doc.id, remote: bytes, authorization: { version: 1 as const, records: [], authority }, knownAuthority: null, now: 1 }
+    const result = importWorkspaceHistory(input, policy as never)
+    expect(result.authorizedHeads).toEqual(Automerge.getHeads(doc))
+    expect(result.admittedHashes).toHaveLength(3)
+    expect(retainedBytes).toBeUndefined()
+  } finally { decode.mockRestore(); backend.mockRestore(); restore.forEach(release => release()); Automerge.free(doc) }
+})

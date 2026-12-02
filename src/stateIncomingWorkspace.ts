@@ -154,13 +154,14 @@ async function persistPreparedWorkspace(
         admissionCheckpoint: admission.admissionCheckpoint },
     )
     if (documentChanged) traceNewRemoteChanges(id, merged, local)
+    // Bind exact replay to this durable revision before its notification starts
+    // other work such as automatic history capture.
+    await rememberIncomingPacket(packet, merged, storage, admission.credentialFingerprint, profile, admission,
+      transaction.capturedBaselineId).catch(() => undefined)
     if (documentChanged || proofChanged || causalChanged) {
       transferred = stateRuntime.activeDoc?.id === id
       await publishCommittedWorkspace(id, merged, storage)
     }
-    // Optional cache maintenance follows durable success and cannot reject that success.
-    await rememberIncomingPacket(packet, merged, storage, admission.credentialFingerprint, profile, admission,
-      transaction.capturedBaselineId).catch(() => undefined)
   } finally {
     releaseReceivedDocuments(remote, local, merged, transferred)
   }

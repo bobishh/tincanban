@@ -423,9 +423,12 @@ type ChangeIndex = Map<string, ReturnType<typeof Automerge.getChangesMetaSince>[
 function indexDocumentOperations(merged: Automerge.Doc<WorkspaceDocumentV2>, changesByHash: ChangeIndex) {
   // Expanding a large text history duplicates every operation in JavaScript.
   // The full before/after permission check below needs no expanded history.
-  const boundedChanges = [...changesByHash.values()].filter(change => change.maxOp - change.startOp + 1 <= 32_768)
-    .map(change => Automerge.getBackend(merged).getChangeByHash(change.hash)!)
-  const { targetsByHash, objectParents } = indexAdmissionOperations(boundedChanges)
+  const backend = Automerge.getBackend(merged)
+  function* boundedChanges() {
+    for (const change of changesByHash.values())
+      if (change.maxOp - change.startOp + 1 <= 32_768) yield backend.getChangeByHash(change.hash)!
+  }
+  const { targetsByHash, objectParents } = indexAdmissionOperations(boundedChanges())
   // Existing map IDs retain their original parent even if their large creation
   // change was omitted. Missing/deleted objects still use the full check.
   const entitiesId = Automerge.getObjectId(merged.entities)

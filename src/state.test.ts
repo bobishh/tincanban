@@ -666,6 +666,38 @@ describe("Repository-backed state and projections (Requirement 1.8)", () => {
     } finally { remember.mockRestore() }
   })
 
+  it("Given an admitted peer update, when its replay cache is still settling, then notify other board work after the cache can read the durable revision", async () => {
+    const app = useTincanban(), base = app.getActiveDoc()!, profile = app.getCurrentProfile()!
+    const branch = await executeCommand(Automerge.clone(base), { kind: "renameWorkspace", title: "Admitted peer title" }, profile)
+    if (!branch.ok) throw new Error(branch.error.message)
+    const bundle = await exportAuthorizationBundle(Automerge.save(base), profile)
+    bundle.records.push(...await prepareLocalChangeAuthorizations(branch.value.newDoc, profile, [branch.value.receipt.changeHash]))
+    const cacheStarted = Promise.withResolvers<void>(), finishCache = Promise.withResolvers<void>()
+    const incomingReuse = await import("./stateIncomingReuse")
+    const remember = vi.spyOn(incomingReuse, "rememberIncomingPacket").mockImplementationOnce(async () => {
+      cacheStarted.resolve()
+      await finishCache.promise
+    })
+    const notify = vi.fn(), stop = app.subscribeLocalChanges(notify)
+    const merging = app.mergeAuthorizedWorkspace(base.id, Automerge.save(branch.value.newDoc), bundle)
+    try {
+      await Promise.race([cacheStarted.promise, merging])
+      const saved = await new WorkspaceStorage().loadWorkspaceDoc(base.id)
+      expect(saved?.doc.title).toBe("Admitted peer title")
+      if (saved) Automerge.free(saved.doc)
+      expect(notify).not.toHaveBeenCalled()
+      finishCache.resolve()
+      await merging
+      expect(notify).toHaveBeenCalledExactlyOnceWith(base.id)
+    } finally {
+      finishCache.resolve()
+      await merging.catch(() => undefined)
+      stop()
+      remember.mockRestore()
+      Automerge.free(branch.value.newDoc)
+    }
+  })
+
   it("Given a fully verified cached packet, When a local delta advances history and the same peer packet repeats, Then the local edit remains and history is not replayed", async () => {
     const app = useTincanban()
     await createLeadFixture(app, { company: "Before local delta", role: "Engineer", status: "lead" })
