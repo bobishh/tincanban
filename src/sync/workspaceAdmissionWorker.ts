@@ -8,7 +8,7 @@ import { WorkspaceBoundaryPendingError } from "../workspaceAvailability"
 
 const scope = globalThis as unknown as {
   onmessage: ((event: MessageEvent<WorkspaceAdmissionRequest>) => void) | null
-  postMessage(response: WorkspaceAdmissionResponse): void
+  postMessage(response: WorkspaceAdmissionResponse, transfer?: Transferable[]): void
 }
 const ready = Promise.all([initializeAutomerge(), policyInit()])
 void ready.then(
@@ -41,7 +41,10 @@ async function handleAdmission(request: WorkspaceAdmissionRequest) {
     response = { id, error: error instanceof Error ? error.message : String(error) }
     if (error instanceof WorkspaceBoundaryPendingError) response.boundaryPending = true
   }
-  scope.postMessage(response)
+  const bytes = "result" in response ? response.result.authorizedDocument : undefined
+  const buffer = bytes?.buffer
+  if (buffer instanceof ArrayBuffer && bytes?.byteLength === buffer.byteLength) scope.postMessage(response, [buffer])
+  else scope.postMessage(response)
 }
 
 function handleHistoryImport(request: Extract<WorkspaceAdmissionRequest, { kind: "import" }>) {

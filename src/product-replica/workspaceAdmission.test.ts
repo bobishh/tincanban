@@ -46,6 +46,7 @@ test.each(["unchanged", "reordered certificates", "reordered certificates for on
       if (scenario === "unchanged" || scenario === "reordered certificates" || scenario === "owner proof metadata") {
         const result = receive()
         expect(result.admittedHashes).toEqual([oldHash!, newHash!].sort())
+        expect(result.authorizedDocument).toBe(plan.authorizedDocument)
         expect(extension).toHaveBeenCalledOnce()
         expect(full).not.toHaveBeenCalled()
         expect(result.profile).toMatchObject({ evaluatedChanges: 1, reusedChanges: 1 })

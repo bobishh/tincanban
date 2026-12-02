@@ -397,7 +397,8 @@ function admissionResult(plan: AdmissionPlan, verifiedInputs: WorkspaceChangeAut
   const pendingHashes = plan.decisions.filter(decision => decision.status.type === "pending").map(decision => decision.hash)
   const verifiedAuthorizations = retainedWireRecords ? plan.verifiedAuthorizations
     : restoreVerifiedWireRecords(verifiedInputs, plan.verifiedAuthorizations)
-  const authorizedDocument = new Uint8Array(plan.authorizedDocument)
+  const authorizedDocument = plan.authorizedDocument instanceof Uint8Array
+    ? plan.authorizedDocument : Uint8Array.from(plan.authorizedDocument)
   let authorizedHeads: string[]
   if (!quarantinedHashes.length && !pendingHashes.length && plan.decisions.length === neededHashes.length) {
     authorizedHeads = Automerge.getHeads(merged)
