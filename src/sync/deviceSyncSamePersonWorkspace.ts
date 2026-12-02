@@ -18,7 +18,8 @@ import { createPeerHistoryObjectReader, workspaceSet, type PeerHistoryObjectRead
 import { createEnrollmentHistoryAuthorizationGuard } from "./enrollmentHistoryAuthorization"
 import { isPeerHistoryFrame, readPeerHistoryRequestOrPairing } from "./peerHistoryTransport"
 import { createEnrollmentHistoryReader } from "./enrollmentHistoryReader"
-import { awaitEnrollmentAcknowledgement, enrollmentRejection } from "./enrollmentAcknowledgement"
+import { awaitEnrollmentAcknowledgement, awaitEnrollmentHandoffConfirmation, enrollmentRejection,
+  sendEnrollmentHandoffConfirmation } from "./enrollmentAcknowledgement"
 import { peerStore } from "./peerStore"
 import type { SyncConnection, SyncNode } from "./transport"
 import type { DurableMesh } from "./durableMesh"
@@ -172,8 +173,7 @@ export async function completeEnrollmentApproval(connection: SyncConnection, rep
   await historyGuard()
   await ack.send(encodePairingFrame("enroll-complete", secret, new Uint8Array()))
   await ack.closeSend()
-  const confirmation = await connection.acceptStream()
-  decodePairingFrame(await confirmation.read(), "mesh-handoff-confirmed", secret)
+  await awaitEnrollmentHandoffConfirmation(connection, secret)
 }
 
 export async function receiveSamePersonWorkspaceBootstrap(context: EnrollmentContext, run: number, node: SyncNode,
@@ -237,9 +237,7 @@ export async function receiveApprovedIdentityWorkspace(input: WorkspaceTransferS
   await ack.closeSend()
   await awaitEnrollmentAcknowledgement(connection, ack, replica, invite.secret, ensureCurrent)
   await input.handoff?.()
-  const confirmation = await connection.openStream()
-  await confirmation.send(encodePairingFrame("mesh-handoff-confirmed", invite.secret, new Uint8Array()))
-  await confirmation.closeSend()
+  await sendEnrollmentHandoffConfirmation(connection, invite.secret)
   return workspaceId
 }
 

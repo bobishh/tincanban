@@ -1,4 +1,6 @@
 import { decodePairingFrame, encodePairingFrame } from "@meta-uber/mesh-pairing"
+import { MeshNetworkError, meshNetworkIO } from "@meta-uber/mesh-transport"
+import { meshTrace } from "./meshTrace"
 import type { workspaceSet } from "./workspaceSet"
 import type { SyncConnection, DuplexStream } from "./transport"
 
@@ -18,6 +20,29 @@ export async function acknowledgeEnrollmentDecline(connection: SyncConnection, s
   const acknowledgement = await connection.openStream()
   await acknowledgement.send(encodePairingFrame("enroll-ack", secret, new Uint8Array()))
   await acknowledgement.closeSend()
+}
+
+/** Durable enrollment is already acknowledged when the guest starts listening. */
+export async function sendEnrollmentHandoffConfirmation(connection: SyncConnection, secret: string) {
+  try {
+    const confirmation = await connection.openStream()
+    await confirmation.send(encodePairingFrame("mesh-handoff-confirmed", secret, new Uint8Array()))
+    await confirmation.closeSend()
+  } catch (error) {
+    if (!(error instanceof MeshNetworkError)) throw error
+    meshTrace("enrollment.handoff.confirmation-unavailable", { side: "guest", reason: error.message }, "warn")
+    await connection.close().catch(() => undefined)
+  }
+}
+
+export async function awaitEnrollmentHandoffConfirmation(connection: SyncConnection, secret: string) {
+  try {
+    const confirmation = await meshNetworkIO(connection.acceptStream())
+    decodePairingFrame(await meshNetworkIO(confirmation.read()), "mesh-handoff-confirmed", secret)
+  } catch (error) {
+    if (!(error instanceof MeshNetworkError)) throw error
+    meshTrace("enrollment.handoff.confirmation-unavailable", { side: "host", reason: error.message }, "warn")
+  }
 }
 
 export function enrollmentDecline(bytes: Uint8Array) {

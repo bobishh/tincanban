@@ -49,6 +49,24 @@ const enrollmentInvitation = async (): Promise<DeviceEnrollmentInvitation> => {
 }
 
 describe("enrollment history transport recovery", () => {
+  it("keeps enrollment complete when the old connection closes after the signed acknowledgement", async () => {
+    const secret = "handoff-secret"
+    const frame = encodePairingFrame("enroll-ack", secret, new Uint8Array([1]))
+    const ack = { ...stream(async () => frame), readPairingOrRawPrefix: async () => frame }
+    const acceptStream = vi.fn().mockResolvedValueOnce(ack)
+      .mockRejectedValueOnce(new Error("Pairing connection closed during handoff"))
+    const replica = { servePeerHistoryBaselineRead: async () => false, servePeerHistoryDocumentRead: async () => false,
+      servePeerHistoryObjectRead: async () => false, serveProofPage: async () => false,
+      resolveProofs: async (bytes: Uint8Array) => bytes, receive: vi.fn(async () => {}) }
+    const connection = { acceptStream, openStream: vi.fn(), close: vi.fn() }
+
+    await expect(completeEnrollmentApproval(connection, replica as never, "phone-device", secret,
+      async () => {}, {} as never, "Rejected")).resolves.toBeUndefined()
+
+    expect(replica.receive).toHaveBeenCalledOnce()
+    expect(ack.send).toHaveBeenCalledWith(encodePairingFrame("enroll-complete", secret, new Uint8Array()))
+  })
+
   it.each(["reply", "request header"])("Given an approved enrollment, when one history %s stream is reset, then serve its fresh retry and finish acknowledgement on the same connection", async failureStage => {
     const secret = "history-retry-secret"
     const history = new TextEncoder().encode(`tincanban-peer-history-v1\n${JSON.stringify({ version: 1,

@@ -15,7 +15,7 @@ import { createPeerHistoryObjectReader, workspaceSet, type PeerHistoryObjectRead
 import { createEnrollmentHistoryReader } from "./enrollmentHistoryReader"
 import { createEnrollmentHistoryAuthorizationGuard } from "./enrollmentHistoryAuthorization"
 import { acknowledgeEnrollmentDecline, awaitEnrollmentAcknowledgement, awaitEnrollmentDeclineAcknowledgement,
-  enrollmentDecline, rejectEnrollment, sendEnrollmentRejection } from "./enrollmentAcknowledgement"
+  enrollmentDecline, rejectEnrollment, sendEnrollmentHandoffConfirmation, sendEnrollmentRejection } from "./enrollmentAcknowledgement"
 export { sendEnrollmentRejection } from "./enrollmentAcknowledgement"
 import { peerStore } from "./peerStore"
 import type { WorkspaceGrant } from "../domain/model"
@@ -497,9 +497,7 @@ async function receiveEnrollmentApproval(context: EnrollmentContext, run: number
   })
   await context.handoffNode("Enrollment finished")
   await context.durableMesh!.waitUntilListening()
-  const confirmation = await connection.openStream()
-  await confirmation.send(encodePairingFrame("mesh-handoff-confirmed", invite.secret, new Uint8Array()))
-  await confirmation.closeSend()
+  await sendEnrollmentHandoffConfirmation(connection, invite.secret)
   context.state.step.value = "enroll-guest-done"
   traceEnrollment(invite, "guest", "completed", run, { workspaces: ids.length })
   clearPairingLocation()
