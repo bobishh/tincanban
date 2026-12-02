@@ -17,6 +17,7 @@ import { withLocalStateWriteLock } from "../localStateLock"
 import { assertReplicaCredentialsUnfrozen, replicaCredentialFreezeKey } from "../sync/replicaCredentialFreeze"
 import { privateReplicaBinding } from "../sync/privateReplicaBinding"
 import { parseAutomationMeshConnection, type AutomationMeshConnection } from "../domain/automationMeshConnection"
+import { withWorkspaceAuthorityRaceRetry } from "./workspaceAuthorityRetry"
 
 type ApprovedGrant = LegacyAutomationGrant
 type RenewalBinding = {
@@ -125,11 +126,8 @@ export async function exportApprovedAutomation(tincanban: ReturnType<typeof useT
     await requireDraftAuthority()
     return { packet, storage }
   }
-  const { packet, storage } = await draftApproval().catch(error => {
-    if (!(error instanceof SigningAuthorityChangedError)) throw error
-    // Nothing has been persisted yet. Start again with fresh owner evidence.
-    return draftApproval()
-  })
+  // Nothing has been persisted yet. A retry takes fresh owner evidence.
+  const { packet, storage } = await withWorkspaceAuthorityRaceRetry(draftApproval, verifyOwnerDevice)
   await ensureCurrent()
   if (renewal && !standing) requireLegacyRenewal(renewal, packet.grant)
   if (config?.historicalContentKeyVariants) {

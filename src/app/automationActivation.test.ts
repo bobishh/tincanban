@@ -97,6 +97,29 @@ describe("automation activation signing boundary", () => {
     mocks.savedConfigs.mockReset()
   })
 
+  it("retries an interrupted authority read before writing an approval once", async () => {
+    const state = fixture()
+    readyMocks(state)
+    mocks.workspaceRole.mockResolvedValueOnce("owner")
+      .mockRejectedValueOnce(new Error("Workspace authority changed during access validation. Retry."))
+
+    await expect(exportApprovedAutomation(state.host as never, state.config, "{}")).resolves.toBeTruthy()
+    expect(mocks.prepare).toHaveBeenCalledTimes(2)
+    expect(state.host.executeCommandAsync).toHaveBeenCalledOnce()
+  })
+
+  it("rejects approval if the refreshed workspace authority no longer authorizes the owner", async () => {
+    const state = fixture()
+    readyMocks(state)
+    mocks.workspaceRole.mockResolvedValueOnce("owner")
+      .mockRejectedValueOnce(new Error("Workspace authority changed during access validation. Retry."))
+      .mockResolvedValueOnce("visitor")
+
+    await expect(exportApprovedAutomation(state.host as never, state.config, "{}"))
+      .rejects.toThrow("Only the current workspace owner")
+    expect(state.host.executeCommandAsync).not.toHaveBeenCalled()
+  })
+
   it("Given a pending credential transition, When exporting Worker access, Then refuse before reading board state or executing an approval", async () => {
     const state = fixture()
     readyMocks(state)
