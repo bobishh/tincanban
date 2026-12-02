@@ -31,7 +31,8 @@ try {
     await Promise.race([delay(100), stopped.then(() => { throw new Error("The Iroh test relay exited before startup") })])
   }
 
-  const child = spawn(command, args, { stdio: "inherit", env: { ...process.env, TINCANBAN_E2E_IROH_RELAY_ORIGIN: origin } })
+  const child = spawn(command, args, { stdio: "inherit", env: { ...process.env,
+    TINCANBAN_E2E_IROH_RELAY_ORIGIN: origin, VITE_IDENTITY_IROH_RELAY_ORIGIN: origin } })
   const [code] = await once(child, "exit")
   process.exitCode = code ?? 1
 } finally {

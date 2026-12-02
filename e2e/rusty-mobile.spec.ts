@@ -29,6 +29,11 @@ test("Given a portal-enrolled phone, when desktop refreshes and publishes the Id
   const portal = await page.context().newPage()
   const { browser, context: phoneContext } = await launchRelayPhone(playwright)
   const phone = await phoneContext.newPage()
+  const publicIrohHosts = new Set<string>()
+  for (const context of [portal.context(), phoneContext]) context.on("request", request => {
+    const host = new URL(request.url()).hostname.replace(/\.$/u, "")
+    if (/(?:^|\.)iroh\.(?:link|network)$/u.test(host)) publicIrohHosts.add(host)
+  })
   page.setDefaultTimeout(30_000)
   portal.setDefaultTimeout(30_000)
   phone.setDefaultTimeout(30_000)
@@ -87,6 +92,8 @@ test("Given a portal-enrolled phone, when desktop refreshes and publishes the Id
     await invite.waitFor({ state: "visible", timeout: 30_000 })
     const inviteUrl = await invite.getAttribute("href")
     expect(inviteUrl).toContain("kind=device-enrollment")
+    const relayUrl = new URLSearchParams(new URL(inviteUrl!, identityOrigin).hash.slice(1)).get("issuerRelayUrl")
+    expect(relayUrl && new URL(relayUrl).origin).toBe(process.env.TINCANBAN_E2E_IROH_RELAY_ORIGIN)
     await phone.goto(inviteUrl!)
     const connect = phone.locator("section.dialog.ui-stack").filter({ has: phone.getByRole("heading", { name: "Connect this device", exact: true }) })
     await connect.getByRole("button", { name: "Request connection", exact: true }).click()
@@ -114,6 +121,9 @@ test("Given a portal-enrolled phone, when desktop refreshes and publishes the Id
     await expect(phone.getByLabel("Workspace role: owner")).toBeVisible()
     const phoneBeforeBootstrap = await localIdentityWorkspaceState(phone)
     expect(Object.keys(phoneBeforeBootstrap.workspaceReferences).length).toBeGreaterThan(0)
+    // A verified owner offer can record how the board arrived independently of pairing.
+    const retainedReferences = Object.entries(phoneBeforeBootstrap.workspaceReferences).map(([id, reference]) =>
+      [id, reference.grantHash === "genesis" ? { ...reference, grantHash: expect.stringMatching(/^(genesis|import)$/) } : reference] as const)
 
     // Add my device reuses the phone's already-authorized Identity key. It transfers
     // only this active workspace and its existing Rusty storage access.
@@ -134,7 +144,7 @@ test("Given a portal-enrolled phone, when desktop refreshes and publishes the Id
     expect(phoneAfterBootstrap.devicePublicKey).toBe(phoneBeforeBootstrap.devicePublicKey)
     expect(phoneAfterBootstrap.certificateSignature).toBe(phoneBeforeBootstrap.certificateSignature)
     expect(phoneAfterBootstrap.rootId).toBe(phoneBeforeBootstrap.rootId)
-    for (const [workspaceId, reference] of Object.entries(phoneBeforeBootstrap.workspaceReferences)) {
+    for (const [workspaceId, reference] of retainedReferences) {
       expect(phoneAfterBootstrap.workspaceReferences[workspaceId]).toEqual(reference)
     }
     await join.getByRole("button", { name: "Close", exact: true }).click()
@@ -160,12 +170,8 @@ test("Given a portal-enrolled phone, when desktop refreshes and publishes the Id
     expect(phoneAfterIdentitySync.devicePublicKey).toBe(phoneBeforeBootstrap.devicePublicKey)
     expect(phoneAfterIdentitySync.certificateSignature).toBe(phoneBeforeBootstrap.certificateSignature)
     expect(phoneAfterIdentitySync.rootId).toBe(phoneBeforeBootstrap.rootId)
-    for (const [workspaceId, reference] of Object.entries(phoneBeforeBootstrap.workspaceReferences)) {
-      // An owner offer records the verified local catalog reference as imported.
-      // Workspace identity and visibility survive; ownership is checked separately.
-      expect(phoneAfterIdentitySync.workspaceReferences[workspaceId]).toEqual({
-        ...reference, grantHash: expect.stringMatching(/^(genesis|import)$/),
-      })
+    for (const [workspaceId, reference] of retainedReferences) {
+      expect(phoneAfterIdentitySync.workspaceReferences[workspaceId]).toEqual(reference)
     }
 
     await expect(phone.getByLabel("Workspace role: owner")).toBeVisible()
@@ -221,6 +227,7 @@ test("Given a portal-enrolled phone, when desktop refreshes and publishes the Id
     await phone.getByRole("button", { name: "Sync", exact: true }).click()
     await phonePanel.getByRole("button", { name: "Sync now", exact: true }).click()
     await expect(phone.locator(".mesh-member .participant-avatar-photo")).toHaveAttribute("src", source!, { timeout: 30_000 })
+    expect([...publicIrohHosts]).toEqual([])
     await phone.screenshot({ path: info.outputPath("rusty-and-photo-on-phone.png") })
   } finally {
     await phoneContext.close()
