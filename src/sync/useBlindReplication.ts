@@ -65,7 +65,8 @@ export function useBlindReplication(tincanban: App) {
   const { busy: actionBusy, protect, syncNow: requestSyncNow } = createPrivateReplicaUserActions(
     () => Promise.all([delivery.currentPass(), history.pending()]), () => runtime.captureSession(tincanban.activeWorkspace.id),
     () => delivery.deliverFull(true), () => { void scheduleHistory(identity, session) }, delivery.releaseReservation,
-    () => history.pending() ?? Promise.resolve())
+    () => history.pending() ?? Promise.resolve(),
+    () => state.archiving.value ? Promise.resolve() : delivery.checkBoardDuringManualSync(tincanban.activeWorkspace.id))
   isReserved = () => actionBusy.value
   const protectedActions = protect({ ...actions, compactWorkspaceHistory: archiveAndQueueBackup })
   const scheduleOnBoardChange = (intent: { workspaceId: string; changed: boolean }) => {
@@ -104,6 +105,7 @@ function lazyReplicaDelivery(input: Parameters<typeof createPrivateReplicaDelive
   return {
     deliverBoard: intent => invoke(ready => ready.deliverBoard(intent)),
     deliverFull: (duringAction, refreshWorkspaceId) => invoke(ready => ready.deliverFull(duringAction, refreshWorkspaceId)),
+    checkBoardDuringManualSync: id => invoke(ready => ready.checkBoardDuringManualSync(id)),
     currentPass: () => delivery?.currentPass() ?? loading?.then(ready => ready.currentPass(), () => undefined) ?? Promise.resolve(),
     releaseReservation: () => { delivery?.releaseReservation() },
     retire: () => { delivery?.retire() },

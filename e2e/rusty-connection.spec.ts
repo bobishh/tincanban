@@ -365,13 +365,17 @@ test("Given an authorized cached board, when the personal inventory stalls, then
   try {
     await connectFixtureBoard(page, rusty.origin)
     const boardUrl = page.url()
-    const profileScope = await page.evaluate(async origin => {
+    const scopes = await page.evaluate(async origin => {
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
       const { getPrivateReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
       const configs = await getPrivateReplicaConfigurations((await bootstrapIdentity()).identity.personId)
-      return configs.find(config => config.purpose === "identity" && config.origin === origin)?.scopeId
+      return {
+        profile: configs.find(config => config.purpose === "identity" && config.origin === origin)?.scopeId,
+        board: configs.find(config => config.purpose !== "identity" && config.origin === origin)?.scopeId,
+      }
     }, rusty.origin)
-    expect(profileScope).toBeTruthy()
+    expect(scopes.profile).toBeTruthy()
+    expect(scopes.board).toBeTruthy()
 
     const storageState = await context.storageState({ indexedDB: true })
     await addJobSearchLead(page, "Priority update")
@@ -379,7 +383,12 @@ test("Given an authorized cached board, when the personal inventory stalls, then
     await mobileContext.routeWebSocket("**/*", socket => socket.close())
     const mobile = await mobileContext.newPage()
     let pendingProfile: Request | undefined
-    await mobile.route(url => url.origin === rusty.origin && url.pathname === `/v2/scopes/${profileScope}/objects`, async route => {
+    let boardReads = 0
+    await mobile.route(url => url.origin === rusty.origin && url.pathname === `/v2/scopes/${scopes.board}/objects`, async route => {
+      if (route.request().method() === "GET") boardReads++
+      await route.continue()
+    })
+    await mobile.route(url => url.origin === rusty.origin && url.pathname === `/v2/scopes/${scopes.profile}/objects`, async route => {
       if (route.request().method() === "GET") {
         pendingProfile ??= route.request()
         await releaseProfile.promise
@@ -391,7 +400,11 @@ test("Given an authorized cached board, when the personal inventory stalls, then
     await expect(mobile.getByRole("button", { name: "Open Priority update — Engineer", exact: true })).toBeVisible({ timeout: 8_000 })
     await mobile.getByRole("button", { name: "Menu", exact: true }).click()
     await mobile.getByRole("button", { name: "Sync", exact: true }).click()
-    await expect(mobile.getByRole("dialog", { name: "Device sync" }).getByRole("status", { name: "Board freshness" })).toHaveText(/^Rusty checked /)
+    const dialog = mobile.getByRole("dialog", { name: "Device sync" })
+    await expect(dialog.getByRole("status", { name: "Board freshness" })).toHaveText(/^Rusty checked /)
+    const beforeRetry = boardReads
+    await dialog.getByRole("button", { name: "Sync now", exact: true }).click()
+    await expect.poll(() => boardReads, { timeout: 5_000 }).toBeGreaterThan(beforeRetry)
     expect(pendingProfile?.failure()).toBeNull()
   } finally {
     releaseProfile.resolve()

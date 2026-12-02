@@ -104,6 +104,18 @@ export function createReplicaDelivery(host: ReplicaDeliveryHost, backgroundLimit
     return start(duringAction, "full")
   }
 
+  async function checkBoardDuringManualSync(workspaceId: string): Promise<void> {
+    if (!running || !workspaceId) return
+    const session = host.capture()
+    const scoped = pass(session, true)
+    await host.prepare()
+    if (!scoped.canContinue()) return
+    const failures: string[] = []
+    const jobs = host.workspaceJobs(session).filter(job => job.workspaceId === workspaceId && job.selectable)
+    await Promise.all(jobs.map(job => enqueueBinding(scoped, failures, session, job, false)))
+    if (scoped.canContinue() && failures.length) host.report(failures, true)
+  }
+
   function releaseReservation() {
     if (running || !host.canStart(false)) return
     if (followUp.takeRequest()) {
@@ -149,7 +161,7 @@ export function createReplicaDelivery(host: ReplicaDeliveryHost, backgroundLimit
     return task
   }
 
-  return { deliverBoard, deliverFull, releaseReservation, retire, currentPass: () => running ?? Promise.resolve() }
+  return { deliverBoard, deliverFull, checkBoardDuringManualSync, releaseReservation, retire, currentPass: () => running ?? Promise.resolve() }
 }
 
 async function runDeliveryPass(pass: PassContext, session: DeliverySession, boardOnly: boolean) {
@@ -162,8 +174,10 @@ async function runDeliveryPass(pass: PassContext, session: DeliverySession, boar
   const failures: string[] = []
   const started = new Set<string>()
   const inflight = new Set<Promise<void>>()
-  const enqueue = (job: DeliveryJob, background: boolean, follow = false) =>
-    rememberScope(inflight, enqueueBinding(pass, failures, started, session, job, background, follow))
+  const enqueue = (job: DeliveryJob, background: boolean, follow = false) => {
+    started.add(job.key)
+    return rememberScope(inflight, enqueueBinding(pass, failures, session, job, background, follow))
+  }
   const followIds = new Set(pass.changed)
   const foreground = new Set(boardOnly ? pass.requested : [host.activeWorkspaceId(), ...pass.requested])
   pass.requested.clear()
@@ -201,9 +215,8 @@ async function runDeliveryPass(pass: PassContext, session: DeliverySession, boar
   host.report(failures, false)
 }
 
-function enqueueBinding(pass: PassContext, failures: string[], started: Set<string>, session: DeliverySession, job: DeliveryJob,
-  background: boolean, follow: boolean) {
-  started.add(job.key)
+function enqueueBinding(pass: PassContext, failures: string[], session: DeliverySession, job: DeliveryJob,
+  background: boolean, follow = false) {
   const current = () => pass.host.matches(session) && job.available()
   return pass.scheduler.enqueue(job, background, async () => {
     if (!current()) return

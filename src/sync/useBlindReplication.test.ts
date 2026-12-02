@@ -537,6 +537,28 @@ it("Given the full pass is still checking the profile, when the user returns to 
   } finally { profile.resolve(true); freshRead.resolve(true); vi.unstubAllGlobals() }
 })
 
+it("Given the full pass is still checking the profile, when the owner clicks Sync now, then the active board completes a read before the profile returns", async () => {
+  const f = await fixture()
+  await setReplicaPreference(f.personId, f.identity)
+  await setReplicaPreference(f.personId, f.workspace)
+  const profile = Promise.withResolvers<boolean>()
+  const board = Promise.withResolvers<boolean>()
+  runtime.identitySync.mockReturnValueOnce(profile.promise)
+  runtime.workspaceSync.mockResolvedValueOnce(true).mockReturnValueOnce(board.promise)
+  const controller = f.start()
+  let action: Promise<void> | undefined
+  try {
+    await vi.waitFor(() => expect(runtime.identitySync).toHaveBeenCalledOnce())
+    expect(controller.statuses.value[replicaKey(f.workspace)]?.phase).toBe("synced")
+    action = controller.syncNow()
+    await vi.waitFor(() => expect(runtime.workspaceSync).toHaveBeenCalledTimes(2), { timeout: 500 })
+    expect(controller.statuses.value[replicaKey(f.workspace)]?.phase).toBe("syncing")
+    board.resolve(true)
+    await vi.waitFor(() => expect(controller.statuses.value[replicaKey(f.workspace)]?.phase).toBe("synced"))
+    expect(controller.statuses.value[replicaKey(f.identity)]?.phase).toBe("syncing")
+  } finally { profile.resolve(true); board.resolve(true); await action }
+})
+
 it("Given one installed board connection is held, when the active board has another connection, then that connection still syncs", async () => {
   const f = await fixture()
   const other: BlindReplicaConfig = { ...f.workspace, scopeId: `held-${crypto.randomUUID()}` }

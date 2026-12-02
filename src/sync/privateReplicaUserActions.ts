@@ -3,7 +3,8 @@ import type { createPrivateReplicationActions } from "./privateReplicationAction
 
 /** Reserve one user request without disabling controls for background I/O. Drain follows every settlement, including failure. */
 export function createPrivateReplicaUserActions(waitForBackground: () => Promise<unknown>, captureSession: () => () => void,
-  syncNow: () => Promise<void>, afterSync: () => void, onActionSettled: () => void, waitForHistory: () => Promise<unknown>) {
+  syncNow: () => Promise<void>, afterSync: () => void, onActionSettled: () => void, waitForHistory: () => Promise<unknown>,
+  checkActiveBoard: () => Promise<void>) {
   const busy = ref(false)
   function manual<Args extends unknown[], Result>(operation: (...args: Args) => Promise<Result>, drain = true,
     wait: (...args: Args) => Promise<unknown> = waitForBackground) {
@@ -32,10 +33,10 @@ export function createPrivateReplicaUserActions(waitForBackground: () => Promise
       remove: manual(actions.remove),
     }
   }
-  const runSyncNow = manual(async (onChecked?: () => void) => {
+  const runSyncNow = manual<[onChecked?: () => void], void>(async onChecked => {
     await syncNow()
     // Read the completed result before releasing queued background work.
     onChecked?.()
-  }, false)
+  }, false, () => Promise.all([checkActiveBoard(), waitForBackground()]))
   return { busy, protect, syncNow: (onChecked?: () => void) => runSyncNow(onChecked).then(afterSync).finally(onActionSettled) }
 }
