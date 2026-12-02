@@ -139,7 +139,7 @@ export abstract class DurableMeshHandshake extends DurableMeshAuthority {
       workspaceId: credential.workspaceId, genesisOwner, genesisEpoch: 1,
       expectedCurrentOwner: { personId: credential.ownerPersonId, publicKey: credential.ownerPublicKey,
         certificates: credential.ownerCertificates },
-      document: Array.from(bytes),
+      document: bytes,
       ownershipTransfers: ownershipTransfers(credential), successionClaims: successionClaims(credential),
       revocations: revocations(credential),
       deviceRevocations: deviceRevocations(credential).map(value => ({ record: value.record, signer: value.authority })),

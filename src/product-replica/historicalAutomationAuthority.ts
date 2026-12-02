@@ -40,7 +40,7 @@ export function verifyAutomationApprovalIssuer(input: {
   const { authority } = bundle
   const identity = { ...input.identity, certificates: [...input.identity.certificates, ...authority.currentOwner.certificates] }
   const snapshot = { workspaceId: input.workspaceId, genesisOwner: authority.genesisOwner, genesisEpoch: authority.genesisEpoch,
-    expectedCurrentOwner: authority.currentOwner, document: Array.from(input.bytes),
+    expectedCurrentOwner: authority.currentOwner, document: input.bytes,
     ownershipTransfers: authority.ownershipTransfers, successionClaims: authority.successionClaims,
     revocations: authority.revocations, deviceRevocations: authority.deviceRevocations, departures: authority.departures }
   const now = Date.now()
