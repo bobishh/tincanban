@@ -98,6 +98,30 @@ it("Given an uncertain encrypted upload, when local credentials rotate, then ref
   expect((await getPrivateReplicaProgress(owner, selected)).pending).toEqual(pending)
 })
 
+it("keeps another board's uncertain upload intact without decoding it during local progress reads", async () => {
+  const owner = crypto.randomUUID()
+  const other = { ...config, workspaceId: "another-board", scopeId: "another-scope" }
+  await setReplicaPreference(owner, config)
+  await setReplicaPreference(owner, other)
+  const configurations = await getReplicaConfigurations(owner)
+  const active = configurations.find(value => value.scopeId === config.scopeId)!
+  const uploading = configurations.find(value => value.scopeId === other.scopeId)!
+  const progress = await getPrivateReplicaProgress(owner, uploading)
+  const bytes = 1024 * 1024
+  const pending = { requestId: crypto.randomUUID(), hash: token, bytes, object: { version: 1 as const,
+    scopeId: other.scopeId, keyEpoch: 1, nonce: "A".repeat(16), ciphertext: "A".repeat(Math.ceil((bytes + 16) * 4 / 3)) } }
+  await persistPrivateReplicaState(owner, uploading, progress.generation, { ...progress, generation: progress.generation + 1, pending })
+  const decode = globalThis.atob
+  vi.spyOn(globalThis, "atob").mockImplementation(value => {
+    if (value.length >= pending.object.ciphertext.length) throw new Error("Unrelated outbox was decoded")
+    return decode(value)
+  })
+  try {
+    await expect(getPrivateReplicaProgress(owner, active)).resolves.toMatchObject({ cursor: active.cursor })
+    expect((await getPrivateReplicaProgress(owner, uploading)).pending).toEqual(pending)
+  } finally { vi.restoreAllMocks() }
+})
+
 it("Given an uncertain encrypted upload, when only scope policy advances, then rebind progress without replacing ciphertext or request identity", async () => {
   const owner = crypto.randomUUID()
   await setReplicaPreference(owner, config)

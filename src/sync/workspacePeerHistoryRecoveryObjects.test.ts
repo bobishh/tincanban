@@ -2,7 +2,7 @@ import { beforeAll, expect, it, vi } from "vitest"
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb"
 import { BrowserMeshStore } from "@meta-uber/mesh-browser-store"
 import { canonicalizeJson, sha256Base64Url, toBase64Url } from "../domain/identity"
-import { readPeerHistoryRecoveryObject, retainDecodedPeerHistoryRecovery } from "./workspacePeerHistoryRecoveryObjects"
+import { readPeerHistoryRecoveryObject, retainDecodedPeerHistoryRecovery, retainLocalPeerHistoryArchive } from "./workspacePeerHistoryRecoveryObjects"
 
 const encoder = new TextEncoder()
 type DecodedPeerHistory = { journal: { receivedBaselines: Array<{ id: string; value: unknown }> }; auxiliary: Map<string, unknown> }
@@ -79,4 +79,29 @@ it("Given an empty peer-object set, when retaining a peer-only recovery, then pe
   const before = (await store.list<unknown>("records")).length
   await retainDecodedPeerHistoryRecovery(f.personId, f.workspaceId, { journal: { receivedBaselines: [] }, auxiliary: new Map() }, () => {})
   expect((await store.list<unknown>("records")).length).toBe(before)
+})
+
+it("keeps archive writes bounded and retries the same objects after a later transaction fails", async () => {
+  const { personId, workspaceId, baselineId } = await fixture()
+  const objects = new Map(await Promise.all(Array.from({ length: 140 }, async (_, index) => {
+    const bytes = encoder.encode(`archive-part-${index}`)
+    return [await sha256Base64Url(bytes), bytes] as const
+  })))
+  const original = BrowserMeshStore.prototype.updateRecords
+  const writes = vi.spyOn(BrowserMeshStore.prototype, "updateRecords")
+  writes.mockImplementationOnce(function (this: BrowserMeshStore, name, keys, update) {
+    expect(keys.length).toBeGreaterThan(1)
+    expect(keys.length).toBeLessThan(objects.size)
+    return original.call(this, name, keys, update)
+  }).mockRejectedValueOnce(new Error("Archive storage blocked"))
+  try {
+    await expect(retainLocalPeerHistoryArchive(personId, workspaceId, baselineId, objects, () => {}))
+      .rejects.toThrow("Archive storage blocked")
+    const first = objects.entries().next().value!
+    expect(await readPeerHistoryRecoveryObject(personId, workspaceId, baselineId, first[0], () => {})).toEqual(first[1])
+    await retainLocalPeerHistoryArchive(personId, workspaceId, baselineId, objects, () => {})
+    for (const [objectId, bytes] of objects) {
+      expect(await readPeerHistoryRecoveryObject(personId, workspaceId, baselineId, objectId, () => {})).toEqual(bytes)
+    }
+  } finally { writes.mockRestore() }
 })

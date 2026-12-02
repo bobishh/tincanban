@@ -4,7 +4,7 @@ import { withLocalStateWriteLock } from "../localStateLock"
 import { parsePrivateReplicaConfig,parseReplicaConfig } from "./blindReplicaConfig"
 import type { BlindReplicaConfig,PrivateReplicaConfig } from "./blindReplication"
 import { parseReplicaState,type ReplicaState } from "@meta-uber/mesh-replication/replica-engine"
-import { decodeBlindBytes,type BlindObject } from "@meta-uber/mesh-replication/rusty-replica"
+import { blindBytesLength,type BlindObject } from "@meta-uber/mesh-replication/rusty-replica"
 import { privateReplicaBinding } from "./privateReplicaBinding"
 import { parseRustyScopePolicyReceipt } from "../product-replica"
 import { parseReplicaWriterWorkers } from "./replicaWriterWorkersState"
@@ -122,8 +122,8 @@ function parseStoredReplica(value: unknown, cursor: number, lastUploaded: string
   if (pending) {
     const object = pending.object
     if (!object || object.version !== 1 || typeof object.scopeId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(object.scopeId) ||
-      !Number.isSafeInteger(object.keyEpoch) || object.keyEpoch < 1 || decodeBlindBytes(object.nonce).length !== 12 ||
-      decodeBlindBytes(object.ciphertext).length !== pending.bytes + 16) throw new Error("Invalid local encrypted outbox")
+      !Number.isSafeInteger(object.keyEpoch) || object.keyEpoch < 1 || blindBytesLength(object.nonce) !== 12 ||
+      blindBytesLength(object.ciphertext) !== pending.bytes + 16) throw new Error("Invalid local encrypted outbox")
   }
   return state
 }

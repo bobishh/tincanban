@@ -5,6 +5,8 @@ const DATABASE = "tincanban-private-workspace-recovery-v1"
 const STORE = "records"
 const MAX_OBJECTS = 1_048_576
 const MAX_BYTES = 512 * 1024 * 1024
+const MAX_BATCH_OBJECTS = 128
+const MAX_BATCH_BYTES = 1024 * 1024
 const encoder = new TextEncoder(), decoder = new TextDecoder("utf-8", { fatal: true })
 type PeerSource = { version: 1; workspaceId: string; baselineId: string; signedJson: string }
 type CachedPeerObject = { kind: "workspace-peer-history-recovery-object"; version: 1; personId: string; workspaceId: string;
@@ -136,26 +138,43 @@ async function persistPeerRecoveryObjects(personId: string, workspaceId: string,
   ensureCurrent: () => void): Promise<void> {
   ensureCurrent()
   const database = persistence()
+  const batch: Array<{ baselineId: string; objectId: string; bytes: Uint8Array }> = []
+  let batchBytes = 0
   for (const [key, bytes] of auxiliary) {
     if (!key.startsWith("peer-history-object/")) continue
     if (!(bytes instanceof Uint8Array)) throw new Error("Invalid peer history recovery object bytes")
-    const { baselineId, objectId } = peerObjectKey(key)
-    const digest = await sha256Base64Url(bytes)
-    if (digest !== objectId) throw new Error("Peer history archive object hash changed")
-    const storageKey = await keyFor(personId, workspaceId, baselineId, objectId)
+    if (batch.length && (batch.length >= MAX_BATCH_OBJECTS || batchBytes + bytes.byteLength > MAX_BATCH_BYTES)) {
+      await persistBatch()
+      batch.length = 0
+      batchBytes = 0
+    }
+    batch.push({ ...peerObjectKey(key), bytes })
+    batchBytes += bytes.byteLength
+  }
+  if (batch.length) await persistBatch()
+
+  async function persistBatch() {
+    const records = await Promise.all(batch.map(async ({ baselineId, objectId, bytes }) => {
+      const [digest, key] = await Promise.all([sha256Base64Url(bytes), keyFor(personId, workspaceId, baselineId, objectId)])
+      if (digest !== objectId) throw new Error("Peer history archive object hash changed")
+      const value: CachedPeerObject = { kind: "workspace-peer-history-recovery-object", version: 1, personId,
+        workspaceId, baselineId, objectId, digest, bytes }
+      return { key, value }
+    }))
     ensureCurrent()
-    const value: CachedPeerObject = { kind: "workspace-peer-history-recovery-object", version: 1, personId,
-      workspaceId, baselineId, objectId, digest, bytes }
-    await database.updateRecords(STORE, [storageKey], current => {
+    await database.updateRecords(STORE, records.map(record => record.key), current => {
       ensureCurrent()
-      const old = current[0] as CachedPeerObject | undefined
-      if (old === undefined) return { writes: [{ key: storageKey, value }], result: undefined }
-      if (!old || old.kind !== value.kind || old.version !== 1 || old.personId !== personId || old.workspaceId !== workspaceId ||
-          old.baselineId !== baselineId || old.objectId !== objectId || old.digest !== digest ||
-          !(old.bytes instanceof Uint8Array) || old.bytes.length !== bytes.length || old.bytes.some((byte, index) => byte !== bytes[index])) {
-        throw new Error("Immutable peer history recovery object changed")
-      }
-      return { writes: [], result: undefined }
+      const writes: typeof records = []
+      records.forEach((record, index) => {
+        const old = current[index] as CachedPeerObject | undefined
+        const { value } = record
+        if (old === undefined) writes.push(record)
+        else if (!old || old.kind !== value.kind || old.version !== value.version || old.personId !== value.personId ||
+          old.workspaceId !== value.workspaceId || old.baselineId !== value.baselineId || old.objectId !== value.objectId ||
+          old.digest !== value.digest || !(old.bytes instanceof Uint8Array) || old.bytes.length !== value.bytes.length ||
+          old.bytes.some((byte, index) => byte !== value.bytes[index])) throw new Error("Immutable peer history recovery object changed")
+      })
+      return { writes, result: undefined }
     })
     ensureCurrent()
   }

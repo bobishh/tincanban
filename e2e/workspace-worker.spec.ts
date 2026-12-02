@@ -109,6 +109,13 @@ test("Given a large signed peer history, when admission runs, then board control
     }
   })
   await expect.poll(() => page.evaluate(() => (window as unknown as { admissionState: string }).admissionState), { timeout: 60_000 }).toBe("committed")
+  // Keep the tab alive until the resulting automatic archive is durable.
+  // Reloading immediately after commit can cancel a slow capture and hide a stall.
+  await expect.poll(() => page.evaluate(async () => {
+    const { defaultStorage } = await import("/src/storage.ts")
+    const { admissionFixture } = window as unknown as { admissionFixture: { id: string } }
+    return await defaultStorage.readWorkspaceBaselineId(admissionFixture.id)
+  }), { timeout: 60_000 }).toBeTruthy()
   await page.reload()
   // Cold startup restores the accepted history before enabling board controls.
   // Its duration is separate from the menu responsiveness assertion above.
