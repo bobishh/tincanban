@@ -6,7 +6,8 @@ publish = false
 
 [dependencies]
 automerge = "0.12"
-meta-mesh-core = { git = "https://github.com/bobishh/meta-mesh.git", rev = "beb9840c15ca79cbc45f8e3c221b2dcbdf941d3e" }
+base64 = "0.22"
+meta-mesh-core = { git = "https://github.com/bobishh/meta-mesh.git", rev = "0e66ccbbcad1d31d05d78f69aba0ee86b1c4daef" }
 serde_json = "1"
 
 [dev-dependencies]

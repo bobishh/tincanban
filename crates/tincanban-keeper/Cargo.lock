@@ -3735,6 +3735,7 @@ name = "tincanban-authority"
 version = "0.1.0"
 dependencies = [
  "automerge",
+ "base64 0.22.1",
  "meta-mesh-core",
  "serde_json",
 ]

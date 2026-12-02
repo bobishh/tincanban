@@ -11,6 +11,8 @@ use meta_mesh_core::{
 };
 use serde_json::{Value, json};
 
+pub mod public_projection;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TincanbanCandidateAdmission {
     /// Exact signed authorization records verified against the raw candidate.

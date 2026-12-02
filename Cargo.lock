@@ -600,7 +600,7 @@ dependencies = [
 [[package]]
 name = "meta-mesh-core"
 version = "0.1.0"
-source = "git+https://github.com/bobishh/meta-mesh.git?rev=beb9840c15ca79cbc45f8e3c221b2dcbdf941d3e#beb9840c15ca79cbc45f8e3c221b2dcbdf941d3e"
+source = "git+https://github.com/bobishh/meta-mesh.git?rev=0e66ccbbcad1d31d05d78f69aba0ee86b1c4daef#0e66ccbbcad1d31d05d78f69aba0ee86b1c4daef"
 dependencies = [
  "aes-gcm",
  "automerge",
@@ -610,11 +610,13 @@ dependencies = [
  "hkdf",
  "pbkdf2",
  "percent-encoding",
+ "ryu-js",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "time",
  "url",
+ "web-time",
 ]
 
 [[package]]
@@ -939,8 +941,9 @@ name = "tincanban-authority"
 version = "0.1.0"
 dependencies = [
  "automerge",
+ "base64",
  "meta-mesh-core 0.1.0",
- "meta-mesh-core 0.1.0 (git+https://github.com/bobishh/meta-mesh.git?rev=beb9840c15ca79cbc45f8e3c221b2dcbdf941d3e)",
+ "meta-mesh-core 0.1.0 (git+https://github.com/bobishh/meta-mesh.git?rev=0e66ccbbcad1d31d05d78f69aba0ee86b1c4daef)",
  "serde_json",
 ]
 
