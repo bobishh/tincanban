@@ -5,6 +5,55 @@ use std::collections::{HashMap, HashSet};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
+pub struct PublicProjectionFile<'a> {
+    pub sha256: &'a str,
+    pub byte_length: u64,
+    pub media_type: &'a str,
+    pub filename: &'a str,
+}
+
+/// Read the file metadata needed by a storage consumer.
+pub fn public_projection_files(value: &Value) -> Result<Vec<PublicProjectionFile<'_>>, String> {
+    value["files"]
+        .as_array()
+        .ok_or("Public file manifest unavailable")?
+        .iter()
+        .map(|file| {
+            Ok(PublicProjectionFile {
+                sha256: file["sha256"]
+                    .as_str()
+                    .ok_or("Invalid public attachment digest")?,
+                byte_length: file["byteLength"]
+                    .as_u64()
+                    .ok_or("Invalid public file manifest")?,
+                media_type: file["mediaType"]
+                    .as_str()
+                    .ok_or("Invalid public file media type")?,
+                filename: file["fileName"]
+                    .as_str()
+                    .ok_or("Invalid public file name")?,
+            })
+        })
+        .collect()
+}
+
+/// Preserve referenced files even when reading an old or damaged publication record.
+pub fn public_projection_file_digests(value: &Value) -> impl Iterator<Item = &str> {
+    value["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|file| file["sha256"].as_str())
+}
+
+pub fn validate_public_projection_for_board(value: &Value, board_id: &str) -> Result<(), String> {
+    validate_public_projection(value)?;
+    if value["board"]["id"] != board_id {
+        return Err("Publication board ID does not match route".into());
+    }
+    Ok(())
+}
+
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
