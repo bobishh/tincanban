@@ -1433,6 +1433,39 @@ it("Given an active intake participant When publishing a summary Then retain one
   await expect(restored.postSummary("run-1", "Changed content")).rejects.toThrow(/different/i);
 });
 
+it("Given an owner-signed card discussion When the admitted replica is reopened Then read only current Leads without writing the board", async () => {
+  const { owner, automation, packet } = await typedFixture(undefined, true, 2);
+  const { boardId, columns } = packet.bindings;
+  let document = Automerge.load<WorkspaceDocumentV2>(decodeBlindBytes(packet.initial.document));
+  for (const [title, parentId] of [["Interested", columns.lead], ["Already applied", columns.applied!]]) {
+    const added = await executeCommand(document, { kind: "createItem", parentId, title, body: "", values: {} }, owner);
+    if (!added.ok) throw new Error(added.error.message);
+    Automerge.free(document); document = added.value.newDoc;
+  }
+  const room = `${owner.identity.personId}:${boardId}`;
+  const cards = Object.values(document.entities).filter(isItem);
+  const messages = await Promise.all(cards.map(async card => {
+    const payload = { kind: "chat-message", version: 2, workspaceId: room, personId: owner.identity.personId,
+      deviceId: owner.device.deviceId, id: `${owner.device.deviceId}:${crypto.randomUUID()}`,
+      createdAt: new Date().toISOString(), text: "Private comment", revision: 0,
+      context: { references: [{ workspaceScope: room, boardId, itemId: card.id }], mentions: [] } };
+    return { signed: await signEnvelope(owner.privateKeys.devicePrivateKey, payload, owner.device.deviceId),
+      publicKey: owner.identity.publicKey, certificates: [owner.certificate],
+      authority: { publicKey: owner.identity.publicKey, certificates: [owner.certificate] } };
+  }));
+  packet.initial = { ...await ownerSnapshot(document, owner, packet), chat: { version: 2, messages, profiles: [], typing: [] } };
+  Automerge.free(document);
+
+  const replica = await AutomationReplica.activate(packet, automation);
+  const persisted = replica.serialize();
+  const reopened = await AutomationReplica.restore(persisted, automation, async () => {});
+  const context = await reopened.commentedLeads();
+  expect(context).toMatchObject({ workspaceId: packet.workspaceId, ownerPersonId: owner.identity.personId,
+    leads: [{ title: "Interested", cardId: cards.find(card => card.title === "Interested")!.id }] });
+  expect(JSON.stringify(context)).not.toContain("Private comment");
+  expect(reopened.serialize()).toBe(persisted);
+});
+
 it("Given v2 intake without captured page content, when authoring a lead, then labels do not invent original evidence", async () => {
   const data = await typedFixture(undefined, false, 2);
   const replica = await AutomationReplica.activate(data.packet, data.automation);

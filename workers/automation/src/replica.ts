@@ -1,5 +1,6 @@
 import { emptyEmployeeProfile, type EmployeeProfile } from "./jobPriority";
 import { vacancyUrl } from "./vacancyIdentity";
+import { ownerLeadComments } from "./leadDiscussion";
 import { workspaceChatRoomId } from "../../../src/domain/workspaceChatRoom";
 import * as Automerge from "@automerge/automerge/slim";
 import type { Context } from "@opentelemetry/api";
@@ -1133,6 +1134,25 @@ export class AutomationReplica {
           jobUrl: source.observation.jobUrl,
           ...(source.observation.status === "available" ? { company: source.observation.company, title: source.observation.title } : {}) })) })),
       columns: this.bindingsForRuntime() };
+  }
+
+  async commentedLeads() {
+    const owner = this.authority.currentOwner;
+    const boardId = this.bindings.boardId;
+    const currentLeads = this.candidates().filter(card => card.columnId === this.bindings.columns.lead);
+    const document = this.admittedDocument();
+    let room: string;
+    try { room = workspaceChatRoomId(document); }
+    finally { Automerge.free(document); }
+    const comments = await ownerLeadComments(this.chat?.messages ?? [], room, boardId, owner,
+      new Set(currentLeads.map(card => card.cardId)), record => this.assertOwnerDeviceForRuntime({
+        personId: owner.personId, publicKey: owner.publicKey, certificates: record.certificates,
+      }, record.signed.payload.deviceId));
+    return { ownerPersonId: owner.personId, workspaceId: this.workspaceId,
+      leads: currentLeads.flatMap(({ cardId, title, company, role, jobUrl }) => {
+        const commentId = comments.get(cardId);
+        return commentId ? [{ cardId, title, company, role, jobUrl, commentId }] : [];
+      }) };
   }
 
   postSummary(key: string, text: string): Promise<{ messageId: string }> {
