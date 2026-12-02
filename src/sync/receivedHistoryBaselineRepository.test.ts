@@ -1,4 +1,4 @@
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb"
+import { IDBFactory, IDBIndex, IDBKeyRange } from "fake-indexeddb"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import { readFile } from "node:fs/promises"
 import * as Automerge from "@automerge/automerge/slim"
@@ -99,6 +99,22 @@ describe("received history baseline activation", () => {
     await expect(reopened.readStaged()).resolves.toMatchObject({ stageId, state: "staged",
       signedJson: new TextEncoder().encode('{"signed":true}') })
     await expect(f.repository.stage(f.candidate, { ...f.priorSnapshot, savedAt: "stale" })).rejects.toThrow(/changed/i)
+  })
+
+  it("Given retained generations and a pending stage, when checking the pending stage, then return it without materializing the archive", async () => {
+    const f = await setup()
+    await f.repository.stage(f.candidate, f.priorSnapshot)
+    await f.repository.retainCheckpointConflictCandidate("baseline-1")
+    const next = opaqueCandidate(f.candidate.document(), new Uint8Array([2]), "baseline-2")
+    const stageId = await f.repository.stage(next, f.priorSnapshot)
+    const scan = vi.spyOn(IDBIndex.prototype, "getAll")
+    try {
+      const staged = await f.repository.readStaged()
+      expect(staged).toMatchObject({ stageId, baselineId: "baseline-2" })
+      staged!.document.fill(0xff)
+      expect((await f.repository.readStaged())?.document).toEqual(next.document())
+      expect(scan).not.toHaveBeenCalled()
+    } finally { scan.mockRestore() }
   })
 
   it("atomically installs the verified basis while retaining preactivation snapshot and raw evidence", async () => {

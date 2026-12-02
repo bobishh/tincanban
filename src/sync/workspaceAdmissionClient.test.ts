@@ -185,6 +185,49 @@ it("starts the worker before an admission is requested and waits for runtime rea
   await expect(admission).resolves.toEqual(result)
 })
 
+it("Given a finished admission, when the worker stays idle, then release it and restart it for the next board", async () => {
+  const { runWorkspaceAdmission } = await import("./workspaceAdmissionClient")
+  const first = runWorkspaceAdmission(input())
+  const idle = workers[0]!
+  idle.ready()
+  await vi.waitFor(() => expect(idle.requests).toHaveLength(1))
+  idle.reply({ id: idle.requests[0]!.id, result })
+  await expect(first).resolves.toEqual(result)
+
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(idle.terminate).toHaveBeenCalledOnce()
+
+  const next = runWorkspaceAdmission(input())
+  expect(workers).toHaveLength(2)
+  const restarted = workers[1]!
+  restarted.ready()
+  await vi.waitFor(() => expect(restarted.requests).toHaveLength(1))
+  restarted.reply({ id: restarted.requests[0]!.id, result })
+  await expect(next).resolves.toEqual(result)
+})
+
+it("Given new admission arrives before worker retirement, when the old idle deadline passes, then finish the active and queued checks", async () => {
+  const { runWorkspaceAdmission, warmWorkspaceAdmissionWorker } = await import("./workspaceAdmissionClient")
+  const warm = warmWorkspaceAdmissionWorker()
+  const worker = workers[0]!
+  worker.ready()
+  await warm
+  await vi.advanceTimersByTimeAsync(29_000)
+
+  const first = runWorkspaceAdmission(input())
+  const next = runWorkspaceAdmission(input())
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(worker.terminate).not.toHaveBeenCalled()
+  expect(worker.requests).toHaveLength(1)
+  worker.reply({ id: worker.requests[0]!.id, result })
+  await expect(first).resolves.toEqual(result)
+  worker.reply({ id: worker.requests[1]!.id, result })
+  await expect(next).resolves.toEqual(result)
+
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(worker.terminate).toHaveBeenCalledOnce()
+})
+
 it("retries worker initialization after connectivity returns", async () => {
   const { warmWorkspaceAdmissionWorker } = await import("./workspaceAdmissionClient")
   const failedWarmup = warmWorkspaceAdmissionWorker()

@@ -244,7 +244,7 @@ function useWorkspacePolicy(tincanban: ReturnType<typeof useTincanban>, ui: Retu
       getWorkspaceIds: () => tincanban.availableWorkspaces.value.map(item => item.id),
       load: async (all, onActive) => {
         const { loadWorkspaceAccess } = await import("./workspaceAccessLoader")
-        return loadWorkspaceAccess(tincanban, doc, sync, all, onActive)
+        return loadWorkspaceAccess(tincanban, doc, sync, { includeOthers: all, onActive, cancelled: () => cancelled })
       },
       state: { currentRole, currentWorkspaceOwnerId, roleWorkspaceId, workspaceAccess, workspaceAccessErrors } })
   }

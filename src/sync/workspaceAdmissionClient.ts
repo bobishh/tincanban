@@ -19,22 +19,40 @@ let readForegroundWorkspace: (() => string) | undefined
 let promotions = 0
 const admissionDeadlineMs = 60_000
 const workerReadinessDeadlineMs = 15_000
+const workerIdleMs = 30_000
 let onlineWarmupInstalled = false
 let workerReadinessTimer: ReturnType<typeof setTimeout> | undefined
+let workerIdleTimer: ReturnType<typeof setTimeout> | undefined
 
-function failWorker(target: Worker, error: Error) {
-  if (worker !== target) return
-  if (workerReadinessTimer) clearTimeout(workerReadinessTimer)
+function releaseWorker(target: Worker) {
+  clearTimeout(workerReadinessTimer)
+  clearTimeout(workerIdleTimer)
   workerReadinessTimer = undefined
-  rejectReady?.(error)
+  workerIdleTimer = undefined
   rejectReady = undefined
-  worker?.terminate()
+  target.terminate()
   worker = undefined
   workerReady = undefined
   resolveWorkerReady = undefined
+  promotions = 0
+}
+
+function failWorker(target: Worker, error: Error) {
+  if (worker !== target) return
+  rejectReady?.(error)
+  releaseWorker(target)
   if (active) { rejectJob(active, error); active = undefined }
   for (const job of waiting.splice(0)) rejectJob(job, error)
-  promotions = 0
+}
+
+function scheduleIdleRelease(target: Worker) {
+  clearTimeout(workerIdleTimer)
+  workerIdleTimer = undefined
+  if (active || waiting.length) return
+  // The worker has no durable state. Retiring it also releases its WASM memory after heavy admissions.
+  workerIdleTimer = setTimeout(() => {
+    if (worker === target && !active && !waiting.length) releaseWorker(target)
+  }, workerIdleMs)
 }
 
 function admissionWorker(): Worker {
@@ -52,6 +70,7 @@ function admissionWorker(): Worker {
         resolveWorkerReady?.()
         resolveWorkerReady = undefined
         rejectReady = undefined
+        scheduleIdleRelease(target)
       } else failWorker(target, new Error(response.error))
       return
     }
@@ -104,6 +123,7 @@ function dispatchNext(target: Worker) {
       rejectJob(job, error instanceof Error ? error : new Error(String(error)))
     }
   }
+  scheduleIdleRelease(target)
 }
 
 function postPolicyRequest(target: Worker, request: WorkspaceAdmissionRequest): void {

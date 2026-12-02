@@ -151,27 +151,32 @@ function assertPreservedAuthorizations(value: { records?: unknown[] } | undefine
   if (!value || !Array.isArray(value.records)) throw new Error("The received history basis is missing its preserved local authorizations")
 }
 
+function readStagedRow(store: IDBObjectStore, workspaceId: string): Promise<StoredReceivedHistoryBaseline | undefined> {
+  const prefix = `${workspaceId}:staged:`
+  return new Promise((resolve, reject) => {
+    const request = store.openCursor(IDBKeyRange.bound(prefix, `${prefix}\uffff`))
+    request.onerror = () => reject(request.error)
+    request.onsuccess = () => {
+      const cursor = request.result
+      if (!cursor) { resolve(undefined); return }
+      const row = cursor.value as StoredReceivedHistoryBaseline
+      if (row.workspaceId === workspaceId && row.state === "staged") resolve(row)
+      else cursor.continue() // Old checkpoint conflicts can retain their staging key.
+    }
+  })
+}
+
+async function readActiveRow(transaction: IDBTransaction, workspaceId: string) {
+  const snapshot = await requestResult(transaction.objectStore("snapshots").get(workspaceId)) as StoredWorkspaceSnapshot | undefined
+  const id = snapshot?.receivedHistory?.baselineId
+  if (!id) return
+  const row = await requestResult(transaction.objectStore("receivedBaselines").get(`${workspaceId}:baseline:${id}`)) as StoredReceivedHistoryBaseline | undefined
+  if (row?.state === "active" && row.workspaceId === workspaceId && row.baselineId === id) return row
+}
+
 /** Durable two-phase receiver. Staging preserves source bytes; activation is a workspace-journal CAS. */
 class ReceivedHistoryBaselineRepository {
   constructor(readonly workspaceId: string, readonly ensureCurrent: () => void) {}
-
-  async readStored(): Promise<StoredReceivedHistoryBaseline | undefined> {
-    const { workspaceId } = this
-    this.ensureCurrent()
-    const database = await openWorkspaceJournal()
-    const transaction = database.transaction(["receivedBaselines", "snapshots"], "readonly")
-    const done = transactionDone(transaction)
-    const [rows, snapshot] = await Promise.all([
-      requestResult(transaction.objectStore("receivedBaselines").index("workspaceId").getAll(workspaceId)) as Promise<StoredReceivedHistoryBaseline[]>,
-      requestResult(transaction.objectStore("snapshots").get(workspaceId)) as Promise<StoredWorkspaceSnapshot | undefined>,
-    ])
-    await done
-    this.ensureCurrent()
-    const staged = rows.find(row => row.state === "staged")
-    const active = snapshot?.receivedHistory
-      ? rows.find(row => row.baselineId === snapshot.receivedHistory?.baselineId && row.state === "active") : undefined
-    return structuredClone(staged ?? active)
-  }
 
   /** expectedSnapshot must be the exact basis row from readWorkspaceBasisSnapshot, before any activation. */
   async stage(candidate: WasmVerifiedReceivedHistoryBaseline, expectedSnapshot: StoredWorkspaceSnapshot | null,
@@ -226,8 +231,12 @@ class ReceivedHistoryBaselineRepository {
   }
 
   async readStaged(): Promise<StoredReceivedHistoryBaseline | undefined> {
-    const stored = await this.readStored()
-    return stored?.state === "staged" ? stored : undefined
+    this.ensureCurrent()
+    const database = await openWorkspaceJournal()
+    const transaction = database.transaction("receivedBaselines", "readonly")
+    const [row] = await Promise.all([readStagedRow(transaction.objectStore("receivedBaselines"), this.workspaceId), transactionDone(transaction)])
+    this.ensureCurrent()
+    return row
   }
 
   async readActive(): Promise<StoredReceivedHistoryBaseline | undefined> {
@@ -235,19 +244,9 @@ class ReceivedHistoryBaselineRepository {
     this.ensureCurrent()
     const database = await openWorkspaceJournal()
     const transaction = database.transaction(["snapshots", "receivedBaselines"], "readonly")
-    const done = transactionDone(transaction)
-    const snapshot = await requestResult(transaction.objectStore("snapshots").get(workspaceId)) as StoredWorkspaceSnapshot | undefined
-    const stored = snapshot?.receivedHistory
-      ? await requestResult(transaction.objectStore("receivedBaselines").get(`${workspaceId}:baseline:${snapshot.receivedHistory.baselineId}`)) as StoredReceivedHistoryBaseline | undefined
-      : undefined
-    await done
+    const [row] = await Promise.all([readActiveRow(transaction, workspaceId), transactionDone(transaction)])
     this.ensureCurrent()
-    return stored?.state === "active" ? structuredClone(stored) : undefined
-  }
-
-  /** Keep original source and preactivation bytes available for export and restore. */
-  async readArchiveRecord(): Promise<StoredReceivedHistoryBaseline | undefined> {
-    return this.readStored()
+    return row
   }
 
   async readArchiveRecords(): Promise<StoredReceivedHistoryBaseline[]> {
