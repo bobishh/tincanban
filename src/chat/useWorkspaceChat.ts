@@ -5,7 +5,7 @@ import { meshTrace } from "../sync/meshTrace"
 import { bootstrapIdentity } from "../domain/identity"
 import { messageOrderKey, type ChatSnapshot } from "./store"
 import { resolveDisplayNamesWithIdentity } from "./names"
-import { messageAuthor } from "./messageAuthor"
+import { isAutomationMessage, messageAuthor } from "./messageAuthor"
 import { readLocal, writeLocal } from "../localDb"
 import {
   ensureChatProfile,
@@ -102,6 +102,7 @@ function createChatViews(
   })
   const messages = computed(() => [...snapshot.value.messages, ...pending.value].map((message) => ({
     ...message,
+    automated: isAutomationMessage(message),
     name: messageAuthor(message, snapshot.value.profiles, names.value[message.personId] ?? (message.personId === personId.value
       ? identityName.value
       : `Participant · ${message.personId.slice(0, 6)}`)),

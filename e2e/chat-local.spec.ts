@@ -62,6 +62,43 @@ test("Given Markdown cannot load, when a chat message is saved, then its text re
   await expect(restored.getByText(message, { exact: true })).toBeVisible()
 })
 
+test("Given an application summary from admitted automation, when opening its review, then show the draft in chat with a sign-in link", async ({ page }) => {
+  const url = "https://reflux.meta-uber-engineer.dev/workflows/applications/signals/42/job-application"
+  let reviewRequests = 0
+  await page.route(url, route => {
+    reviewRequests++
+    return route.fulfill({ contentType: "text/html", body: "<h1>Application draft</h1>" })
+  })
+  await page.goto("/")
+  await ensureJobSearchWorkspace(page)
+  const chat = await openChat(page)
+  await chat.getByRole("textbox", { name: "Message", exact: true }).fill(`Copied link\n${url}`)
+  await chat.getByRole("button", { name: "Send message" }).click()
+  await expect(chat.getByText("Copied link", { exact: false })).toBeVisible()
+  await expect(chat.getByRole("button", { name: "Review application", exact: true })).toHaveCount(0)
+  await page.evaluate(async (reviewUrl) => {
+    const { useTincanban } = await import("/src/test/stateFixture.ts")
+    const { automationChatFixture } = await import("/src/test/automationChatFixture.testSupport.ts")
+    const { receiveChat } = await import("/src/chat/service.ts")
+    const state = useTincanban(), doc = state.getActiveDoc()!, owner = state.getCurrentProfile()!
+    const board = Object.values(doc.entities).find(entity => entity.kind === "board")!
+    const columns = Object.values(doc.entities).filter(entity => entity.kind === "column" && entity.placement.parentId === board.id)
+    const column = (title: string) => columns.find(entity => entity.title === title)!.id
+    const { valid } = await automationChatFixture(owner, doc.id, board.id,
+      { lead: column("Lead"), interview: column("Interview"), rejected: column("Rejected") }, `Draft ready\n${reviewUrl}`)
+    await receiveChat(doc.id, { version: 1, messages: [valid], profiles: [], typing: [] }, true)
+  }, url)
+  const review = chat.getByRole("button", { name: "Review application", exact: true })
+  await expect(review).toHaveCount(1)
+  expect(reviewRequests).toBe(0)
+  await review.click()
+  await expect(chat.frameLocator("iframe[title='Job application review']").getByRole("heading", { name: "Application draft" })).toBeVisible()
+  await expect(chat.getByRole("link", { name: "Sign in or open in Acidreflux", exact: true })).toHaveAttribute("href", url)
+  await chat.getByRole("button", { name: "Close application review", exact: true }).click()
+  await expect(chat.locator("iframe")).toHaveCount(0)
+  expect(reviewRequests).toBe(1)
+})
+
 for (const width of [1280, 375]) {
   test(`Given a ${width}px workspace, when I name myself and send a message, then both persist after reload`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })

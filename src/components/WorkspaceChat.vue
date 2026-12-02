@@ -23,6 +23,7 @@ interface ChatMessage {
   createdAt: string
   context?: MessageContext
   status?: "saving"
+  automated?: boolean
 }
 
 const props = withDefaults(
@@ -189,6 +190,35 @@ const displayedMessages = computed(() => {
   const roots = new Set(visible.filter(message => !message.context?.replyTo).map(message => message.id))
   return visible.filter(message => !message.context?.replyTo || !roots.has(threadRoots.value.get(message.id) ?? ""))
 })
+const reviewUrl = ref<string>()
+const closeReview = ref<HTMLButtonElement>()
+let reviewTrigger: HTMLButtonElement | undefined
+const applicationReviews = computed(() => {
+  const urls = new Map<string, string>()
+  for (const message of displayedMessages.value) {
+    if (!message.automated) continue
+    const link = message.body.split("\n").find(line =>
+      /^https:\/\/reflux\.meta-uber-engineer\.dev\/workflows\/[a-zA-Z0-9_-]+\/signals\/[1-9][0-9]*\/job-application$/.test(line))
+    if (link) urls.set(message.id, link)
+  }
+  return urls
+})
+
+async function openApplicationReview(id: string, event: MouseEvent) {
+  reviewUrl.value = applicationReviews.value.get(id)
+  if (event.currentTarget instanceof HTMLButtonElement) reviewTrigger = event.currentTarget
+  await nextTick()
+  closeReview.value?.focus()
+}
+
+async function hideApplicationReview() {
+  reviewUrl.value = undefined
+  await nextTick()
+  reviewTrigger?.focus()
+  reviewTrigger = undefined
+}
+
+watch(() => props.workspaceId, () => { reviewUrl.value = undefined; reviewTrigger = undefined })
 const typingLabel = computed(() => props.typingPeople.length === 1
   ? `${props.typingPeople[0]} is typing…`
   : props.typingPeople.length > 1 ? `${props.typingPeople[0]} and ${props.typingPeople.length - 1} others are typing…` : "")
@@ -374,13 +404,21 @@ function formatDisplayTime(createdAt: string): string {
 <template>
   <SpatialWindow :window-id="windowId ?? 'chat'" :workspace-id="workspaceId ?? ''" :title="title ?? (`Chat${workspaceTitle ? ` · ${workspaceTitle}` : ''}`)" resize-label="Resize chat" :aria-label="title ?? 'Workspace chat'" close-label="Close" :initial-width="680" :initial-height="720" @close="closeChat">
     <template #header><div class="chat-window-heading"><strong>{{ title ?? (`Chat${workspaceTitle ? ` · ${workspaceTitle}` : ''}`) }}</strong><span v-if="connectionLabel || connected" class="chat-connection" :class="{ 'is-connected': connected }">{{ connectionLabel ?? 'Connected' }}</span></div></template>
-    <div class="chat-dialog conversation-content">
+    <section v-if="reviewUrl" class="chat-dialog conversation-content chat-application-review" aria-label="Application review">
+      <div class="application-review-actions">
+        <button ref="closeReview" class="button button-small" type="button" @click="hideApplicationReview">Close application review</button>
+        <a :href="reviewUrl" target="_blank" rel="noopener noreferrer">Sign in or open in Acidreflux</a>
+      </div>
+      <iframe :src="reviewUrl" title="Job application review" referrerpolicy="origin"
+        sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads" />
+    </section>
+    <div v-show="!reviewUrl" class="chat-dialog conversation-content">
       <p v-if="navigationState" role="status">{{ navigationState }}</p>
       <div ref="messageListRef" class="chat-messages-log" role="log" aria-label="Messages" @scroll="handleScroll">
         <button v-if="hasEarlier" class="button button-small" type="button" @click="loadEarlier">Load earlier messages</button>
         <p v-if="loading" role="status">Loading messages…</p>
         <p v-else-if="!displayedMessages.length">No messages yet. Send a message to start chatting.</p>
-        <article v-for="msg in displayedMessages" :key="msg.id" v-memo="[msg.personId, msg.body, msg.name, msg.createdAt, msg.status, msg.context, memberAvatars?.[msg.personId], replyCounts.get(msg.id), targetId, readOnly, workspaceScope, referenceChoices, fieldTitles, inThread, threadRoot, currentPersonId]" class="chat-message-item" :data-message-id="msg.id" tabindex="-1" :class="{ 'is-own': Boolean(currentPersonId) && msg.personId === currentPersonId, 'is-reply': Boolean(msg.context?.replyTo), 'is-linked-message': msg.id === targetId }">
+        <article v-for="msg in displayedMessages" :key="msg.id" v-memo="[msg.personId, msg.body, msg.name, msg.createdAt, msg.status, msg.context, memberAvatars?.[msg.personId], replyCounts.get(msg.id), targetId, readOnly, workspaceScope, referenceChoices, fieldTitles, inThread, threadRoot, currentPersonId, applicationReviews.get(msg.id)]" class="chat-message-item" :data-message-id="msg.id" tabindex="-1" :class="{ 'is-own': Boolean(currentPersonId) && msg.personId === currentPersonId, 'is-reply': Boolean(msg.context?.replyTo), 'is-linked-message': msg.id === targetId }">
           <div class="chat-message-meta">
             <ParticipantAvatar :person-id="msg.personId" :avatar-data="memberAvatars?.[msg.personId]" />
             <strong class="chat-message-author">{{ msg.name || 'Anonymous' }}</strong>
@@ -395,6 +433,7 @@ function formatDisplayTime(createdAt: string): string {
           <component :is="messageMarkdown" v-if="messageMarkdown" class="chat-message-body reading-prose" :source="msg.body" />
           <div v-else class="chat-message-body reading-prose">{{ msg.body }}</div>
           <div class="message-actions">
+            <button v-if="!readOnly && applicationReviews.has(msg.id)" class="button button-small" type="button" @click="openApplicationReview(msg.id, $event)">Review application</button>
             <button v-if="!inThread && !readOnly && !msg.status && !msg.context?.replyTo && !replyCounts.get(msg.id)" class="message-action" type="button" aria-label="Reply to message" @click="emit('thread', msg.id, true)">Reply</button>
             <button v-if="!inThread && !msg.context?.replyTo && replyCounts.get(msg.id) && !msg.status" class="message-action" type="button" @click="emit('thread', msg.id)">{{ replyCounts.get(msg.id) }} {{ replyCounts.get(msg.id) === 1 ? 'reply' : 'replies' }}</button>
             <button v-if="!inThread && msg.context?.replyTo && !msg.status" class="message-action" type="button" @click="emit('thread', msg.id)">View conversation</button>
@@ -432,6 +471,9 @@ function formatDisplayTime(createdAt: string): string {
 <style src="../styles/design-system/reading-fonts.css"></style>
 <style scoped>
 .conversation-content { width: 100%; height: 100%; min-width: 0; min-height: 0; max-width: none; max-height: none; border: 0; box-shadow: none; padding: var(--space-3) var(--space-4); }
+.chat-application-review { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: var(--space-2); }
+.application-review-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.chat-application-review iframe { width: 100%; height: 100%; border: 0; }
 .chat-message-meta { align-items: center; }
 .reference-chips, .message-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-block: var(--space-1); }
 .draft-reference { display: inline-flex; align-items: center; }
