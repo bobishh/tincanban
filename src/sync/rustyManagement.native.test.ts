@@ -12,7 +12,7 @@ import { adoptEnrolledIdentity, bootstrapIdentity as bootstrapRawIdentity, canon
   resetIdentityStorageForTest, signEnvelope, toBase64Url } from "../domain/identity"
 import { createPersonalRoot, registerWorkspaceInRoot } from "../domain/personalRoot"
 import { createWorkspaceDoc } from "../test/boardFixture"
-import type { WorkspaceDocumentV2 } from "../domain/model"
+import { workspaceEntityMap, type WorkspaceDocumentV2 } from "../domain/model"
 import { certHashDefault, createDelegatedCertificate, defaultProofStore } from "../domain/proofs"
 import { receiveWorkerHistoryBasis, restoreWorkerHistoryBasis, validateWorkerHistoryAuthority } from "../../workers/automation/src/historyBaseline"
 import { defaultStorage } from "../storage"
@@ -52,6 +52,7 @@ import { createBlindReplica } from "./blindReplicaStore"
 import { receiveBlindReplicaHistory } from "./blindReplicaHistoryReceive"
 import { createReceivedHistoryBaselineRepository } from "./receivedHistoryBaselineRepository"
 import { reverifyActiveHistoryForWorkspace } from "./historyBaselineStartup"
+import { readPeerHistoryBackupBasis, storePeerHistoryArchive } from "./peerHistoryStorage"
 import { WorkspaceUnavailableError } from "../workspaceAvailability"
 import { storeAttachment, blobDescriptor } from "../attachments"
 import type { AttachmentCoverageStatus } from "./attachmentReplicationTypes"
@@ -626,7 +627,7 @@ function deriveCurrentNativeCatalogue(scope: { scopeId: string; keyEpoch: number
   let capture: Capture | undefined
   let rebase: ReturnType<Capture["rebase"]> | undefined
   try {
-    capture = preparation.captureOriginals(fixture.catalogue.context.historyEpoch, controlJson, authorizationJson)
+    capture = preparation.captureOriginals(fixture.catalogue.context.historyEpoch, controlJson, authorizationJson, workspaceEntityMap)
     const objects: Array<{ ciphertextId: string; binding: ArchiveEncryptionBinding; object: EncryptedArchiveObject }> = []
     const catalogue = capture.writeEncryptedCatalogue(scope.scopeId, scope.keyEpoch, scope.key,
       () => crypto.getRandomValues(new Uint8Array(12)),
@@ -849,6 +850,28 @@ test("Given a Native-derived original-history catalogue, when data and locator c
     try { expect(restartedBrowser?.document()).toEqual(current.document) }
     finally { restartedBrowser?.free() }
 
+    const localObjects = new Map<string, Uint8Array>()
+    const localProposal = current.capture.writePeerHistoryProposal(current.rebase, scopeAuthoritySnapshot,
+      (id: string, bytes: Uint8Array) => { localObjects.set(id, bytes) }, () => {}) as typeof ownerProposal
+    const localSigned = new TextEncoder().encode(canonicalBlindJson(
+      await signEnvelope(signer, localProposal, nativeInput.signer.deviceId, "MESH-HISTORY/1")))
+    const storageRemote = createArchiveRemote(access, { fetch, ensureCurrent: () => {} })
+    const localSource = { workspaceId: context.workspaceId, baselineId: localProposal.baselineId, signedJson: localSigned, document: current.document,
+      read: async (id: string) => localObjects.get(id) }
+    const backup = await storePeerHistoryArchive(profile.identity.personId, localSource, receiveConfig, storageRemote, () => {})
+    expect(backup).toHaveProperty("baseline", expect.objectContaining({ documentLength: current.document.length }))
+    localObjects.clear()
+    await stopRusty(service.child)
+    service = await startRusty(profile, { port: Number(new URL(service.origin).port), stateDirectory: service.stateDirectory })
+    const backedUpHistory = createLocatedArchiveStore(scope, backup.root, checkpointRead)
+    expect(await readPeerHistoryBackupBasis(backup.baseline, context, backedUpHistory)).toEqual({ signedJson: localSigned, document: current.document })
+    const retained = (await readArchiveIndex(context, current.catalogue.root, backedUpHistory, { prefix: "pending/" })).entries[0]!
+    const pendingReference = await backedUpHistory.read(retained.objectId, 64 * 1024,
+      { ...context, objectKind: "record", partIndex: 0, partCount: 1 })
+    const originalParts: Uint8Array[] = []
+    for await (const part of await readArchiveBytes({ ...context, indexId: "source-pending/0000000000000000" },
+      JSON.parse(new TextDecoder().decode(pendingReference)), backedUpHistory)) originalParts.push(part)
+    expect(new Uint8Array(Buffer.concat(originalParts))).toEqual(decodeBlindBytes(historyFixture.originals.pending[0]))
     const signedNativeBaseline = await signEnvelope(signer, verified.ownerProposal, nativeInput.signer.deviceId, "MESH-HISTORY/1")
     expect(await verifyNativeArchive({ ...nativeInput, signedBaseline: JSON.stringify(signedNativeBaseline) })).toEqual({ ...verified,
       ownerAttestation: { baselineId: verified.ownerProposal.baselineId, historyEpoch: 1, deviceId: nativeInput.signer.deviceId } })

@@ -44,6 +44,18 @@ test("Given a delta completing the local frontier, when received, then restore t
   } finally { load.mockRestore(); clone.mockRestore(); f.close() }
 })
 
+test("Given an older delta whose entire frontier was archived, when replayed after compaction, then keep the compact document and deliver its other state", async () => {
+  const f = fixture()
+  const compact = Automerge.from({ title: "Compacted" })
+  const checkArchive = vi.fn(async () => true)
+  try {
+    const delta = (await encodeDelta(f.snapshot, f.updated))!
+    const restored = await readWorkspaceReplicaSnapshot(delta, "board", async () => Automerge.save(compact), checkArchive)
+    expect(restored).toEqual({ archived: true, workspaceId: "board", chat: null })
+    expect(checkArchive).toHaveBeenCalledWith(Automerge.getHeads(f.after))
+  } finally { Automerge.free(compact); f.close() }
+})
+
 test("Given both snapshots already share an owner checkpoint, when a card changes, then send only the new document changes", async () => {
   const f = fixture()
   const history = { signedJson: "e30", document: "AQ", proofs: [{ objectId: "A".repeat(43), bytes: "AQ" }] }

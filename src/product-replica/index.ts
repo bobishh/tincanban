@@ -12,3 +12,4 @@ export { legacyHistoryReader, parseWireHistoryBaseline, verifyReceivedWireHistor
   reverifyStoredHistoryBaseline, type HistoryBaselineFetchPort, type StoredHistoryBaselineEvidence, type WireHistoryBaseline } from "./historyBaselineReceiver"
 export { captureOwnerHistorySnapshot, ownerHistorySnapshotRouting, parseOwnerHistorySnapshot, parseWorkspaceHistorySnapshot,
   verifyOwnerHistorySnapshot, type OwnerHistorySnapshot, type WorkspaceHistorySnapshot } from "./ownerHistorySnapshot"
+export { capturePeerHistoryBackup, type PeerHistoryBackup, type PeerHistoryBackupBasis, type PeerHistoryBackupEntry } from "./peerHistoryBackup"

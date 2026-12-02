@@ -18,6 +18,8 @@ import type { ArchiveObjectReadBinding } from "@meta-uber/mesh-replication/histo
 import { selectActiveHistoryRoute } from "./workspaceActiveHistoryRoute"
 import { createRustyIdentityProfileScopeFetcher } from "../sync/rustyIdentityTransport"
 import { assertParticipantStorageAccess } from "../sync/workspaceRustyGuard"
+import { createPeerHistoryBackupReader, type PeerHistoryBackupReader } from "../sync/peerHistoryBackupReader"
+import type { BlindReplicaConfig } from "../sync/blindReplication"
 
 type Reader = ReturnType<typeof createHistoryArchiveReader>
 type ArchivedVersion = Awaited<ReturnType<Reader["readItemVersion"]>>
@@ -56,11 +58,25 @@ export async function createWorkspaceArchivedHistorySession(app: ReturnType<type
     ensureCurrent()
   }
   const repository = createReceivedHistoryBaselineRepository(workspaceId, ensureCurrent)
+  const activeRead = repository.readActive()
+  const backup = createPeerHistoryBackupReader({ workspaceId, personId: profile.identity.personId,
+    activeId: activeRead.then(row => row?.baselineId), ensureCurrent, guard,
+    fetchFor: config => archivedHistoryScopeFetch(app, profile, config, ensureCurrent),
+  })
+  const readObject: PeerHistoryRemoteRead = async (target, baselineId, objectId, binding) => {
+    if (target !== workspaceId) throw new Error("Archived history belongs to another workspace")
+    try {
+      const bytes = await backup.readObject(baselineId, objectId, binding)
+      if (bytes) return bytes
+    } catch (error) { if (!remote) throw error }
+    await guard()
+    return remote?.(target, baselineId, objectId, binding)
+  }
   const [stored, current, peerSources, active] = await Promise.all([
     repository.readArchiveRecords(),
     readWorkspaceSigningAuthority(workspaceId),
-    workspacePeerHistoryRecoverySources(profile.identity.personId, workspaceId, guard, remote),
-    repository.readActive(),
+    workspacePeerHistoryRecoverySources(profile.identity.personId, workspaceId, guard, readObject),
+    activeRead,
   ])
   const archive: ArchiveSources = stored.length && stored.every(row => row.scopeId === undefined)
     ? { sources: [], download: async () => undefined }
@@ -95,13 +111,27 @@ export async function createWorkspaceArchivedHistorySession(app: ReturnType<type
     signedJson: route.source.signedJson, route })), active)
   const sources: HistoryRoute[] = first ? [first] : []
   const access = createHistoryRouteAccess({ workspaceId, sources, availableRoutes, archive, trustedScopeAuthority, guard,
-    ensureCurrent, remote, readRemoteBaseline, readRemoteDocument })
+    ensureCurrent, remote, readRemoteBaseline, readRemoteDocument, backup })
   return createHistorySessionApi({ entityId, sources, guard, ...access, onDispose: () => {
     disposed = true
     for (const route of sources) if (route.kind === "rusty") route.source.scope.key.fill(0)
     for (const route of sources) if (route.kind === "peer") route.source.rustySource?.scope.key.fill(0)
     access.dispose()
   } })
+}
+
+function archivedHistoryScopeFetch(app: ReturnType<typeof useTincanban>,
+  profile: NonNullable<ReturnType<ReturnType<typeof useTincanban>["getCurrentProfile"]>>, config: BlindReplicaConfig, ensureCurrent: () => void) {
+  return createRustyIdentityProfileScopeFetcher({ access: config, profile, ensureCurrent: async () => {
+    ensureCurrent()
+    if (config.boardAccess) await assertParticipantStorageAccess(app, config)
+    ensureCurrent()
+  }, workspace: { workspaceId: config.workspaceId, authorityIsReadOnly: () => true, scopeAuthority: async () => {
+    if (config.boardAccess) return config.boardAccess.principalGrant?.payload.scopeAuthority
+    const stored = await readWorkspaceSigningAuthority(config.workspaceId)
+    if (stored.invalid || !stored.authority?.scopeAuthoritySnapshot) throw new Error("Archived history requires the admitted workspace authority")
+    return stored.authority.scopeAuthoritySnapshot
+  } } })
 }
 
 async function loadStorageHistory(app: ReturnType<typeof useTincanban>, workspaceId: string,
@@ -133,6 +163,7 @@ function createHistoryRouteAccess(input: {
   remote?: PeerHistoryRemoteRead
   readRemoteBaseline?: (workspaceId: string, baselineId: string) => Promise<PeerHistoryBaselineDescriptor | undefined>
   readRemoteDocument?: (workspaceId: string, descriptor: PeerHistoryBaselineDescriptor) => Promise<Uint8Array | undefined>
+  backup: PeerHistoryBackupReader
 }) {
   const { workspaceId, sources, availableRoutes, archive, trustedScopeAuthority, guard, ensureCurrent } = input
   const verifiedBases = new Map<string, WasmVerifiedReceivedHistoryBaseline>()
@@ -142,7 +173,7 @@ function createHistoryRouteAccess(input: {
   const appendPrevious = (child: HistoryRoute, childBasis: WasmVerifiedReceivedHistoryBaseline) =>
     appendHistoryParent(child, childBasis, { workspaceId, sources, availableRoutes, verifiedBases,
       readRouteBasis, guard, remote: input.remote, readRemoteBaseline: input.readRemoteBaseline,
-      readRemoteDocument: input.readRemoteDocument })
+      readRemoteDocument: input.readRemoteDocument, backup: input.backup })
   const readerFor = (sourceId: string) => createReaderForRoute(sourceId, {
     sources, verifiedBases, readRouteBasis, releaseReader, archive, guard, ensureCurrent,
     currentReader: () => currentReader,
@@ -185,18 +216,27 @@ async function appendHistoryParent(child: HistoryRoute, childBasis: WasmVerified
   guard: () => Promise<void>; remote?: PeerHistoryRemoteRead
   readRemoteBaseline?: (workspaceId: string, baselineId: string) => Promise<PeerHistoryBaselineDescriptor | undefined>
   readRemoteDocument?: (workspaceId: string, descriptor: PeerHistoryBaselineDescriptor) => Promise<Uint8Array | undefined>
+  backup: PeerHistoryBackupReader
 }) {
   const id = parentBaselineId(childBasis)
   if (!id) return undefined
   const existing = input.sources.find(route => route.envelope.payload.baselineId === id)
   if (existing) return existing
-  const route = input.availableRoutes.find(value => value.envelope.payload.baselineId === id) ?? await readRemoteParentRoute(id, input)
+  const route = input.availableRoutes.find(value => value.envelope.payload.baselineId === id) ?? await readRetainedParentRoute(id, input)
   const candidate = await input.readRouteBasis(route)
   try { verifyParentEdge(child, childBasis, route, candidate, id) }
   catch (error) { candidate.free(); throw error }
   input.verifiedBases.set(id, candidate)
   input.sources.push(route)
   return route
+}
+
+async function readRetainedParentRoute(id: string, input: Parameters<typeof appendHistoryParent>[2]): Promise<HistoryRoute> {
+  try {
+    const source = await input.backup.readBaseline(id)
+    if (source) return peerHistoryRoute({ ...source, id: `rusty:${id}` })
+  } catch (error) { if (!input.readRemoteBaseline || !input.readRemoteDocument || !input.remote) throw error }
+  return readRemoteParentRoute(id, input)
 }
 
 function parentBaselineId(basis: WasmVerifiedReceivedHistoryBaseline) {
@@ -223,11 +263,16 @@ async function readRemoteParentRoute(id: string, input: {
   await input.guard()
   if (!(document instanceof Uint8Array) || document.length !== descriptor.documentLength) throw new Error("Retained peer history document is unavailable")
   const signedJson = fromBase64Url(descriptor.signedJson)
-  const envelope = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(signedJson)) as {
+  const remote = input.remote
+  return peerHistoryRoute({ id: `peer:${id}`, workspaceId: input.workspaceId, baselineId: id, signedJson, document,
+    read: (objectId, binding) => remote(input.workspaceId, id, objectId, binding) })
+}
+
+function peerHistoryRoute(source: PeerRouteSource): HistoryRoute {
+  const envelope = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(source.signedJson)) as {
     payload: { baselineId: string; historyEpoch: number; previousBaselineId?: string | null }
   }
-  return { kind: "peer", source: { id: `peer:${id}`, workspaceId: input.workspaceId, baselineId: id, signedJson, document,
-    read: async (objectId, binding) => input.remote!(input.workspaceId, id, objectId, binding) }, envelope }
+  return { kind: "peer", source, envelope }
 }
 
 function verifyParentEdge(child: HistoryRoute, childBasis: WasmVerifiedReceivedHistoryBaseline,
@@ -311,6 +356,7 @@ function createHistorySessionApi(input: { entityId: string; sources: HistoryRout
         const route = sources[sourceIndex]!, reader = await readerFor(route.source.id)
         const page = await reader.listEntity(entityId, { after, limit: 64 })
         await guard()
+        const previous = page.nextAfter ? undefined : await advance(route)
         for (const entry of page.entries) {
           if (entries.has(entry.hash)) continue
           const item: HistoryEntry = { hash: entry.hash, time: entry.time, actor: entry.actor, action: entry.action,
@@ -322,7 +368,6 @@ function createHistorySessionApi(input: { entityId: string; sources: HistoryRout
         }
         after = page.nextAfter ?? undefined
         if (!after) {
-          const previous = await advance(route)
           if (previous && !sources.some(source => source.source.id === previous.source.id)) sources.push(previous)
           sourceIndex++
           releaseReader()

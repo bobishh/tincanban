@@ -630,26 +630,33 @@ async function openUploadedSnapshot(config: BlindReplicaConfig, key: Uint8Array,
   return JSON.parse(new TextDecoder().decode(plaintext)) as { version: number; kind?: string; document?: string; authorization?: unknown; history?: ReturnType<typeof storedHistoryBaseline>; changes?: string[] }
 }
 
-test("Given a stored history baseline, when an ordinary push follows a document change, then the uploaded snapshot includes the local owner proof", async () => {
+test("Given durable history coverage for an unchanged board without attachments, when ordinary push runs, then upload the archive route", async () => {
   const key = crypto.getRandomValues(new Uint8Array(32))
   const config: BlindReplicaConfig = { origin: "http://localhost:8080", scopeId: "opaque", servicePublicKey: signer.publicKey, readToken: "read", writeToken: "write", policyRevision: 1, keyEpoch: 1, contentKey: encodeBlindBytes(key), workspaceId: "board", cursor: 0, lastUploaded: "" }
-  let bytes = new Uint8Array([1])
   const uploads: BlindObject[] = []
   const readHistoryBaseline = vi.fn(async () => storedHistoryBaseline())
+  const historyArchive = { version: 1 as const, keyEpoch: 1, entries: [{ baselineId: digest, baseline: { signedId: digest,
+    documentLength: 1, documentParts: [digest] }, root: { kind: "workspace-history-locator-root" as const, version: 1 as const,
+    context: { workspaceId: "board", historyEpoch: 1, indexId: "archive-locators" },
+    root: { objectId: digest, ciphertextId: digest, height: 0, count: 1, first: digest, last: digest } } }] }
+  const historyRevision = vi.fn<() => Promise<string | undefined>>().mockResolvedValue(undefined)
   const replica = new BlindReplica(config, {
-    read: async () => bytes, authorization: async () => ({ signed: true }), readChat: async () => null,
-    readHistoryBaseline, mergeChat: async () => {}, merge: async () => {}, persist: async () => {},
+    read: async () => new Uint8Array([1]), authorization: async () => ({ signed: true }), readChat: async () => null,
+    readHistoryBaseline, readHistoryArchive: async () => await historyRevision() ? historyArchive : undefined,
+    readSnapshotRevision: async () => "unchanged-document", readHistoryRevision: historyRevision,
+    mergeChat: async () => {}, merge: async () => {}, persist: async () => {},
   }, { inventory: async (_access, cursor) => ({ objects: [], cursor, hasMore: false }), download: async () => { throw new Error("Unexpected download") },
     upload: async (access, object, requestId) => { uploads.push(object); return signedReceipt(access, object, requestId) } })
   await replica.push()
-  bytes = new Uint8Array([2])
+  historyRevision.mockResolvedValue("durable-history")
   await replica.push()
   expect(readHistoryBaseline).toHaveBeenCalled()
   const snapshot = await openUploadedSnapshot(config, key, uploads.at(-1)!)
   expect(snapshot.version).toBe(2)
   expect(snapshot.history).toEqual(storedHistoryBaseline())
+  expect(snapshot).toHaveProperty("historyArchive", historyArchive)
   if (typeof snapshot.document !== "string") throw new Error("Ordinary snapshot omitted the document")
-  expect([...decodeBlindBytes(snapshot.document)]).toEqual([2])
+  expect([...decodeBlindBytes(snapshot.document)]).toEqual([1])
 })
 
 test("Given a stored history baseline and an unchanged board, when ordinary push repeats, then no new replica object is uploaded", async () => {

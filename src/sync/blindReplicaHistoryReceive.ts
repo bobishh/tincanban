@@ -1,8 +1,9 @@
 import type { useTincanban } from "../state"
 import { defaultStorage } from "../storage"
-import { legacyHistoryReader, parseWorkspaceHistorySnapshot, verifyOwnerHistorySnapshot, type HistoryBaselineFetchPort } from "../product-replica"
+import { legacyHistoryReader, ownerHistorySnapshotRouting, parseWorkspaceHistorySnapshot, verifyOwnerHistorySnapshot, type HistoryBaselineFetchPort } from "../product-replica"
 import { createArchiveRemote } from "@meta-uber/mesh-replication/history-archive-remote"
 import type { RustyFetch } from "@meta-uber/mesh-replication/rusty-replica"
+import type { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
 import { peerStore } from "./peerStore"
 import { mergeCurrentBlindHistory } from "./blindCurrentHistory"
 import { activatePeerBrowserHistoryBaseline } from "./browserPeerHistoryBaselineReceive"
@@ -11,9 +12,11 @@ import type { getPrivateReplicaProgress } from "./privateReplicaRepository"
 
 export type ReceiveContext = { config: BlindReplicaConfig; tincanban: ReturnType<typeof useTincanban>; owner: string
   guardIdentity: () => void; readReplicaProgress: () => ReturnType<typeof getPrivateReplicaProgress>; scopeFetch: RustyFetch }
+type HistoryWire = ReturnType<typeof parseWorkspaceHistorySnapshot>
 
 /** A storage snapshot carries the same signed baseline a connected device would send. */
-export async function receiveBlindReplicaHistory(context: ReceiveContext, id: string, document: Uint8Array, authorization: unknown, history: unknown) {
+export async function receiveBlindReplicaHistory(context: ReceiveContext, id: string, document: Uint8Array, authorization: unknown,
+  history: unknown, historyArchive?: unknown) {
   const { config, tincanban, owner, guardIdentity, readReplicaProgress } = context
   guardIdentity()
   if (id !== config.workspaceId) throw new Error("History baseline belongs to another workspace")
@@ -23,30 +26,55 @@ export async function receiveBlindReplicaHistory(context: ReceiveContext, id: st
   const previous = cached ?? await reverifyActiveHistoryForWorkspace(id, owner, guardIdentity) ?? undefined
   try {
     const ensureCurrent = async () => { guardIdentity(); await readReplicaProgress(); guardIdentity() }
-    const merge = (bytes: Uint8Array, evidence: unknown, basis: NonNullable<typeof previous>) =>
+    const merge = (bytes: Uint8Array, evidence: unknown, basis: WasmVerifiedReceivedHistoryBaseline) =>
       tincanban.mergeAuthorizedWorkspace(id, bytes, evidence, undefined, basis)
-    if (await mergeCurrentBlindHistory({ previous, signedJson: wire.signedJson, document, authorization, ensureCurrent, merge })) return
-
-    const progress = await readReplicaProgress()
-    guardIdentity()
-    if (progress.pending) throw new Error("Confirm the saved storage upload before switching history")
-    const record = await peerStore.getWorkspaceAuthority(id) ?? await peerStore.getWorkspaceCredential(id)
-    guardIdentity()
-    const trustedScopeAuthority = record?.scopeAuthoritySnapshot
-    const archive = "basis" in wire ? {
-      wire, reader: legacyHistoryReader(wire, config),
-      fetch: { download: createArchiveRemote(config, { fetch: context.scopeFetch, ensureCurrent }).download, ensureCurrent } satisfies HistoryBaselineFetchPort,
-    } : undefined
-    const candidate = archive
-      ? await archive.reader.receive({ trustedScopeAuthority, previous, fetch: archive.fetch, ensureCurrent: guardIdentity })
-      : verifyOwnerHistorySnapshot(wire as Exclude<typeof wire, { basis: unknown }>, id, trustedScopeAuthority, previous, guardIdentity)
-    let adopted = false
-    try {
-      await activatePeerBrowserHistoryBaseline({ workspaceId: id, candidate, tincanban, ensureCurrent: guardIdentity,
-        ...(archive ? { archive: { wire: archive.wire, coversHeads: heads => archive.reader.coversHeads(candidate, heads, archive.fetch) } } : {}) })
-      adopted = true
-      await ensureCurrent()
-      await merge(document, authorization, candidate)
-    } finally { if (!adopted) candidate.free() }
+    const saveHistoryArchive = await prepareHistoryArchiveReceipt(context, wire, historyArchive)
+    if (!await mergeCurrentBlindHistory({ previous, signedJson: wire.signedJson, document, authorization, ensureCurrent, merge })) {
+      await adoptBlindHistory(context, wire, previous, ensureCurrent, basis => merge(document, authorization, basis))
+    }
+    await saveHistoryArchive?.()
   } finally { if (!cached) previous?.free() }
+}
+
+async function adoptBlindHistory(context: ReceiveContext, wire: HistoryWire,
+  previous: WasmVerifiedReceivedHistoryBaseline | undefined, ensureCurrent: () => Promise<void>,
+  merge: (basis: WasmVerifiedReceivedHistoryBaseline) => Promise<void>) {
+  const { config, tincanban, guardIdentity } = context
+  const id = config.workspaceId
+  const progress = await context.readReplicaProgress()
+  guardIdentity()
+  if (progress.pending) throw new Error("Confirm the saved storage upload before switching history")
+  const record = await peerStore.getWorkspaceAuthority(id) ?? await peerStore.getWorkspaceCredential(id)
+  guardIdentity()
+  const trustedScopeAuthority = record?.scopeAuthoritySnapshot
+  const archive = "basis" in wire ? {
+    wire, reader: legacyHistoryReader(wire, config),
+    fetch: { download: createArchiveRemote(config, { fetch: context.scopeFetch, ensureCurrent }).download, ensureCurrent } satisfies HistoryBaselineFetchPort,
+  } : undefined
+  const candidate = archive
+    ? await archive.reader.receive({ trustedScopeAuthority, previous, fetch: archive.fetch, ensureCurrent: guardIdentity })
+    : verifyOwnerHistorySnapshot(wire as Exclude<HistoryWire, { basis: unknown }>, id, trustedScopeAuthority, previous, guardIdentity)
+  let adopted = false
+  try {
+    await activatePeerBrowserHistoryBaseline({ workspaceId: id, candidate, tincanban, ensureCurrent: guardIdentity,
+      ...(archive ? { archive: { wire: archive.wire, coversHeads: heads => archive.reader.coversHeads(candidate, heads, archive.fetch) } } : {}) })
+    adopted = true
+    await ensureCurrent()
+    await merge(candidate)
+  } finally { if (!adopted) candidate.free() }
+}
+
+async function prepareHistoryArchiveReceipt(context: ReceiveContext, wire: HistoryWire, value: unknown) {
+  if (value === undefined) return
+  const { config, owner, guardIdentity, readReplicaProgress } = context
+  const { capturePeerHistoryBackup } = await import("../product-replica")
+  const { createPeerHistoryBackupRepository } = await import("./peerHistoryBackupRepository")
+  const { workspaceId, baselineId } = ownerHistorySnapshotRouting(wire)
+  if (workspaceId !== config.workspaceId || "basis" in wire) throw new Error("Portable archive requires an owner-attested history baseline")
+  const route = capturePeerHistoryBackup(value, workspaceId, baselineId)
+  return async () => {
+    await readReplicaProgress()
+    guardIdentity()
+    await createPeerHistoryBackupRepository(owner, config, guardIdentity).write(baselineId, route)
+  }
 }

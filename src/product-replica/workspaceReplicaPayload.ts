@@ -5,11 +5,13 @@ import type { AttachmentLocator } from "./attachmentLocator"
 
 export type WorkspaceReplicaSnapshot<Authorization = unknown, Chat = unknown> = {
   version: 1 | 2; workspaceId: string; document: string; authorization: Authorization; chat: Chat
-  attachments?: AttachmentLocator[]; history?: unknown
+  attachments?: AttachmentLocator[]; history?: unknown; historyArchive?: unknown
 }
-type DocumentChanges = Omit<WorkspaceReplicaSnapshot, "version" | "document" | "history"> & {
+type DocumentChanges = Omit<WorkspaceReplicaSnapshot, "version" | "document" | "history" | "historyArchive"> & {
   version: 3; kind: "document-changes"; heads: string[]; changes: string[]
 }
+type ArchivedDelta<Chat> = { archived: true; workspaceId: string; chat: Chat; attachments?: AttachmentLocator[] }
+type CheckArchive = (hashes: readonly string[]) => Promise<boolean>
 const invalidSnapshot = "Encrypted snapshot does not match this workspace"
 
 export type WorkspaceDeltaBase = { heads: string[]; metadataDigest: string }
@@ -36,30 +38,45 @@ export async function prepareWorkspaceReplicaDelta(next: WorkspaceReplicaSnapsho
 }
 
 /** Decode a current board without admitting it; each host must still verify signed causal authority. */
-export async function readWorkspaceReplicaSnapshot<Authorization = unknown, Chat = unknown>(plaintext: Uint8Array,
-  workspaceId: string, readDocument: () => Promise<Uint8Array>): Promise<WorkspaceReplicaSnapshot<Authorization, Chat>> {
+export function readWorkspaceReplicaSnapshot<Authorization = unknown, Chat = unknown>(plaintext: Uint8Array,
+  workspaceId: string, readDocument: () => Promise<Uint8Array>): Promise<WorkspaceReplicaSnapshot<Authorization, Chat>>
+export function readWorkspaceReplicaSnapshot<Authorization = unknown, Chat = unknown>(plaintext: Uint8Array,
+  workspaceId: string, readDocument: () => Promise<Uint8Array>, checkArchive: CheckArchive):
+  Promise<WorkspaceReplicaSnapshot<Authorization, Chat> | ArchivedDelta<Chat>>
+export async function readWorkspaceReplicaSnapshot(plaintext: Uint8Array,
+  workspaceId: string, readDocument: () => Promise<Uint8Array>, checkArchive?: CheckArchive):
+  Promise<WorkspaceReplicaSnapshot | ArchivedDelta<unknown>> {
   const decoded: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(plaintext))
   if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) throw new Error(invalidSnapshot)
   const value = decoded as Record<string, unknown>
-  if (value.workspaceId !== workspaceId || !value.authorization) throw new Error(invalidSnapshot)
-  if (value.kind === "document-changes") return applyDocumentChanges(value as DocumentChanges,
-    readDocument) as Promise<WorkspaceReplicaSnapshot<Authorization, Chat>>
+  if (value.workspaceId !== workspaceId || !value.authorization || Object.hasOwn(value, "archived")) throw new Error(invalidSnapshot)
+  if (value.kind === "document-changes") return applyDocumentChanges(value as DocumentChanges, readDocument, checkArchive)
   if (value.kind !== undefined || typeof value.document !== "string" || value.changes !== undefined ||
+      (value.historyArchive !== undefined && value.history === undefined) ||
       value.version !== (value.history === undefined ? 1 : 2)) throw new Error(invalidSnapshot)
-  return value as WorkspaceReplicaSnapshot<Authorization, Chat>
+  return value as WorkspaceReplicaSnapshot
 }
 
-async function applyDocumentChanges(value: DocumentChanges & { document?: unknown; history?: unknown },
-  readDocument: () => Promise<Uint8Array>): Promise<WorkspaceReplicaSnapshot> {
-  if (value.version !== 3 || value.document !== undefined || value.history !== undefined || !Array.isArray(value.changes) ||
+function assertDeltaShape(value: DocumentChanges & { document?: unknown; history?: unknown; historyArchive?: unknown }) {
+  if (value.version !== 3 || value.document !== undefined || value.history !== undefined || value.historyArchive !== undefined || !Array.isArray(value.changes) ||
       !value.changes.length || value.changes.some(change => typeof change !== "string") || !Array.isArray(value.heads) ||
       !value.heads.length || value.heads.length > 256 || value.heads.some(head => typeof head !== "string" || !/^[a-f0-9]{64}$/.test(head))) throw new Error(invalidSnapshot)
+}
+
+async function applyDocumentChanges(value: DocumentChanges, readDocument: () => Promise<Uint8Array>,
+  checkArchive?: CheckArchive): Promise<WorkspaceReplicaSnapshot | ArchivedDelta<unknown>> {
+  assertDeltaShape(value)
   const changes = value.changes.map(decodeBlindBytes)
   let document = load(await readDocument())
   try {
     ;[document] = applyChanges(document, changes)
     const hashes = changes.map(change => decodeChange(change).hash)
-    if (!hasHeads(document, [...hashes, ...value.heads])) throw new Error("Document change dependencies are unavailable")
+    const frontier = [...new Set([...hashes, ...value.heads])]
+    if (!hasHeads(document, frontier)) {
+      if (await checkArchive?.(frontier)) return { archived: true, workspaceId: value.workspaceId, chat: value.chat,
+        ...(value.attachments === undefined ? {} : { attachments: value.attachments }) }
+      throw new Error("Document change dependencies are unavailable")
+    }
     // Fork only when the local union also contains edits outside the sender's frontier.
     // Forking an already exact frontier duplicates the full CRDT operation history.
     const sameFrontier = canonicalizeJson(getHeads(document).sort()) === canonicalizeJson([...value.heads].sort())

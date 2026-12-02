@@ -177,9 +177,11 @@ export function useBoardAddress(app: WorkspaceAddressApi) {
   watch(() => [app.ready.value, app.activeWorkspace.id, app.activeBoard.value?.id,
     app.getCurrentProfile()?.identity.personId, app.availableWorkspaces.value.map(workspace => workspace.id).join("\u0000")],
   (snapshot, previous) => {
-    // After startup, workspace changes are user navigation and the sync watcher
-    // below updates the URL. Only resolve broadly while booting or at readiness.
-    if (!snapshot[0] || !previous || !previous[0]) void resolveCurrentAddress()
+    // A cold board can arrive after readiness. Keep its explicit address
+    // eligible for resolution while the user stays in the same workspace.
+    const awaitingBoard = status.value === "resolving" || status.value === "unavailable"
+    const recoveredBoard = awaitingBoard && !!previous && snapshot[1] === previous[1] && snapshot[4] !== previous[4]
+    if (!snapshot[0] || !previous || !previous[0] || recoveredBoard) void resolveCurrentAddress()
   }, { immediate: true })
   const onPairingLocationCleared = () => {
     if (app.ready.value) navigateToActiveBoard()

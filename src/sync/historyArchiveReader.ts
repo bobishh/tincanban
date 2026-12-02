@@ -7,7 +7,7 @@ import { readArchiveIndex, readArchiveBytes, captureArchiveBytesReference,
 import type { HistoryBaselineFetchPort } from "../product-replica"
 import type { PeerHistoryPlaintextFetch } from "./peerHistoryBaselineReceiver"
 import { canonicalizeJson, sha256Base64Url } from "../domain/identity"
-import { isItem, validateEntity, type Item, type WorkspaceDocumentV2 } from "../domain/model"
+import { isItem, validateEntity, workspaceEntityMap, type Item, type WorkspaceDocumentV2 } from "../domain/model"
 
 type ArchivedHistoryObservation = { type: "admitted"; role: "owner" | "editor" | "visitor" | "automation" } |
   { type: "pending" | "quarantined"; reason: string }
@@ -255,8 +255,8 @@ function validOptionalMetadata(meta: NonNullable<CapturedChange["metadata"]>): b
 async function loadArchivedItemVersion(context: ReaderContext, op: ReadOperation, entityId: string, hash: string): Promise<ArchivedItemVersion> {
   await loadOriginalClosure(context, op, hash)
   const { basis, scope, payload, assertCurrent } = context
-  const verified = (scope ? basis.readArchivedEntityVersion(scope.scopeId, scope.keyEpoch, scope.key, entityId, hash, op.objects, assertCurrent) :
-    basis.readArchivedPeerEntityVersion(entityId, hash, op.plaintextObjects, assertCurrent)) as {
+  const verified = (scope ? basis.readArchivedEntityVersion(scope.scopeId, scope.keyEpoch, scope.key, entityId, hash, op.objects, assertCurrent, workspaceEntityMap) :
+    basis.readArchivedPeerEntityVersion(entityId, hash, op.plaintextObjects, assertCurrent, workspaceEntityMap)) as {
     workspaceId: string; entityId: string; changeHash: string; baselineId: string; historyEpoch: number;
     document: number[] | Uint8Array; observation: ArchivedHistoryObservation; originalChange: number[] | Uint8Array; originalAuthorizations: Array<number[] | Uint8Array> }
   assertCurrent()

@@ -3,6 +3,7 @@ import { WasmStateCore, type WasmVerifiedHistoryArchiveCapture, type WasmVerifie
   type WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
 import { captureIdentityProfile, canonicalizeJson } from "../domain/identity"
 import { signingEvidence } from "../domain/signingContext"
+import { workspaceEntityMap } from "../domain/model"
 import { defaultProofStore } from "../domain/proofs"
 import { resolveLocalSigningContext } from "../domain/localSigningContext"
 import type { useTincanban } from "../state"
@@ -71,7 +72,7 @@ export function prepareNativeCapture(source: NativeHistorySource, signer: Histor
   const preparation = previous ? WasmStateCore.prepareWorkspaceHistoryFromBasis(source, signer, previous) : WasmStateCore.prepareWorkspaceHistory(source, signer)
   let capture: WasmVerifiedHistoryArchiveCapture | undefined
   try {
-    capture = preparation.captureOriginals(historyEpoch, controlJson, authorizationJson) as WasmVerifiedHistoryArchiveCapture
+    capture = preparation.captureOriginals(historyEpoch, controlJson, authorizationJson, workspaceEntityMap) as WasmVerifiedHistoryArchiveCapture
     return { capture, rebase: capture.rebase(historyEpoch, transitionId) as WasmVerifiedHistoryRebase }
   } catch (error) {
     capture?.free()

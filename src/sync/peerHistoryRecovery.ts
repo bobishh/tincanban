@@ -23,6 +23,7 @@ type SourcePayload = { workspaceId: string; baselineId: string; historyEpoch: nu
   archive: { context: ArchiveTreeContext; root: ArchiveIndexRoot; admissionRevision: string; authorityRevision: string; captureRevision: string } }
 type IndexProgress = { complete: boolean; count: number }
 type IndexEntry = { key: string; objectId: string }
+type ArchiveSink = (objectId: string, binding: ArchiveObjectReadBinding, bytes: Uint8Array) => Promise<void>
 
 class ExportBudget {
   readonly missing = new Map<string, MissingPeerHistoryObject>()
@@ -39,12 +40,12 @@ class ExportBudget {
     }
     throw new MissingPeerObject("Peer history object is unavailable")
   }
-  retain(key: string, bytes: Uint8Array, pending: HistoryRecoveryEvidencePart[]) {
+  retain(key: string, bytes: Uint8Array, pending?: HistoryRecoveryEvidencePart[]) {
     if (!this.retained.has(key)) {
       this.totalBytes += bytes.length
       if (this.retained.size >= MAX_OBJECTS || this.totalBytes > MAX_BYTES) throw new Error("Peer history recovery exceeds its size bound")
       this.retained.add(key)
-      pending.push(...parts("peer-history-object", key, bytes))
+      pending?.push(...parts("peer-history-object", key, bytes))
     }
     this.missing.delete(key)
   }
@@ -105,7 +106,8 @@ class PeerHistorySourceExport {
   readonly context: ArchiveTreeContext
   readonly store: ArchiveObjectStore
   readonly readAhead: PeerHistoryReadAhead
-  constructor(readonly source: PeerHistoryRecoverySource, readonly payload: SourcePayload, readonly budget: ExportBudget) {
+  constructor(readonly source: PeerHistoryRecoverySource, readonly payload: SourcePayload, readonly budget: ExportBudget,
+    readonly sink?: ArchiveSink) {
     this.context = payload.archive.context
     this.readAhead = new PeerHistoryReadAhead(requests => this.readSources(requests))
     this.store = { read: (id, maximumBytes, binding) => this.read(id, maximumBytes, binding),
@@ -122,7 +124,8 @@ class PeerHistorySourceExport {
     const bytes = prefetched.found ? prefetched.bytes : await this.readSource(request)
     await this.budget.ensureCurrent()
     if (bytes === undefined) this.budget.unavailable(this.source.baselineId, objectId)
-    this.budget.retain(`${this.source.baselineId}:${objectId}`, bytes, this.pending)
+    this.budget.retain(`${this.source.baselineId}:${objectId}`, bytes, this.sink ? undefined : this.pending)
+    await this.sink?.(objectId, request.binding, bytes)
     return bytes
   }
   private async readSource(request: PeerHistoryReadRequest): Promise<Uint8Array | undefined> {
@@ -270,6 +273,17 @@ class PeerHistorySourceExport {
     }
     yield* this.flush()
   }
+}
+
+/** Traverse the complete signed catalogue and copy every authenticated object binding. */
+export async function copyPeerHistoryObjects(source: PeerHistoryRecoverySource, ensureCurrent: () => void | Promise<void>, sink: ArchiveSink) {
+  const budget = new ExportBudget(ensureCurrent)
+  const reader = new PeerHistorySourceExport(source, sourcePayload(source, new Set()), budget, sink)
+  // Object bytes go directly to the sink; the iterator still verifies all catalogue records.
+  const evidence = reader.evidence()
+  while (!(await evidence.next()).done) { /* Continue until verified. */ }
+  await ensureCurrent()
+  if (budget.missing.size) throw new Error("Cannot back up history until every signed archive object is available")
 }
 
 function archivePartIndex(entry: IndexEntry, previous: number, reference: ArchiveBytesReference) {

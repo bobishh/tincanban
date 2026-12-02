@@ -11,7 +11,7 @@ export type Hash = string
 export type Heads = Hash[]
 
 export type { Board, Column, FieldValue, PriorityRule, PriorityPolicy, CardAgingPolicy, Item, FieldDefinition, FileReference, AttachedDocument, DocumentTemplate, LegacyWritingTemplate, PdfArtifact, WorkspaceEntity, WorkspaceDocumentV2, EntityKind } from "./entitySchemas"
-export { isItem, entityKind, hasEntityKind } from "./entitySchemas"
+export { isItem, entityKind, hasEntityKind, workspaceEntityMap } from "./entitySchemas"
 export { isValidRank } from "./rank"
 export { validatePlacementParent, validateEntity, validateWorkspaceDoc } from "./validation"
 

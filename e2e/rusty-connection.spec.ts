@@ -19,6 +19,118 @@ async function connectFixtureBoard(page: Page, origin: string) {
   await page.getByRole("dialog", { name: "Device sync" }).getByRole("button", { name: "Close", exact: true }).click()
 }
 
+test.describe("Rusty-only archived history", () => {
+  test("Given two archived generations, when Rusty restarts and the source closes, then a cold browser can restore the original card", async ({ page, context, browser, baseURL }) => {
+    test.setTimeout(180_000)
+    await page.goto("/")
+    await createJobSearchWorkspace(page, "Rusty history fixture")
+    const rusty = await startRustyService({}, baseURL!)
+    let restored: BrowserContext | undefined
+    try {
+      await connectFixtureBoard(page, rusty.origin)
+      const boardUrl = page.url()
+      const board = await page.evaluate(async () => {
+        const { useTincanban } = await import("/src/test/stateFixture.ts")
+        const { privateReplicaStateStorageKey } = await import("/src/sync/privateReplicaRepository.ts")
+        const app = useTincanban()
+        const workspaceId = app.activeWorkspace.id, personId = app.getCurrentProfile()!.identity.personId
+        return { workspaceId, replicaKey: privateReplicaStateStorageKey(personId) }
+      })
+      const credentials = await context.storageState({ indexedDB: true })
+      retainOnlyWorkspaceAccess(credentials, baseURL!, board.replicaKey)
+      await addJobSearchLead(page, "Rusty history card")
+      await archiveFixtureRole(page, "Engineer", "Second version")
+      await archiveFixtureRole(page, "Second version", "Latest version")
+      await expect.poll(() => historyFixtureGenerations(page, board.workspaceId, rusty.origin, true), { timeout: 90_000 }).toBe(2)
+
+      await page.close()
+      await rusty.restart()
+      restored = await browser.newContext({ storageState: credentials })
+      await restored.routeWebSocket("**/*", socket => socket.close())
+      const cold = await restored.newPage()
+      let archiveRequests = 0
+      cold.on("request", request => {
+        const url = new URL(request.url())
+        if (request.method() === "GET" && url.origin === rusty.origin && url.pathname.includes("/archives/")) archiveRequests++
+      })
+      await cold.goto(boardUrl)
+      await cold.getByRole("button", { name: "Open Rusty history card — Latest version", exact: true }).click({ timeout: 60_000 })
+      await expect.poll(() => historyFixtureGenerations(cold, board.workspaceId, rusty.origin, false), { timeout: 30_000 }).toBe(2)
+      const detail = cold.getByRole("dialog", { name: "Item overview", exact: true })
+      await detail.getByRole("tab", { name: "History", exact: true }).click()
+      const history = detail.getByRole("region", { name: "Item history", exact: true })
+      const original = history.locator(".item-history-entry").filter({ hasText: "Create item" })
+      const earlier = history.getByRole("button", { name: "Load earlier history", exact: true })
+      for (let pass = 0; pass < 4 && !await original.count(); pass++) {
+        await earlier.click()
+        await expect(history.getByRole("status").filter({ hasText: "Reading archived versions…" })).toHaveCount(0, { timeout: 30_000 })
+        await expect(history.getByRole("alert")).toHaveCount(0)
+      }
+      await original.getByRole("button", { name: "Restore this version", exact: true }).click()
+      await expect(history.getByText("Version restored", { exact: true })).toBeVisible()
+      await expect(cold.getByRole("button", { name: "Open Rusty history card — Engineer", exact: true, includeHidden: true })).toBeAttached()
+      expect(archiveRequests).toBeGreaterThan(0)
+    } finally {
+      await restored?.close()
+      await rusty.close()
+    }
+  })
+})
+
+async function historyFixtureGenerations(page: Page, workspaceId: string, origin: string, requireUpload: boolean) {
+  return page.evaluate(async ({ workspaceId, origin, requireUpload }) => {
+    const { useTincanban } = await import("/src/test/stateFixture.ts")
+    const { defaultStorage } = await import("/src/storage.ts")
+    const { getReplicaConfigurations, getPrivateReplicaProgress } = await import("/src/sync/privateReplicaRepository.ts")
+    const { createPeerHistoryBackupRepository } = await import("/src/sync/peerHistoryBackupRepository.ts")
+    const owner = useTincanban().getCurrentProfile()!.identity.personId
+    const config = (await getReplicaConfigurations(owner)).find(item => item.workspaceId === workspaceId && item.origin === origin)
+    const baselineId = await defaultStorage.readWorkspaceBaselineId(workspaceId)
+    if (!config || !baselineId) return 0
+    const backup = await createPeerHistoryBackupRepository(owner, config, () => {}).read(baselineId)
+    if (!backup) return 0
+    if (requireUpload) {
+      const revision = (await getPrivateReplicaProgress(owner, config)).uploadedRevision
+      if (!revision?.includes(backup.entries[0]!.root.root.ciphertextId)) return 0
+    }
+    return backup.entries.length
+  }, { workspaceId, origin, requireUpload })
+}
+
+async function archiveFixtureRole(page: Page, from: string, to: string) {
+  await page.getByRole("button", { name: `Open Rusty history card — ${from}`, exact: true }).click()
+  const detail = page.getByRole("dialog", { name: "Item overview", exact: true })
+  await detail.getByRole("button", { name: "Edit", exact: true }).click()
+  const edit = page.getByRole("dialog", { name: "Edit item", exact: true })
+  await edit.getByLabel("Role *").fill(to)
+  await edit.getByRole("button", { name: "Save changes", exact: true }).click()
+  await detail.getByRole("button", { name: "Close detail", exact: true }).click()
+  await page.getByRole("button", { name: "Settings", exact: true }).click()
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true })
+  await settings.getByRole("tab", { name: "Workspace", exact: true }).click()
+  const history = settings.getByRole("region", { name: "Workspace history", exact: true })
+  await history.getByRole("button", { name: "Archive older history", exact: true }).click()
+  const complete = history.getByRole("status").filter({ hasText: "Older history archived" })
+  await expect(complete.or(history.getByRole("alert"))).toBeVisible({ timeout: 30_000 })
+  await expect(history.getByRole("alert")).toHaveCount(0)
+  await settings.getByRole("button", { name: "Dismiss", exact: true }).click()
+}
+
+function retainOnlyWorkspaceAccess(state: Awaited<ReturnType<BrowserContext["storageState"]>>, origin: string, replicaKey: string) {
+  const saved = state.origins.find(item => item.origin === origin) as (typeof state.origins)[number] & {
+    indexedDB: Array<{ name: string; stores: Array<{ records: Array<{ key?: string; value?: string }> }> }>
+  }
+  expect(saved).toBeDefined()
+  const content = new Set(["tincanban-workspace-state", "tincanban-history-preparations-v1"])
+  saved.indexedDB = saved.indexedDB.filter(database => !content.has(database.name))
+  const preference = saved.indexedDB.find(database => database.name === "tincanban-local-state-v1")
+    ?.stores.flatMap(store => store.records).find(record => record.key === replicaKey)
+  if (!preference?.value) throw new Error("Cold fixture could not locate its replica preference")
+  const savedAccess = JSON.parse(preference.value) as { progress: Record<string, unknown> }
+  savedAccess.progress = {}
+  preference.value = JSON.stringify(savedAccess)
+}
+
 test("Given a public board connected directly to Rusty, when an update fails and the owner retries, then keep the public link and resume delivery", async ({ page, baseURL }) => {
   test.setTimeout(90_000)
   await page.goto("/")

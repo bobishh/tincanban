@@ -6,9 +6,11 @@ import { reverifyStoredPeerHistoryBaseline } from "./peerHistoryBaselineReceiver
 import { workspacePeerHistoryRecoverySources, type PeerHistoryRemoteRead, type WorkspacePeerHistoryRecoverySource } from "./workspacePeerHistoryRecoverySources"
 import type { PeerHistoryRecoverySource } from "./peerHistoryRecovery"
 
-type Source = PeerHistoryRecoverySource & {
+type LineageSource = PeerHistoryRecoverySource & {
+  document: Uint8Array
+}
+type Source = LineageSource & {
   row?: WorkspacePeerHistoryRecoverySource["row"]
-  document?: Uint8Array
 }
 type MissingParent = { baselineId: string; objectId: string }
 
@@ -18,9 +20,9 @@ export async function workspacePeerHistoryRecoveryLineage(input: {
   trustedScopeAuthority: unknown; readObject?: PeerHistoryRemoteRead
   readBaseline?: (workspaceId: string, baselineId: string) => Promise<PeerHistoryBaselineDescriptor | undefined>
   readDocument?: (workspaceId: string, descriptor: PeerHistoryBaselineDescriptor) => Promise<Uint8Array | undefined>
-}): Promise<{ sources: PeerHistoryRecoverySource[]; missingParents: MissingParent[] }> {
+}): Promise<{ sources: LineageSource[]; missingParents: MissingParent[] }> {
   const initial = await workspacePeerHistoryRecoverySources(input.personId, input.workspaceId, input.guard, input.readObject)
-  const sources = new Map(initial.map(source => [source.baselineId, source as Source]))
+  const sources = new Map<string, Source>(initial.map(source => [source.baselineId, { ...source, document: source.row.document }]))
   const missing = new Map<string, MissingParent>()
   if (sources.size && !input.trustedScopeAuthority) throw new Error("Peer history requires a saved signed workspace authority")
 

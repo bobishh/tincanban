@@ -20,13 +20,29 @@ export async function startIdentityRustyService(corsOrigin: string, listenAddres
 
 async function startRustyServiceWithEnvironment(env: Record<string, string>, listenAddress = "127.0.0.1:0") {
   const directory = await mkdtemp(join(tmpdir(), "rusty-mobile-"))
+  try {
+    let active = await spawnRusty(directory, listenAddress, env)
+    const origin = active.origin
+    return { origin, restart: async () => {
+      await active.stop()
+      active = await spawnRusty(directory, new URL(origin).host, env)
+    }, close: async () => {
+      await active.stop()
+      await rm(directory, { recursive: true, force: true })
+    } }
+  } catch (error) {
+    await rm(directory, { recursive: true, force: true })
+    throw error
+  }
+}
+
+async function spawnRusty(directory: string, listenAddress: string, env: Record<string, string>) {
   const child = spawn(resolve(process.env.TINCANBAN_RUSTY_BINARY ?? "../mesh-lighthouse/target/debug/mesh-lighthouse"),
     [directory, listenAddress], { env })
   const closed = new Promise<void>(done => child.once("close", () => done()))
-  const close = async () => {
-    child.kill("SIGTERM")
+  const stop = async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM")
     await closed
-    await rm(directory, { recursive: true, force: true })
   }
   child.stderr?.on("data", chunk => { process.stderr.write(chunk) })
   try {
@@ -43,9 +59,9 @@ async function startRustyServiceWithEnvironment(env: Record<string, string>, lis
     const discovery = await fetch(`${origin}/.well-known/mesh-lighthouse`, { signal: AbortSignal.timeout(30_000) })
     await discovery.text()
     if (!discovery.ok) throw new Error(`Rusty discovery failed with HTTP ${discovery.status}`)
-    return { origin, close }
+    return { origin, stop }
   } catch (error) {
-    await close()
+    await stop()
     throw error
   }
 }
