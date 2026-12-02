@@ -9,6 +9,7 @@ import { hasEntityKind, type WorkspaceDocumentV2 } from "../domain/model"
 import { canonicalizeJson, type LocalProfile } from "../domain/identity"
 import { defaultProofStore } from "../domain/proofs"
 import { resolveLocalSigningContext } from "../domain/localSigningContext"
+import { SigningAuthorityChangedError } from "../domain/signingContext"
 import { exportAuthorizationBundle, workspaceRole, localWorkspaceAdmissionAuthority, readWorkspaceSigningAuthority } from "../sync/changeAuthorization"
 import { encodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
 import { assertWorkspaceReplicaPurpose } from "../sync/replicaPurpose"
@@ -100,22 +101,35 @@ export async function exportApprovedAutomation(tincanban: ReturnType<typeof useT
     }
     return canonicalizeJson([evidence.fingerprint, evidence.authority.currentEpoch])
   }
-  await currentAuthority()
-  const bytes = await tincanban.readWorkspaceBytes(workspaceId)
-  const authorization = await exportAuthorizationBundle(bytes, profile)
-  const storage = await captureApprovalStorage(standing, config, mesh)
-  if (storage) assertNoOtherLegacyAutomation(doc, worker)
-  const packet = await prepareAutomationActivation({ profile, doc, bytes, authorization, blind: config ?? { workspaceId },
-    worker, configuration, mesh, membership: storage?.membership, serviceIssuerKeyId: storage?.issuerKeyId,
-    expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
-    signingContext: async (purpose, binding) => {
-      const stored = await defaultProofStore.listCertificates()
-      const certificates = [...authorization.authority.currentOwner.certificates,
-        ...stored.filter(value => value.payload.personId === profile.identity.personId)]
-      return resolveLocalSigningContext(profile, purpose, binding, {
-        certificates, ensureCurrent, currentAuthority, expiresAt: Date.now() + 60_000,
-      })
-    } })
+  const draftApproval = async () => {
+    const revision = await currentAuthority()
+    const requireDraftAuthority = async () => {
+      if (await currentAuthority() !== revision) throw new SigningAuthorityChangedError()
+      return revision
+    }
+    const bytes = await tincanban.readWorkspaceBytes(workspaceId)
+    const authorization = await exportAuthorizationBundle(bytes, profile)
+    const storage = await captureApprovalStorage(standing, config, mesh)
+    if (storage) assertNoOtherLegacyAutomation(doc, worker)
+    const packet = await prepareAutomationActivation({ profile, doc, bytes, authorization, blind: config ?? { workspaceId },
+      worker, configuration, mesh, membership: storage?.membership, serviceIssuerKeyId: storage?.issuerKeyId,
+      expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
+      signingContext: async (purpose, binding) => {
+        const stored = await defaultProofStore.listCertificates()
+        const certificates = [...authorization.authority.currentOwner.certificates,
+          ...stored.filter(value => value.payload.personId === profile.identity.personId)]
+        return resolveLocalSigningContext(profile, purpose, binding, {
+          certificates, ensureCurrent, currentAuthority: requireDraftAuthority, expiresAt: Date.now() + 60_000,
+        })
+      } })
+    await requireDraftAuthority()
+    return { packet, storage }
+  }
+  const { packet, storage } = await draftApproval().catch(error => {
+    if (!(error instanceof SigningAuthorityChangedError)) throw error
+    // Nothing has been persisted yet. Start again with fresh owner evidence.
+    return draftApproval()
+  })
   await ensureCurrent()
   if (renewal && !standing) requireLegacyRenewal(renewal, packet.grant)
   if (config?.historicalContentKeyVariants) {

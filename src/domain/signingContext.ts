@@ -23,6 +23,11 @@ type Internal = { key: CryptoKey; evidence: Evidence; purpose: string; domain: s
 const contexts = new WeakMap<VerifiedSigningContext, Internal>()
 const verifiedKeys = new WeakMap<CryptoKey, Map<string, Evidence>>()
 const copy = <T>(value: T): T => structuredClone(value)
+const changedContext = "Signing identity or authority changed; prepare the operation again"
+
+export class SigningAuthorityChangedError extends Error {
+  constructor() { super(changedContext) }
+}
 
 /** Resolve identity proof and live scope binding; the current-authority provider must enforce its policy. */
 export async function resolveSigningContext(request: SigningContextRequest): Promise<VerifiedSigningContext> {
@@ -159,9 +164,8 @@ async function assertCurrent(context: VerifiedSigningContext, value: Internal) {
   assertTime()
   const current = await value.current()
   assertTime()
-  if (current.personId !== context.personId || current.deviceId !== context.deviceId || current.authorityRevision !== value.revision) {
-    throw new Error("Signing identity or authority changed; prepare the operation again")
-  }
+  if (current.personId !== context.personId || current.deviceId !== context.deviceId) throw new Error(changedContext)
+  if (current.authorityRevision !== value.revision) throw new SigningAuthorityChangedError()
 }
 
 function internal(context: VerifiedSigningContext): Internal {

@@ -6,6 +6,7 @@ import { createWorkspaceDoc } from "../test/boardFixture"
 import { initializeAutomerge } from "../crdt"
 import type { LocalProfile } from "../domain/identity"
 import type { WorkspaceDocumentV2 } from "../domain/model"
+import { SigningAuthorityChangedError } from "../domain/signingContext"
 import { exportApprovedAutomation } from "./automationActivation"
 
 const mocks = vi.hoisted(() => ({ prepare: vi.fn(), resolveContext: vi.fn(), exportAuthorization: vi.fn(),
@@ -198,6 +199,25 @@ describe("automation activation signing boundary", () => {
     await expect(exportApprovedAutomation(state.host as never, state.config, JSON.stringify({ integrationId: "legacy-route" })))
       .rejects.toThrow(/owner/i)
     expect(mocks.prepare).not.toHaveBeenCalled()
+    expect(state.host.executeCommandAsync).not.toHaveBeenCalled()
+  })
+
+  it("Given signing authority changes while drafting a package, when it still authorizes the owner, then rebuild the package and persist approval once", async () => {
+    const state = fixture()
+    readyMocks(state)
+    mocks.prepare.mockRejectedValueOnce(new SigningAuthorityChangedError())
+    await expect(exportApprovedAutomation(state.host as never, state.config, "{}")).resolves.toBeTruthy()
+    expect(mocks.prepare).toHaveBeenCalledTimes(2)
+    expect(state.host.executeCommandAsync).toHaveBeenCalledOnce()
+  })
+
+  it("Given signing authority changes and removes the owner's access, when drafting is retried, then never persist approval", async () => {
+    const state = fixture()
+    readyMocks(state)
+    mocks.prepare.mockRejectedValueOnce(new SigningAuthorityChangedError())
+    mocks.workspaceRole.mockResolvedValueOnce("owner").mockResolvedValueOnce("visitor")
+    await expect(exportApprovedAutomation(state.host as never, state.config, "{}")).rejects.toThrow("Only the current workspace owner")
+    expect(mocks.prepare).toHaveBeenCalledOnce()
     expect(state.host.executeCommandAsync).not.toHaveBeenCalled()
   })
 
