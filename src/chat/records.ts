@@ -6,7 +6,7 @@ import { peerStore } from "../sync/peerStore"
 import { keyId, verifyDeviceChain, type WorkspaceAuthority } from "../sync/meshRecords"
 import { canWorkspace } from "../domain/permissions"
 import { parseAutomationGrantScope, parseAutomationMembershipScope,
-  type AutomationMembershipGrant, type StandingAutomationWorkspaceGrant } from "@meta-uber/mesh-workspace"
+  type AutomationMembershipGrant, type StandingAutomationWorkspaceGrant } from "../product-replica/automationGrant"
 import type { RustyAutomationOperationEvidence } from "@meta-uber/mesh-replication/rusty-automation-credentials"
 
 type ChatGrant = WorkspaceGrant | StandingAutomationWorkspaceGrant | AutomationMembershipGrant

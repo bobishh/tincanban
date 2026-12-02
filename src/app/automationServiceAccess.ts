@@ -1,7 +1,7 @@
 import { discoverRustyService } from "@meta-uber/mesh-replication/rusty-management"
 import { registerRustyResourcePrincipalGrant } from "@meta-uber/mesh-replication/rusty-principal-grant"
 import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
-import type { AutomationMembershipGrant, StandingAutomationWorkspaceGrant } from "@meta-uber/mesh-workspace"
+import type { AutomationMembershipGrant, StandingAutomationWorkspaceGrant } from "../product-replica/automationGrant"
 import type { LocalProfile } from "../domain/identity"
 import { canonicalizeJson } from "../domain/identityCrypto"
 import { signWithContext } from "../domain/signingContext"

@@ -1,4 +1,4 @@
-import { createAutomationMembershipGrant, createStandingAutomationWorkspaceGrant } from "@meta-uber/mesh-workspace"
+import { createAutomationMembershipGrant, createStandingAutomationWorkspaceGrant } from "../product-replica/automationGrant"
 import { describe, it, expect, beforeEach, vi } from "vitest"
 import {
   bootstrapIdentity,

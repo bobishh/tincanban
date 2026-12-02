@@ -1,5 +1,5 @@
 import type { IdentityProfileState } from "./identityProfileState"
-import type { AutomationGrantScope as MeshAutomationGrantScope } from "@meta-uber/mesh-workspace"
+import type { AutomationGrantScope } from "../product-replica/automationGrant"
 
 export type EntityId = string
 export type WorkspaceId = string
@@ -149,7 +149,7 @@ export type WorkspaceGrant = SignedEnvelope<{
   automation?: AutomationGrantScope
 }>
 
-export type AutomationGrantScope = MeshAutomationGrantScope
+export type { AutomationGrantScope } from "../product-replica/automationGrant"
 
 export type WorkspaceGenesis = SignedEnvelope<{
   kind: "workspace-genesis"

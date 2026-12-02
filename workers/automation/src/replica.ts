@@ -26,7 +26,7 @@ import { parseAutomationMeshConnection, type AutomationMeshConnection } from "..
 import { createLocalRootIdentityAuthorityView, emptyIdentityProfileState, signEnvelope } from "@meta-uber/mesh-identity";
 import { parseAutomationMembershipScope, parseStandingAutomationGrantScope,
   type AutomationMembershipGrant, type AutomationMembershipScope,
-  type StandingAutomationGrantScope, type StandingAutomationWorkspaceGrant } from "@meta-uber/mesh-workspace";
+  type StandingAutomationGrantScope, type StandingAutomationWorkspaceGrant } from "../../../src/product-replica/automationGrant";
 import { publishRustyIdentityAuthorityView, readRustyIdentityAuthorityStatus } from "@meta-uber/mesh-replication/rusty-identity-authority";
 import { createRustyAutomationCredentials, RustyAutomationAccessError,
   type RustyAutomationCredential } from "@meta-uber/mesh-replication/rusty-automation-credentials";

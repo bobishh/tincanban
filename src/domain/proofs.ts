@@ -17,7 +17,7 @@ import {
 } from "./identityCrypto"
 import type { LocalProfile } from "./identity"
 import { signWithContext, signingEvidence, type VerifiedSigningContext } from "./signingContext"
-import { createAutomationWorkspaceGrant as issueAutomationGrant, parseAutomationGrantScope } from "@meta-uber/mesh-workspace"
+import { createAutomationWorkspaceGrant as issueAutomationGrant, parseAutomationGrantScope } from "../product-replica/automationGrant"
 import { readLocal, updateLocal } from "../localDb"
 export { certHashDefault, validateCertificateChain } from "./proofValidation"
 

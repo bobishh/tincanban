@@ -1,6 +1,6 @@
 import type { AutomationGrantScope, WorkspaceGrant } from "../domain/model"
 import { createAutomationMembershipGrant, createStandingAutomationWorkspaceGrant,
-  type AutomationMembershipGrant, type StandingAutomationWorkspaceGrant } from "@meta-uber/mesh-workspace"
+  type AutomationMembershipGrant, type StandingAutomationWorkspaceGrant } from "../product-replica/automationGrant"
 import type { SignedEnvelope } from "../domain/identityCrypto"
 import { canonicalizeJson, publicKeyId, verifyEnvelope, type LocalProfile } from "../domain/identity"
 import { automationTypes, parseAutomationDefinition, type AutomationDefinition } from "../domain/automationContract"

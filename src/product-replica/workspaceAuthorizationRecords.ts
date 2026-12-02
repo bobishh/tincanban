@@ -1,4 +1,4 @@
-import type { WorkspaceAuthority, WorkspaceMemberGrant, StandingAutomationWorkspaceGrant } from "@meta-uber/mesh-workspace"
+import type { WorkspaceAuthority, WorkspaceMemberGrant } from "@meta-uber/mesh-workspace"
 import type { WasmIdentityCrypto } from "@meta-uber/mesh-transport/wasm"
 import { canonicalizeJson, type SignedEnvelope } from "../domain/identityCrypto"
 import type { DeviceCertificate } from "../domain/model"
@@ -8,7 +8,7 @@ export type WorkspaceChangeAuthorization = {
   signed: SignedEnvelope<{ kind: "workspace-changes"; version: 1; workspaceId: string; hashes: string[]; personId: string; deviceId: string }>
   publicKey: string
   certificates: DeviceCertificate[]
-  grant?: WorkspaceMemberGrant | StandingAutomationWorkspaceGrant
+  grant?: WorkspaceMemberGrant
   automationOperation?: RustyAutomationOperationEvidence
   ownerPublicKey: string
   ownerCertificates: DeviceCertificate[]
