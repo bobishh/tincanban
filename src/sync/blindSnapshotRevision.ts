@@ -4,16 +4,18 @@ import { readChatContentRevision } from "../chat/service"
 import { canonicalizeJson } from "../domain/identity"
 import { localWorkspaceAdmissionAuthority } from "./changeAuthorization"
 import { admissionPolicy } from "./workspaceAdmissionCheckpoint"
+import { WorkspaceUnavailableError } from "../workspaceAvailability"
 
 /** Bind unchanged polling to durable raw evidence, current rights and bounded chat export. */
-export function createBlindSnapshotRevision(app: Pick<ReturnType<typeof useTincanban>, "readWorkspaceDoc" | "getCurrentProfile">) {
+export function createBlindSnapshotRevision(app: Pick<ReturnType<typeof useTincanban>, "getCurrentProfile">) {
   let cachedRoot: { id: string; ownerPersonId: string; revision: string } | undefined
   return async (id: string): Promise<string | undefined> => {
     const revision = await defaultStorage.readWorkspaceRevision(id)
     if (!revision) return undefined
     if (cachedRoot?.id !== id || cachedRoot.revision !== revision) {
-      const doc = await app.readWorkspaceDoc(id)
-      cachedRoot = { id, ownerPersonId: doc.ownerPersonId, revision }
+      const ownerPersonId = await defaultStorage.readWorkspaceOwner(id)
+      if (ownerPersonId === undefined) throw new WorkspaceUnavailableError()
+      cachedRoot = { id, ownerPersonId, revision }
     }
     const profile = app.getCurrentProfile() ?? undefined
     const context = await localWorkspaceAdmissionAuthority(cachedRoot, profile)

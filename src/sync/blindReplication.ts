@@ -131,7 +131,7 @@ export class BlindReplica {
   /** One empty inventory already ran. Skip snapshot and file preparation only while that durable upload is still current. */
   private async currentUploadNeedsNoWrite(): Promise<boolean> {
     const inventory = this.engine.inventoryStatus()
-    if (!inventory || inventory.objects.length > 0 || inventory.hasMore || this.checkpointAvailable()) return false
+    if (!inventory || inventory.objects.length > 0 || inventory.hasMore) return false
     if (await this.store.attachmentRetryPending?.()) return false
     return this.uploadedRevisionIsCurrent()
   }
@@ -318,9 +318,20 @@ export class BlindReplica {
     return { bytes, snapshot, plaintext, hash: await blindHash(plaintext) }
   }
 
-  private checkpointAvailable(): boolean {
-    return !!(this.store.prepareCheckpoint && this.store.checkpointAllowed && this.transport.checkpoint &&
-      (this.checkpointPending || this.retainedObjects >= 8))
+  private async mayReplaceRetainedSnapshots(): Promise<boolean> {
+    if (!this.store.prepareCheckpoint || !this.store.checkpointAllowed || !this.transport.checkpoint) return false
+    if (this.checkpointPending) return true
+    if (this.retainedObjects < 8) return false
+    try {
+      const history = await this.store.readHistoryBaseline?.(this.config.workspaceId)
+      // An inline attestation does not cover the original archive. Keep the
+      // remote objects and avoid revalidating all local history on each poll.
+      return !history || "basis" in history
+    } catch {
+      // A failed probe leaves eligibility open. The guarded preparation below
+      // still has to read and validate the current history before replacement.
+      return true
+    }
   }
 
   private async prepareCheckpointState(): Promise<boolean> {
@@ -348,7 +359,7 @@ export class BlindReplica {
   }
 
   private async checkpoint(): Promise<"skipped" | "completed" | "conflict"> {
-    if (!this.checkpointAvailable() || !await this.prepareCheckpointState()) return "skipped"
+    if (!await this.prepareCheckpointState()) return "skipped"
     const pending = this.checkpointPending!
     this.observe("mesh.rusty.checkpoint.started", { phase: "replacement", bytes: pending.bytes })
     let sequence: number
@@ -415,9 +426,10 @@ export class BlindReplica {
       const caughtUp = await this.pullNow(observeRead)
       if (this.config.boardAccess?.mode === "read") return caughtUp
       if (caughtUp) this.store.prepareHistoryArchive?.()
-      if (caughtUp && await this.currentUploadNeedsNoWrite()) return true
+      const replaceRetained = caughtUp && await this.mayReplaceRetainedSnapshots()
+      if (caughtUp && !replaceRetained && await this.currentUploadNeedsNoWrite()) return true
       await this.store.prepareAttachments?.()
-      if (caughtUp) {
+      if (replaceRetained) {
         const result = await this.checkpoint()
         if (result === "conflict") return false
         if (result === "completed") return true

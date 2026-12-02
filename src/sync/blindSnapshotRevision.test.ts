@@ -2,10 +2,12 @@ import { beforeEach, expect, test, vi } from "vitest"
 import { createBlindSnapshotRevision } from "./blindSnapshotRevision"
 
 const state = vi.hoisted(() => ({ revision: "saved-1" as string | undefined, authority: "authority-1",
+  readOwner: vi.fn(),
   chatRevision: "generation-1:0", historicalReads: 0,
   chat: { version: 1, messages: [] as unknown[], profiles: [] as unknown[], typing: [] as unknown[] },
   duringChat: undefined as (() => void) | undefined }))
-vi.mock("../storage", () => ({ defaultStorage: { readWorkspaceRevision: async () => state.revision } }))
+vi.mock("../storage", () => ({ defaultStorage: { readWorkspaceRevision: async () => state.revision,
+  readWorkspaceOwner: state.readOwner } }))
 vi.mock("../chat/service", () => ({
   exportChat: async () => { state.historicalReads++; state.duringChat?.(); return state.chat },
   readChatContentRevision: async () => { const revision = state.chatRevision; state.duringChat?.(); return revision },
@@ -17,6 +19,7 @@ beforeEach(() => {
   state.chat = { version: 1, messages: [], profiles: [], typing: [] }
   state.duringChat = undefined
   state.chatRevision = "generation-1:0"; state.historicalReads = 0
+  state.readOwner.mockReset().mockResolvedValue("owner")
 })
 
 function fixture() {
@@ -24,12 +27,13 @@ function fixture() {
   return { app, read: createBlindSnapshotRevision(app) }
 }
 
-test("Given unchanged durable evidence, When polling repeats, Then root metadata is read once and typing cannot force historical snapshot work", async () => {
+test("Given a closed board with durable evidence, When polling repeats, Then its stored owner is read once without opening the document", async () => {
   const f = fixture(), first = await f.read("board")
   expect(first).toBeTruthy()
   state.chat.typing = ["ephemeral typing"]
   expect(await f.read("board")).toBe(first)
-  expect(f.app.readWorkspaceDoc).toHaveBeenCalledOnce()
+  expect(state.readOwner).toHaveBeenCalledExactlyOnceWith("board")
+  expect(f.app.readWorkspaceDoc).not.toHaveBeenCalled()
   expect(state.historicalReads).toBe(0)
 })
 

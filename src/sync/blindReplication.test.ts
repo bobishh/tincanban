@@ -503,6 +503,35 @@ test("Given quarantined or pending raw history, when a pass catches up, the clie
   expect(fixture.config.cursor).toBe(8)
 })
 
+test("Given a current archived workspace with eight retained snapshots, when Rusty polling repeats, then skip full checkpoint admission and keep every object", async () => {
+  const config: BlindReplicaConfig = { origin: "http://localhost:8080", scopeId: "archived", servicePublicKey: signer.publicKey,
+    readToken: "read", writeToken: "write", policyRevision: 1, keyEpoch: 1,
+    contentKey: encodeBlindBytes(crypto.getRandomValues(new Uint8Array(32))), workspaceId: "board", cursor: 8, lastUploaded: "uploaded" }
+  const progress = { ...emptyReplicaState<BlindObject>("archive-checkpoint", 8, "uploaded"), uploadedRevision: "current" }
+  const read = vi.fn(async () => new Uint8Array([1]))
+  const checkpointAllowed = vi.fn(async () => true)
+  const prepareAttachments = vi.fn(async () => {})
+  const upload = vi.fn(async () => { throw new Error("Unchanged snapshot should not upload") })
+  const checkpoint = vi.fn(async () => { throw new Error("Checkpoint must preserve the existing history") })
+  const replica = new BlindReplica(config, {
+    replicaBinding: progress.binding, readReplicaProgress: async () => progress, read, readSnapshotRevision: async () => "current",
+    readHistoryBaseline: async () => storedHistoryBaseline(), checkpointAllowed, prepareCheckpoint: async () => undefined,
+    prepareAttachments, authorization: async () => ({ signed: true }), readChat: async () => null,
+    mergeChat: async () => {}, merge: async () => {}, persist: async () => {},
+  }, {
+    inventory: async () => ({ objects: [], cursor: 8, hasMore: false, objectCount: 8, maxSequence: 8 }),
+    download: async () => { throw new Error("Unexpected download") }, checkpoint, upload,
+  })
+
+  expect(await replica.sync()).toBe(true)
+  expect(await replica.sync()).toBe(true)
+  expect(checkpointAllowed).not.toHaveBeenCalled()
+  expect(prepareAttachments).not.toHaveBeenCalled()
+  expect(read).not.toHaveBeenCalled()
+  expect(checkpoint).not.toHaveBeenCalled()
+  expect(upload).not.toHaveBeenCalled()
+})
+
 test("Given a checkpoint receipt lost after durable storage, retries preserve ciphertext and authorization while advancing the local cursor only after confirmation", async () => {
   const fixture = await checkpointFixture()
   fixture.failure = "lost"
