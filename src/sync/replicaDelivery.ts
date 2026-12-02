@@ -94,7 +94,13 @@ export function createReplicaDelivery(host: ReplicaDeliveryHost, backgroundLimit
     return running ?? Promise.resolve()
   }
 
-  function deliverFull(duringAction = false) {
+  function deliverFull(duringAction = false, refreshWorkspaceId?: string) {
+    if (refreshWorkspaceId && running) {
+      if (deliverScope && !host.accessReserved()) {
+        // The current pass tracks and reports this newly scheduled scope read.
+        void deliverScope(refreshWorkspaceId, true).catch(() => undefined)
+      } else note(refreshWorkspaceId, true)
+    }
     return start(duringAction, "full")
   }
 

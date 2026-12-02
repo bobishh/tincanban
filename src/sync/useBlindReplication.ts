@@ -75,7 +75,8 @@ export function useBlindReplication(tincanban: App) {
   const sessionView = () => ({ identity, session, disposed })
   const advance = (owner: string) => { const epoch = ++session; identity = owner; delivery.retire(); return epoch }
   const stop = watchRustyIdentity(tincanban, personId, profileBinding, state, freshness, runtime, deviceAccess, delivery, isLive, advance)
-  const stopTriggers = startPrivateReplicationTriggers(now, () => delivery.deliverFull(), () => freshness.value?.reset())
+  const stopTriggers = startPrivateReplicationTriggers(now,
+    resumed => delivery.deliverFull(false, resumed ? tincanban.activeWorkspace.id : undefined), () => freshness.value?.reset())
   const stopPreferences = subscribeIdentityDevicePreferences(owner => {
     void refreshPrivatePreferences(owner, sessionView, reload, () => delivery.deliverFull(), () => delivery.currentPass(), cause => reportDeviceSyncProblem(state, cause))
   })
@@ -102,7 +103,7 @@ function lazyReplicaDelivery(input: Parameters<typeof createPrivateReplicaDelive
 
   return {
     deliverBoard: intent => invoke(ready => ready.deliverBoard(intent)),
-    deliverFull: duringAction => invoke(ready => ready.deliverFull(duringAction)),
+    deliverFull: (duringAction, refreshWorkspaceId) => invoke(ready => ready.deliverFull(duringAction, refreshWorkspaceId)),
     currentPass: () => delivery?.currentPass() ?? loading?.then(ready => ready.currentPass(), () => undefined) ?? Promise.resolve(),
     releaseReservation: () => { delivery?.releaseReservation() },
     retire: () => { delivery?.retire() },

@@ -9,27 +9,28 @@ export function replicationPollDelay(hidden: boolean): number {
 }
 
 /** Periodic discovery and resume stay independent of one board's local change. */
-export function startPrivateReplicationTriggers(now: Ref<number>, sync: () => Promise<void>, onResume: () => void = () => {}) {
+export function startPrivateReplicationTriggers(now: Ref<number>, sync: (resumed?: boolean) => Promise<void>, onResume: () => void = () => {}) {
   const hidden = () => typeof document !== "undefined" && document.hidden
   const healthClock = setInterval(() => { now.value = Date.now() }, 1000)
   let timer = setInterval(() => { void sync() }, replicationPollDelay(hidden()))
-  const resume = () => {
+  const resume = (visibleAgain = false) => {
     now.value = Date.now()
     onResume()
-    void sync()
+    void sync(visibleAgain)
   }
-  const onPageShow = (event: PageTransitionEvent) => { if (event.persisted) resume() }
+  const onPageShow = (event: PageTransitionEvent) => { if (event.persisted) resume(true) }
+  const onOnline = () => resume()
   const onVisibility = () => {
     clearInterval(timer)
     timer = setInterval(() => { void sync() }, replicationPollDelay(hidden()))
     if (hidden()) void sync()
-    else resume()
+    else resume(true)
   }
   if (typeof document !== "undefined" && typeof document.addEventListener === "function") document.addEventListener("visibilitychange", onVisibility)
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     window.addEventListener("pagehide", onVisibility)
     window.addEventListener("pageshow", onPageShow)
-    window.addEventListener("online", resume)
+    window.addEventListener("online", onOnline)
   }
   return () => {
     clearInterval(timer)
@@ -38,7 +39,7 @@ export function startPrivateReplicationTriggers(now: Ref<number>, sync: () => Pr
     if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
       window.removeEventListener("pagehide", onVisibility)
       window.removeEventListener("pageshow", onPageShow)
-      window.removeEventListener("online", resume)
+    window.removeEventListener("online", onOnline)
     }
   }
 }

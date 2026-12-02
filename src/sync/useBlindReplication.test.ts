@@ -513,6 +513,30 @@ it("Given personal inventory never resolves, when an installed board is already 
   await vi.waitFor(() => expect(controller.statuses.value[replicaKey(f.workspace)]?.phase).toBe("synced"))
 })
 
+it("Given the full pass is still checking the profile, when the user returns to the tab, then the active board starts a fresh read", async () => {
+  const f = await fixture()
+  await setReplicaPreference(f.personId, f.identity)
+  await setReplicaPreference(f.personId, f.workspace)
+  const profile = Promise.withResolvers<boolean>()
+  const freshRead = Promise.withResolvers<boolean>()
+  runtime.identitySync.mockReturnValueOnce(profile.promise)
+  runtime.workspaceSync.mockResolvedValueOnce(true).mockReturnValueOnce(freshRead.promise)
+  const windowEvents = new EventTarget()
+  vi.stubGlobal("window", windowEvents)
+  const controller = f.start()
+  try {
+    await vi.waitFor(() => expect(runtime.identitySync).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(controller.statuses.value[replicaKey(f.workspace)]?.phase).toBe("synced"))
+    const restored = Object.assign(new Event("pageshow"), { persisted: true })
+    windowEvents.dispatchEvent(restored)
+    await vi.waitFor(() => expect(runtime.workspaceSync).toHaveBeenCalledTimes(2), { timeout: 500 })
+    expect(controller.statuses.value[replicaKey(f.workspace)]?.phase).toBe("syncing")
+    freshRead.resolve(true)
+    await vi.waitFor(() => expect(controller.statuses.value[replicaKey(f.workspace)]?.phase).toBe("synced"))
+    expect(controller.statuses.value[replicaKey(f.identity)]?.phase).toBe("syncing")
+  } finally { profile.resolve(true); freshRead.resolve(true); vi.unstubAllGlobals() }
+})
+
 it("Given one installed board connection is held, when the active board has another connection, then that connection still syncs", async () => {
   const f = await fixture()
   const other: BlindReplicaConfig = { ...f.workspace, scopeId: `held-${crypto.randomUUID()}` }
