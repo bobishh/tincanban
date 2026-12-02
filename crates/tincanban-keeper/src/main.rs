@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use iroh::{EndpointAddr, EndpointId};
+use iroh::{EndpointAddr, EndpointId, RelayUrl, endpoint::RelayMode};
 use meta_mesh_core::{
     DEFAULT_SIGNATURE_DOMAIN, MeshHandshake, MeshRuntimeState, VerifyWorkspaceMemberOptions,
     sign_json_envelope, verify_workspace_member_bundle,
@@ -25,6 +25,26 @@ use tincanban_keeper::{
 use tokio::sync::Mutex;
 
 mod join;
+
+fn configured_relay() -> Result<Option<RelayUrl>, Box<dyn std::error::Error + Send + Sync>> {
+    match std::env::var("TINCANBAN_KEEPER_RELAY_URL") {
+        Ok(url) => Ok(Some(url.parse()?)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn relay_mode(relay: Option<&RelayUrl>) -> RelayMode {
+    relay.map_or(RelayMode::Default, |url| RelayMode::custom([url.clone()]))
+}
+
+fn browser_address(id: EndpointId, relay: Option<&RelayUrl>) -> EndpointAddr {
+    let addr = EndpointAddr::new(id);
+    match relay {
+        Some(url) => addr.with_relay_url(url.clone()),
+        None => addr,
+    }
+}
 
 #[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -108,11 +128,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .try_into()
         .map_err(|_| "Keeper Iroh secret must contain 32 bytes")?;
     let owner_id = EndpointId::from_str(&config.owner_endpoint_id)?;
+    let relay = configured_relay()?;
     let node = Arc::new(
         NativeNode::start_with_options(NativeNodeOptions {
             secret: Some(secret),
             allowed_peers: vec![owner_id],
             accept_unlisted_browser_rpc: true,
+            relay_mode: relay_mode(relay.as_ref()),
             ..NativeNodeOptions::default()
         })
         .await?,
@@ -269,7 +291,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     continue;
                 }
                 let connection = match node
-                    .connect_browser(EndpointAddr::new(*id), Duration::from_secs(12))
+                    .connect_browser(browser_address(*id, relay.as_ref()), Duration::from_secs(12))
                     .await
                 {
                     Ok(connection) => Arc::new(connection),

@@ -132,6 +132,11 @@ test("Given an unregistered local profile, when Add my device requests registrat
     const invitation = enrollment.getByLabel("Identity invitation")
     await expect.poll(async () => (await invitation.inputValue()).includes("#"), { timeout: 30000 }).toBe(true)
     const inviteUrl = await invitation.inputValue()
+    const relayOrigin = process.env.TINCANBAN_E2E_IROH_RELAY_ORIGIN
+    if (relayOrigin) {
+      const advertisedRelay = new URLSearchParams(new URL(inviteUrl).hash.slice(1)).get("issuerRelayUrl")
+      expect(advertisedRelay && new URL(advertisedRelay).origin).toBe(relayOrigin)
+    }
 
     mark("open Identity portal")
     await portal.goto(inviteUrl)

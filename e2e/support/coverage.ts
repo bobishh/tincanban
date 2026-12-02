@@ -1,7 +1,45 @@
-import { test as base } from "@playwright/test"
+import { test as playwrightTest, type BrowserContext, type LaunchOptions } from "@playwright/test"
 import { writeFile } from "node:fs/promises"
 
 export * from "@playwright/test"
+
+const relayOrigin = process.env.TINCANBAN_E2E_IROH_RELAY_ORIGIN
+if (!relayOrigin) {
+  throw new Error("Start browser tests with npm run test:e2e or scripts/with-test-iroh-relay.mjs")
+}
+const loopbackHosts = ["127.0.0.1", "localhost", "[::1]"]
+const relay = new URL(relayOrigin)
+if (relay.origin !== relayOrigin || !loopbackHosts.includes(relay.hostname)) throw new Error("The Iroh test relay must use a loopback origin")
+
+export function irohRelayLaunchOptions(browserName: string, existing: LaunchOptions = {}): LaunchOptions {
+  if (browserName !== "chromium") return existing
+  return { ...existing, args: [...(existing.args ?? []), "--disable-features=LocalNetworkAccessChecks"] }
+}
+
+export async function configureTestRelay(context: BrowserContext) {
+  await context.addInitScript(({ origin, hosts }) => {
+    if (window === window.top && hosts.includes(location.hostname)) {
+      const key = "tincanban.browser-relay.v1"
+      if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({ mode: "custom", urls: [origin] }))
+    }
+  }, { origin: relay.origin, hosts: loopbackHosts })
+}
+
+const base = playwrightTest.extend({
+  launchOptions: [async ({ browserName, launchOptions }, use) => {
+    await use(irohRelayLaunchOptions(browserName, launchOptions))
+  }, { scope: "worker" }],
+  browser: [async ({ browser }, use) => {
+    const newContext = browser.newContext
+    browser.newContext = async options => {
+      const context = await newContext.call(browser, options)
+      await configureTestRelay(context)
+      return context
+    }
+    try { await use(browser) }
+    finally { browser.newContext = newContext }
+  }, { scope: "worker" }],
+})
 
 // Opt-in collection changes timing. Keep performance benchmarks uninstrumented.
 export const test = process.env.TINCANBAN_E2E_COVERAGE === "1" ? base.extend<{ sourceCoverage: void }>({

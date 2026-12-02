@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test"
+import { expect, test } from "./support/coverage"
 import { execFileSync } from "node:child_process"
 import { resolve } from "node:path"
 import { createJobSearchWorkspace } from "./support/workspaces"

@@ -1,4 +1,4 @@
-import { expect, test, type BrowserContext, type Page } from "@playwright/test"
+import { expect, test, type BrowserContext, type Page } from "./support/coverage"
 import { readStoredBoardAccess } from "./support/identityRustyFixture"
 import { startIdentityRustyService } from "./support/rustyService"
 

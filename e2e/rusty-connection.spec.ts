@@ -1,4 +1,4 @@
-import { expect, test, type BrowserContext, type Page, type Request } from "@playwright/test"
+import { expect, test, type BrowserContext, type Page, type Request } from "./support/coverage"
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises"
 import { spawn, type ChildProcess } from "node:child_process"
 import { tmpdir } from "node:os"

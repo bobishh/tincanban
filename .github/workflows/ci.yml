@@ -21,6 +21,28 @@ env:
   RUSTY_REVISION: 77e48a8a07c468c07d4d9d601b42e943fcf704aa
 
 jobs:
+  browser-relay-fixture:
+    name: Build Iroh test relay
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v5
+        id: relay-cache
+        with:
+          path: ${{ runner.temp }}/iroh-relay/bin/iroh-relay
+          key: iroh-relay-0.98.0-server-${{ runner.os }}-${{ runner.arch }}
+      - name: Build the pinned relay executable
+        if: steps.relay-cache.outputs.cache-hit != 'true'
+        run: cargo install --locked --version 0.98.0 --features server --root "$RUNNER_TEMP/iroh-relay" iroh-relay
+      - uses: actions/upload-artifact@v6
+        with:
+          name: iroh-relay-fixture
+          path: ${{ runner.temp }}/iroh-relay/bin/iroh-relay
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
   verify:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
@@ -123,6 +145,7 @@ jobs:
           retention-days: 1
 
   browser-core:
+    needs: browser-relay-fixture
     if: github.event_name != 'schedule'
     name: Browser (core ${{ matrix.shard }})
     runs-on: ubuntu-24.04
@@ -145,13 +168,14 @@ jobs:
       - name: Use Ubuntu primary archive mirror for Chromium dependencies
         run: bash scripts/use-primary-ubuntu-mirror.sh
       - run: npx playwright install --with-deps chromium
-      - run: npx playwright test --reporter=list --project=core --shard=${{ matrix.shard }}
+      - uses: ./.github/actions/local-iroh-relay
+      - run: node scripts/with-test-iroh-relay.mjs npx playwright test --reporter=list --project=core --shard=${{ matrix.shard }}
       - name: Verify peer typing in a fresh browser process
         if: matrix.shard == '4/4'
-        run: npx playwright test --reporter=list --project=quiet-peer-typing --output=test-results/quiet-peer-typing
+        run: node scripts/with-test-iroh-relay.mjs npx playwright test --reporter=list --project=quiet-peer-typing --output=test-results/quiet-peer-typing
       - name: Verify deployment-configured diagnostics
         if: matrix.shard == '1/4'
-        run: npx playwright test --reporter=list --config=playwright.telemetry.config.ts telemetry.spec.ts
+        run: node scripts/with-test-iroh-relay.mjs npx playwright test --reporter=list --config=playwright.telemetry.config.ts telemetry.spec.ts
       - uses: actions/upload-artifact@v6
         if: failure() || cancelled()
         with:
@@ -160,6 +184,7 @@ jobs:
           retention-days: 1
 
   browser-network:
+    needs: browser-relay-fixture
     if: github.event_name != 'schedule'
     name: Browser (network ${{ matrix.group }})
     runs-on: ubuntu-24.04
@@ -187,10 +212,12 @@ jobs:
       - name: Use Ubuntu primary archive mirror for Chromium dependencies
         run: bash scripts/use-primary-ubuntu-mirror.sh
       - run: npx playwright install --with-deps chromium
+      - uses: ./.github/actions/local-iroh-relay
       - name: Verify network projects in separate browser processes
         env:
           PROJECTS: ${{ matrix.projects }}
         run: |
+          node scripts/with-test-iroh-relay.mjs bash -s <<'TESTS'
           status=0
           for project in $PROJECTS; do
             if [ "$project" = chat ]; then
@@ -200,6 +227,7 @@ jobs:
             fi
           done
           exit "$status"
+          TESTS
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
@@ -208,6 +236,7 @@ jobs:
           retention-days: 1
 
   browser-policy:
+    needs: browser-relay-fixture
     if: github.event_name != 'schedule'
     name: Browser (production policy/transport packaging)
     runs-on: ubuntu-24.04
@@ -226,9 +255,10 @@ jobs:
         if: runner.os == 'Linux'
         run: bash scripts/use-primary-ubuntu-mirror.sh
       - run: npx playwright install --with-deps chromium
+      - uses: ./.github/actions/local-iroh-relay
       - run: npm run test:e2e:policy
-      - run: npx playwright test --reporter=list --project=mobile-profile-sync
-      - run: npx playwright test --reporter=list --config=playwright.startup.config.ts --project=startup-chromium
+      - run: node scripts/with-test-iroh-relay.mjs npx playwright test --reporter=list --project=mobile-profile-sync
+      - run: node scripts/with-test-iroh-relay.mjs npx playwright test --reporter=list --config=playwright.startup.config.ts --project=startup-chromium
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
@@ -237,6 +267,7 @@ jobs:
           retention-days: 1
 
   browser-native:
+    needs: browser-relay-fixture
     if: github.event_name != 'schedule'
     name: Browser (native Rust peer)
     runs-on: ubuntu-24.04
@@ -260,10 +291,11 @@ jobs:
       - name: Use Ubuntu primary archive mirror for Chromium dependencies
         run: bash scripts/use-primary-ubuntu-mirror.sh
       - run: npx playwright install --with-deps chromium
+      - uses: ./.github/actions/local-iroh-relay
       - run: cargo build --locked --manifest-path vendor/meta-mesh/crates/meta-mesh-native/Cargo.toml --example browser_document_probe
-      - run: npx playwright test --reporter=list --project=browser-native
+      - run: node scripts/with-test-iroh-relay.mjs npx playwright test --reporter=list --project=browser-native
       - run: cargo build --locked --manifest-path crates/tincanban-keeper/Cargo.toml
-      - run: npx playwright test --reporter=list --project=keeper-join
+      - run: node scripts/with-test-iroh-relay.mjs npx playwright test --reporter=list --project=keeper-join
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
@@ -392,6 +424,7 @@ jobs:
           retention-days: 1
 
   browser-automation:
+    needs: browser-relay-fixture
     if: github.event_name != 'schedule'
     name: Browser (automation ${{ matrix.group }})
     runs-on: ubuntu-24.04
@@ -436,6 +469,7 @@ jobs:
       - name: Use Ubuntu primary archive mirror for Chromium dependencies
         run: bash scripts/use-primary-ubuntu-mirror.sh
       - run: npx playwright install --with-deps ${{ matrix.browsers }}
+      - uses: ./.github/actions/local-iroh-relay
       - name: Install locked Worker dependencies for browser intake
         if: matrix.group == 'intake'
         run: |
@@ -445,7 +479,7 @@ jobs:
         if: matrix.group == 'intake'
         env:
           TINCANBAN_RUSTY_BINARY: ${{ runner.temp }}/tincanban-rusty/target/debug/mesh-lighthouse
-        run: npx playwright test --config playwright.automation-worker.config.ts --reporter=list
+        run: node scripts/with-test-iroh-relay.mjs npx playwright test --config playwright.automation-worker.config.ts --reporter=list
       - name: Check out pinned Identity portal for shared Rusty acceptance
         if: matrix.group != 'intake'
         uses: actions/checkout@v7
@@ -465,39 +499,39 @@ jobs:
           TINCANBAN_RUSTY_BINARY: ${{ runner.temp }}/tincanban-rusty/target/debug/mesh-lighthouse
           IDENTITY_E2E_ORIGIN: http://127.0.0.1:4175
           IDENTITY_E2E_PROVIDER_DIR: ${{ github.workspace }}/.ci/identity-provider
-        run: npx playwright test --config playwright.rusty.config.ts --grep-invert @live-distributed --reporter=list
+        run: node scripts/with-test-iroh-relay.mjs npx playwright test --config playwright.rusty.config.ts --grep-invert @live-distributed --reporter=list
       - name: Verify retained owner board reconnect
         if: matrix.group == 'intake'
         env:
           TINCANBAN_RUSTY_BINARY: ${{ runner.temp }}/tincanban-rusty/target/debug/mesh-lighthouse
-        run: npx playwright test --project=owner-reconnect --reporter=list --output=test-results/owner-reconnect
+        run: node scripts/with-test-iroh-relay.mjs npx playwright test --project=owner-reconnect --reporter=list --output=test-results/owner-reconnect
       - name: Verify Identity redirect trace continuity
         if: matrix.group == 'identity'
         env:
           IDENTITY_E2E_ORIGIN: http://127.0.0.1:4175
           IDENTITY_E2E_PROVIDER_DIR: ${{ github.workspace }}/.ci/identity-provider
-        run: npx playwright test --config playwright.identity-trace.config.ts --reporter=list
+        run: node scripts/with-test-iroh-relay.mjs npx playwright test --config playwright.identity-trace.config.ts --reporter=list
       - name: Verify ordinary phone sign-in and local board adoption
         if: matrix.group == 'identity'
         env:
           TINCANBAN_RUSTY_BINARY: ${{ runner.temp }}/tincanban-rusty/target/debug/mesh-lighthouse
           IDENTITY_E2E_ORIGIN: http://127.0.0.1:4175
           IDENTITY_E2E_PROVIDER_DIR: ${{ github.workspace }}/.ci/identity-provider
-        run: npx playwright test --config playwright.identity-bootstrap.config.ts --project=identity-bootstrap --reporter=list
+        run: node scripts/with-test-iroh-relay.mjs npx playwright test --config playwright.identity-bootstrap.config.ts --project=identity-bootstrap --reporter=list
       - name: Verify Identity board discovery over P2P and stored copies
         if: matrix.group == 'identity-discovery'
         env:
           TINCANBAN_RUSTY_BINARY: ${{ runner.temp }}/tincanban-rusty/target/debug/mesh-lighthouse
           IDENTITY_E2E_ORIGIN: http://127.0.0.1:4175
           IDENTITY_E2E_PROVIDER_DIR: ${{ github.workspace }}/.ci/identity-provider
-        run: npx playwright test --config playwright.identity-bootstrap.config.ts --project=identity-discovery --grep-invert @live-distributed --reporter=list
+        run: node scripts/with-test-iroh-relay.mjs npx playwright test --config playwright.identity-bootstrap.config.ts --project=identity-discovery --grep-invert @live-distributed --reporter=list
       - name: Verify cold Identity catalog discovery with source closed
         if: matrix.group == 'identity'
         env:
           TINCANBAN_RUSTY_BINARY: ${{ runner.temp }}/tincanban-rusty/target/debug/mesh-lighthouse
           IDENTITY_E2E_ORIGIN: http://127.0.0.1:4175
           IDENTITY_E2E_PROVIDER_DIR: ${{ github.workspace }}/.ci/identity-provider
-        run: npx playwright test --config playwright.identity-cold-catalog.config.ts --project=chromium --reporter=list
+        run: node scripts/with-test-iroh-relay.mjs npx playwright test --config playwright.identity-cold-catalog.config.ts --project=chromium --reporter=list
       - name: Verify public board lifecycle with native storage
         if: matrix.group == 'storage'
         env:
@@ -521,6 +555,7 @@ jobs:
           retention-days: 1
 
   browser-archives:
+    needs: browser-relay-fixture
     name: ${{ github.event_name == 'schedule' && 'Browser (nightly archive recovery)' || 'Browser (archives and attachments)' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -552,13 +587,11 @@ jobs:
         if: runner.os == 'Linux'
         run: bash scripts/use-primary-ubuntu-mirror.sh
       - run: npx playwright install --with-deps chromium
-      - name: Build the local Iroh relay fixture
-        run: cargo install --locked --version 0.98.0 --features server --root "$RUNNER_TEMP/iroh-relay" iroh-relay
+      - uses: ./.github/actions/local-iroh-relay
       - name: Verify archive recovery and attachment lifecycle
         if: github.event_name != 'schedule'
         env:
           TINCANBAN_RUSTY_BINARY: ${{ runner.temp }}/tincanban-rusty/target/debug/mesh-lighthouse
-          TINCANBAN_E2E_IROH_RELAY_BINARY: ${{ runner.temp }}/iroh-relay/bin/iroh-relay
           PROJECTS: attachments-rusty attachment-session-recovery complete-device-state
         run: |
           # The relay wrapper passes these variables to the child shell.
@@ -574,7 +607,6 @@ jobs:
         if: github.event_name == 'schedule'
         env:
           TINCANBAN_RUSTY_BINARY: ${{ runner.temp }}/tincanban-rusty/target/debug/mesh-lighthouse
-          TINCANBAN_E2E_IROH_RELAY_BINARY: ${{ runner.temp }}/iroh-relay/bin/iroh-relay
         run: |
           node scripts/with-test-iroh-relay.mjs npx playwright test --reporter=list \
             --project=attachment-session-recovery --grep @nightly-distributed --retries=0 --output=test-results/nightly-archive-recovery

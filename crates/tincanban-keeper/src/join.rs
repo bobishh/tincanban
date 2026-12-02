@@ -1,7 +1,7 @@
 use std::{fs, io::Write, path::PathBuf, str::FromStr, time::Duration};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use iroh::{EndpointAddr, EndpointId};
+use iroh::EndpointId;
 use tincanban_keeper::{now_ms, TincanbanKeeperState, TincanbanScopeStore};
 use meta_mesh_core::{
     decode_workspace_set, parse_invitation, public_key_from_seed, public_key_id,
@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use time::{macros::format_description, OffsetDateTime};
 
-use crate::Config;
+use crate::{Config, browser_address, configured_relay, relay_mode};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -64,9 +64,11 @@ pub async fn join(raw_invite: &str, directory: PathBuf) -> Result<(), BoxError> 
         DEFAULT_SIGNATURE_DOMAIN,
     )?;
     let owner_endpoint = EndpointId::from_str(&invite.issuer_endpoint)?;
+    let relay = configured_relay()?;
     let node = NativeNode::start_with_options(NativeNodeOptions {
         secret: Some(iroh_secret),
         allowed_peers: vec![owner_endpoint],
+        relay_mode: relay_mode(relay.as_ref()),
         ..NativeNodeOptions::default()
     })
     .await?;
@@ -79,7 +81,7 @@ pub async fn join(raw_invite: &str, directory: PathBuf) -> Result<(), BoxError> 
         &device_seed,
         &node.endpoint_id().to_string(),
     )?;
-    let owner = EndpointAddr::new(owner_endpoint);
+    let owner = browser_address(owner_endpoint, relay.as_ref());
     // Endpoint discovery publication can trail invitation creation. Retry the
     // connection before sending any join request, preserving the same identity.
     let mut attempt = 0;

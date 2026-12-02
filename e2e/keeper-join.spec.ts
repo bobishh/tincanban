@@ -12,8 +12,10 @@ const manifest = "crates/tincanban-keeper/Cargo.toml"
 test.use({ trace: "retain-on-failure" })
 
 function keeper(...args: string[]) {
+  const relayUrl = process.env.TINCANBAN_E2E_IROH_RELAY_ORIGIN
   return spawn("cargo", ["run", "--quiet", "--manifest-path", manifest, "--", ...args], {
     cwd: process.cwd(), stdio: "pipe",
+    env: { ...process.env, ...(relayUrl ? { TINCANBAN_KEEPER_RELAY_URL: relayUrl } : {}) },
   }) as ChildProcessWithoutNullStreams
 }
 

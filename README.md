@@ -32,9 +32,9 @@ npm run verify:meta-mesh
 npm run quality
 npm test
 npx playwright install chromium
-npx playwright test --project=core
+npm run test:e2e -- --project=core
 sh scripts/check-sdk-core.sh
-npx playwright test --project=quiet-peer-typing
+npm run test:e2e -- --project=quiet-peer-typing
 ```
 
 Required CI runs Chromium on Ubuntu, with a 15-minute limit per job. WebKit
@@ -62,9 +62,10 @@ runs in `npm run test:rusty-management`; build Rusty, `history_archive_verify` a
 run with `playwright.identity-bootstrap.config.ts` and an isolated Identity provider,
 rather than being silently skipped by the core browser suite.
 
-To verify archive recovery against a local Iroh relay, install
-`iroh-relay` 0.98.0 with its `server` feature. Run
-`node scripts/with-test-iroh-relay.mjs npx playwright test --project=attachment-session-recovery`.
+Browser CI and the `test:e2e` npm scripts start a loopback Iroh relay. To run
+them locally, install `iroh-relay` 0.98.0 with its `server` feature or set
+`TINCANBAN_E2E_IROH_RELAY_BINARY` to the installed executable. For archive
+recovery, run `npm run test:e2e -- --project=attachment-session-recovery`.
 Set `TINCANBAN_RUSTY_BINARY` to the pinned Rusty test binary and add
 `--project=attachments-rusty --project=complete-device-state` for the full group.
 

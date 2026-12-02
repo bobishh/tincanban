@@ -22,8 +22,9 @@ test("Given a signed editor and native Rust peer, when they sync and revoke acce
   const native = spawn("cargo", ["run", "--locked", "--manifest-path", "crates/meta-mesh-native/Cargo.toml", "--example", "browser_document_probe"], {
     cwd: "vendor/meta-mesh", detached: true, stdio: "pipe",
   }) as ChildProcessWithoutNullStreams
+  const relayUrl = process.env.TINCANBAN_E2E_IROH_RELAY_ORIGIN
   try {
-    native.stdin.write(`${JSON.stringify({ secret, snapshot })}\n`)
+    native.stdin.write(`${JSON.stringify({ secret, snapshot, relayUrl })}\n`)
     const endpoint = await new Promise<string>((resolve, reject) => {
       let output = ""
       let errors = ""
@@ -79,7 +80,7 @@ test("Given a signed editor and native Rust peer, when they sync and revoke acce
       personId: editor.identity.personId, deviceId: editor.device.deviceId,
     }, editor.device.deviceId)
     const proof = [{ signed, publicKey: editor.identity.publicKey, certificates: [editor.certificate], grant }]
-    const result = await page.evaluate(async ({ remote, bytes, localDeviceId, snapshot, proof }) => {
+    const result = await page.evaluate(async ({ remote, bytes, localDeviceId, snapshot, proof, relayUrl }) => {
       const { startIrohBrowserNode } = await import("/src/iroh.ts")
       const { meshRustRuntime } = await import("/vendor/meta-mesh/packages/mesh-replication/src/runtime.ts")
       const { WasmMeshAuthenticatedSessions } = await import("/vendor/meta-mesh/packages/mesh-transport/wasm/policy/meta_mesh_policy.js")
@@ -97,7 +98,7 @@ test("Given a signed editor and native Rust peer, when they sync and revoke acce
       const engine = meshRustRuntime().createAutomergeSyncEngine(localDeviceId)
       engine.loadDocument("browser-native-e2e", "document", Uint8Array.from(bytes))
       try {
-        const connection = await node.dialRelay(remote)
+        const connection = await node.dialRelay(remote, relayUrl)
         const rpc = async (request: unknown) => {
           const stream = await connection.openStream()
           await stream.send(new TextEncoder().encode(JSON.stringify(request)))
@@ -166,7 +167,7 @@ test("Given a signed editor and native Rust peer, when they sync and revoke acce
       } finally {
         await node.close("probe complete")
       }
-    }, { remote: endpoint, bytes: Array.from(source), localDeviceId: editor.device.deviceId, snapshot, proof })
+    }, { remote: endpoint, bytes: Array.from(source), localDeviceId: editor.device.deviceId, snapshot, proof, relayUrl })
     for (const [side, bytes] of Object.entries(result)) {
       const doc = Automerge.load(Uint8Array.from(bytes))
       expect(String(doc.browser), `${side} browser content`).toBe("from-wasm")
