@@ -7,17 +7,10 @@
         "src/components/KeeperDiscovery.vue",
         "src/**/*.test.ts",
         "e2e/**/*.spec.ts",
-        "playwright.config.ts",
-        "playwright.automation-production.config.ts",
-        "playwright.automation-worker.config.ts",
-        "playwright.rusty.config.ts",
-        "playwright.identity-bootstrap.config.ts",
-        "playwright.reflux.config.ts",
+        "playwright{,.*}.config.ts",
         "vite.config.ts",
         "vitest.config.ts",
-        "scripts/**/*.mjs",
-        "playwright.policy.config.ts",
-        "playwright.public-board.config.ts"
+        "scripts/**/*.mjs"
       ],
       "project": [
         "src/**/*.{ts,vue}",
