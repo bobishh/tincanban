@@ -63,6 +63,30 @@ it("Given a retained board and a stalled catalog request, when resuming sign-in,
   release()
   await loading
 })
+
+it("Given a saved board reference and a stalled identity catalog, when an authorized peer restores the board, then open it while Rusty is still waiting", async () => {
+  const state = app()
+  state.availableWorkspaces.value = []
+  f.workspaceConfigs.mockResolvedValue([])
+  const catalog = Promise.withResolvers<boolean>()
+  f.identityPull.mockReturnValueOnce(catalog.promise)
+  const recover = vi.fn<IdentityWorkspaceRecovery>(async (ids, options) => {
+    expect(ids).toEqual(["job-search"])
+    state.availableWorkspaces.value = [{ id: "job-search" }]
+    await options?.received?.()
+  })
+
+  const loading = loadIdentityBoards(state as never, "/", recover)
+  try {
+    await vi.waitFor(() => {
+      expect(f.identityPull).toHaveBeenCalledOnce()
+      expect(state.switchWorkspace).toHaveBeenCalledWith("job-search")
+    }, { timeout: 350 })
+    expect(recover).toHaveBeenCalledOnce()
+  } finally { catalog.resolve(true); await loading }
+  expect(recover).toHaveBeenCalledOnce()
+})
+
 it("Given creation is pending during sign-in loading, when its selection intent changes before the board becomes active, then do not create or select a background default", async () => {
   const state = app()
   state.availableWorkspaces.value = []

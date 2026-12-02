@@ -38,18 +38,29 @@ export async function loadIdentityBoards(app: App, returnPath = "/", recoverPeer
   await refreshAvailableWorkspaces()
   let selected = await restoreBoardSelection(app, returnPath, false, initialSelection, guard, true)
   initialSelection = app.captureWorkspaceSelection()
+  let showing = Promise.resolve()
+  const showAvailable = () => {
+    const show = showing.then(async () => {
+      guard()
+      await refreshAvailableWorkspaces()
+      if (!selected) selected = await restoreBoardSelection(app, returnPath, false, initialSelection, guard, true)
+    })
+    showing = show.catch(() => {})
+    return show
+  }
+  const availableIds = () => new Set(app.availableWorkspaces.value.map(workspace => workspace.id))
+  const peerRecovery = createPeerBoardRecovery(recoverPeers, availableIds, showAvailable)
+  const catalogIds = () => readEntitledBoardIds(profile.identity.personId, guard)
   if (delivery.catalogLoaded) {
-    const root = await defaultStorage.loadPersonalRoot()
-    if (root?.identity.personId === profile.identity.personId) {
-      const ids = Object.values(root.workspaces).filter(reference => !reference.forgotten).map(reference => reference.workspaceId)
-      if (ids.length && (await missingWorkspaceIds(app, ids, guard)).length === 0) {
-        await restoreBoardSelection(app, returnPath, false, initialSelection, guard)
-        return
-      }
+    const ids = await catalogIds()
+    if (ids?.length && (await missingWorkspaceIds(app, ids, guard)).length === 0) {
+      await restoreBoardSelection(app, returnPath, false, initialSelection, guard)
+      return
     }
   }
   let catalogFailure: { cause: unknown } | undefined
   if (!delivery.catalogLoaded) {
+    if (recoverPeers) peerRecovery.startKnown(await catalogIds() ?? [])
     try {
       await stage("catalog", async () => {
         for (const config of await getIdentityReplicaConfigurations(profile.identity.personId)) {
@@ -70,37 +81,21 @@ export async function loadIdentityBoards(app: App, returnPath = "/", recoverPeer
     }
   }
   await stage("boards", async () => {
-    const root = await defaultStorage.loadPersonalRoot()
-    if (!root || root.identity.personId !== profile.identity.personId) throw new Error("Your board catalog is unavailable")
-    const ids = new Set(Object.values(root.workspaces).filter(reference => !reference.forgotten).map(reference => reference.workspaceId))
-    guard()
+    const entitled = await catalogIds()
+    if (!entitled) throw new Error("Your board catalog is unavailable")
+    const ids = new Set(entitled)
     const byWorkspace = await configuredWorkspaceCopies(profile.identity.personId, ids)
-    let showing = Promise.resolve()
-    const showAvailable = () => {
-      const show = showing.then(async () => {
-        guard()
-        await refreshAvailableWorkspaces()
-        if (!selected) selected = await restoreBoardSelection(app, returnPath, false, initialSelection, guard, true)
-      })
-      showing = show.catch(() => {})
-      return show
-    }
-
-    // A cold shared copy may need its own signed membership installed from the catalog.
-    const routes = new Map([...byWorkspace].filter(([, configs]) => recoverPeers && configs.some(config => config.boardAccess))
-      .map(([id]) => [id, Promise.withResolvers<void>()] as const))
-    const peers = Promise.resolve().then(() => recoverPeers?.([...ids], {
-      routesChecked: id => routes.get(id)?.resolve(),
-      received: showAvailable,
-    })).finally(() => { for (const route of routes.values()) route.resolve() }).then(showAvailable)
+    const peers = peerRecovery.finish([...ids], !catalogFailure)
 
     const pulls = [...byWorkspace.values()].map(async configs => {
       let failure: unknown
       for (const config of configs) {
         guard()
         try {
-          const route = config.boardAccess && routes.get(config.workspaceId)
-          if (route && !await peerStore.getWorkspaceCredential(config.workspaceId)) await route.promise
+          // A cold shared copy may need its own signed membership installed first.
+          if (config.boardAccess && recoverPeers && !await peerStore.getWorkspaceCredential(config.workspaceId)) {
+            await peerRecovery.routeReady(config.workspaceId)
+          }
           guard()
           if (!await createBlindReplica(config, app, guard, async () => {}).pull()) {
             throw new IdentityBoardLoadPending("Your boards are still loading.")
@@ -129,6 +124,44 @@ export async function loadIdentityBoards(app: App, returnPath = "/", recoverPeer
     }
   })
   if (catalogFailure) throw catalogFailure.cause
+}
+
+async function readEntitledBoardIds(personId: string, guard: () => void): Promise<string[] | undefined> {
+  const root = await defaultStorage.loadPersonalRoot()
+  guard()
+  if (root?.identity.personId !== personId) return
+  return Object.values(root.workspaces).filter(reference => !reference.forgotten).map(reference => reference.workspaceId)
+}
+
+function createPeerBoardRecovery(recover: IdentityWorkspaceRecovery | undefined, availableIds: () => Set<string>, show: () => Promise<void>) {
+  const routes = new Map<string, PromiseWithResolvers<void>>()
+  const checked = new Set<string>()
+  const markChecked = (id: string) => { checked.add(id); routes.get(id)?.resolve() }
+  const run = (ids: string[]) => Promise.resolve().then(() => recover?.(ids, { routesChecked: markChecked, received: show }))
+    .finally(() => { ids.forEach(markChecked) }).then(show)
+  let known = new Set<string>()
+  let early: Promise<PromiseSettledResult<void>[]> | undefined
+  return {
+    startKnown(ids: string[]) {
+      const available = availableIds()
+      known = new Set(ids.filter(id => !available.has(id)))
+      if (known.size) early = Promise.allSettled([run([...known])])
+    },
+    async routeReady(id: string) {
+      if (checked.has(id)) return
+      const route = routes.get(id) ?? Promise.withResolvers<void>()
+      routes.set(id, route)
+      await route.promise
+    },
+    async finish(ids: string[], catalogReceived: boolean) {
+      if (!early) return run(ids)
+      const [result] = await early
+      const available = availableIds()
+      const remaining = ids.filter(id => !known.has(id) || catalogReceived && !available.has(id))
+      if (remaining.length) await run(remaining)
+      else if (result?.status === "rejected") throw result.reason
+    },
+  }
 }
 
 async function configuredWorkspaceCopies(personId: string, ids: Set<string>) {
