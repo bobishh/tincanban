@@ -1,4 +1,5 @@
 import { expect, test } from "./support/coverage"
+import { launchRelayPhone } from "./support/irohRelay"
 import { ensureJobSearchWorkspace } from "./support/workspaces"
 import { startIdentityRustyService } from "./support/rustyService"
 
@@ -26,8 +27,7 @@ test("Given a portal-enrolled phone, when desktop refreshes and publishes the Id
   test.setTimeout(180_000)
   if (!identityOrigin) throw new Error("Set IDENTITY_E2E_ORIGIN to the pinned local Identity E2E server")
   const portal = await page.context().newPage()
-  const browser = await (process.platform === "darwin" ? playwright.webkit : playwright.chromium).launch()
-  const phoneContext = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+  const { browser, context: phoneContext } = await launchRelayPhone(playwright)
   const phone = await phoneContext.newPage()
   page.setDefaultTimeout(30_000)
   portal.setDefaultTimeout(30_000)

@@ -1,17 +1,15 @@
 import { expect, test } from "./support/coverage"
+import { launchRelayPhone } from "./support/irohRelay"
 import { ensureJobSearchWorkspace } from "./support/workspaces"
 
 test("Given an enrolled mobile owner device with large history, when desktop photo changes while mobile is closed, then cold reopening receives the photo without another upload", async ({ page, playwright }, info) => {
   test.setTimeout(120_000)
-  const mobileOptions = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }
   // WebKitGTK cannot establish this WebRTC path. Linux CI checks delivery in
   // mobile Chromium; separate WebKit tests cover crop and tab presentation.
   // macOS retains the real cross-engine WebKit enrollment and cold-start check.
-  const appleWebkit = process.platform === "darwin"
-  const mobileBrowser = await (appleWebkit ? playwright.webkit : playwright.chromium).launch()
-  const context = await mobileBrowser.newContext(mobileOptions)
+  const { browser: mobileBrowser, context, name } = await launchRelayPhone(playwright)
   const phone = await context.newPage()
-  info.annotations.push({ type: "mobile-browser", description: appleWebkit ? "WebKit" : "Chromium" })
+  info.annotations.push({ type: "mobile-browser", description: name })
   try {
     await page.goto("/")
     await ensureJobSearchWorkspace(page)
