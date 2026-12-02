@@ -32,6 +32,7 @@ it("Given direct mesh is not installed, when a board changes or is selected, the
           () => { throw new Error("mesh consumer failed") },
           () => rusty(intent),
         ], cause => { reported.push(cause) }),
+        deliverPeer: sync.deliverBoard,
         deliverUnknown: () => deliverIndependent([
           () => sync.deliverUnknownBoard(),
           () => rusty({ workspaceId: "unknown", changed: true }),
@@ -55,5 +56,29 @@ it("Given direct mesh is not installed, when a board changes or is selected, the
     expect(rusty).toHaveBeenCalledWith({ workspaceId: "board-c", changed: true })
     listeners[0]!()
     expect(rusty).toHaveBeenCalledWith({ workspaceId: "unknown", changed: true })
+  } finally { stop(); scope.stop() }
+})
+
+it("Given an installed board route, when local chat typing changes, then only its peers receive the transient update", () => {
+  const deliverPeer = vi.fn()
+  const deliver = vi.fn()
+  const deliverUnknown = vi.fn()
+  const scope = effectScope()
+  const stop = scope.run(() => startSharedBoardDelivery({
+    subscribeLocalChanges: () => () => {},
+    activeWorkspaceId: () => "board-a",
+    deliver,
+    deliverUnknown,
+    deliverPeer,
+  }))!
+  try {
+    const change: ChatChange = { workspaceId: "board-a", added: [], remote: false, history: false, contentChanged: false }
+    for (const listener of chat.listeners) listener(change)
+    expect(deliverPeer).toHaveBeenCalledExactlyOnceWith({ workspaceId: "board-a", changed: true })
+
+    for (const listener of chat.listeners) listener({ ...change, remote: true })
+    expect(deliverPeer).toHaveBeenCalledTimes(1)
+    expect(deliver).not.toHaveBeenCalled()
+    expect(deliverUnknown).not.toHaveBeenCalled()
   } finally { stop(); scope.stop() }
 })

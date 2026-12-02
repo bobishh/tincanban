@@ -23,6 +23,7 @@ export function startSharedBoardDelivery(input: {
   subscribeLocalChanges: (listener: (workspaceId?: string) => void) => () => void
   activeWorkspaceId: WatchSource<string>
   deliver: (intent: BoardDeliveryIntent) => void
+  deliverPeer: (intent: BoardDeliveryIntent) => void
   deliverUnknown: () => void
 }) {
   const stopWorkspace = input.subscribeLocalChanges(workspaceId => {
@@ -30,7 +31,10 @@ export function startSharedBoardDelivery(input: {
     else input.deliverUnknown()
   })
   const stopChat = subscribeChat((event: ChatChange) => {
-    if (event.contentChanged === false) return
+    if (event.contentChanged === false) {
+      if (!event.remote && event.workspaceId) input.deliverPeer({ workspaceId: event.workspaceId, changed: true })
+      return
+    }
     if (event.workspaceId) input.deliver({ workspaceId: event.workspaceId, changed: true })
     else input.deliverUnknown()
   })
