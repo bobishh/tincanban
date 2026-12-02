@@ -269,6 +269,8 @@ it("Given storage CAS refused a staged candidate, when restarting capture, then 
   const retained = await f.repository.readArchiveRecords()
   expect(retained).toContainEqual(expect.objectContaining({ stageId: first, state: "restored", baselineId: "baseline-1",
     document: f.candidate.document(), signedJson: f.candidate.originalJson() }))
+  retained[0]!.document.fill(0xff)
+  expect((await f.repository.readArchiveRecords())[0]!.document).toEqual(f.candidate.document())
   const database = await f.openWorkspaceJournal(), transaction = database.transaction("snapshots", "readonly")
   expect(await f.requestResult(transaction.objectStore("snapshots").get("history-workspace"))).toEqual(f.priorSnapshot)
   await f.transactionDone(transaction)

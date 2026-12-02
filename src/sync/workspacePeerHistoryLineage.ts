@@ -18,15 +18,20 @@ type MissingParent = { baselineId: string; objectId: string }
 export async function workspacePeerHistoryRecoveryLineage(input: {
   personId: string; workspaceId: string; ensureCurrent: () => void; guard: () => void | Promise<void>
   trustedScopeAuthority: unknown; readObject?: PeerHistoryRemoteRead
+  activeBaselineId?: string
+  readSaved?: (baselineId: string) => Promise<LineageSource | undefined>
   readBaseline?: (workspaceId: string, baselineId: string) => Promise<PeerHistoryBaselineDescriptor | undefined>
   readDocument?: (workspaceId: string, descriptor: PeerHistoryBaselineDescriptor) => Promise<Uint8Array | undefined>
 }): Promise<{ sources: LineageSource[]; missingParents: MissingParent[] }> {
   const initial = await workspacePeerHistoryRecoverySources(input.personId, input.workspaceId, input.guard, input.readObject)
   const sources = new Map<string, Source>(initial.map(source => [source.baselineId, { ...source, document: source.row.document }]))
   const missing = new Map<string, MissingParent>()
-  if (sources.size && !input.trustedScopeAuthority) throw new Error("Peer history requires a saved signed workspace authority")
+  const starts = input.activeBaselineId
+    ? [await findParentSource(input.activeBaselineId, sources, input)].filter((source): source is Source => source !== undefined)
+    : [...sources.values()]
+  if (starts.length && !input.trustedScopeAuthority) throw new Error("Peer history requires a saved signed workspace authority")
 
-  for (const start of [...sources.values()]) {
+  for (const start of starts) {
     let current = start
     let currentBasis = await verifySource(current, input)
     try {
@@ -104,13 +109,15 @@ function collectMissingLineageParents(baselines: Map<string, { epoch: number; pa
 
 async function findParentSource(id: string, sources: Map<string, Source>, input: {
   workspaceId: string; guard: () => void | Promise<void>; readObject?: PeerHistoryRemoteRead
+  readSaved?: (baselineId: string) => Promise<LineageSource | undefined>
   readBaseline?: (workspaceId: string, baselineId: string) => Promise<PeerHistoryBaselineDescriptor | undefined>
   readDocument?: (workspaceId: string, descriptor: PeerHistoryBaselineDescriptor) => Promise<Uint8Array | undefined>
 }): Promise<Source | undefined> {
   const retained = sources.get(id)
   if (retained) return retained
-  const fetched = await readRemoteParent(id, input)
+  const fetched = await input.readSaved?.(id) ?? await readRemoteParent(id, input)
   if (!fetched) return undefined
+  if (fetched.baselineId !== id) throw new Error("Retained history source differs from its selector")
   sources.set(id, fetched)
   if (sources.size > 256) throw new Error("Too many retained peer history baselines")
   return fetched

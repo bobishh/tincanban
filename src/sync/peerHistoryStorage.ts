@@ -1,14 +1,18 @@
 import { canonicalizeJson, sha256Base64Url } from "@meta-uber/mesh-identity"
 import { prepareArchiveLocators } from "@meta-uber/mesh-replication/history-archive-locator-preparation"
 import type { HistoryPreparationIdentity, HistoryPreparationRemote } from "@meta-uber/mesh-replication/history-preparation-journal"
-import { decodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
+import { decodeBlindBytes, encodeBlindBytes, type RustyFetch } from "@meta-uber/mesh-replication/rusty-replica"
+import { createArchiveRemote } from "@meta-uber/mesh-replication/history-archive-remote"
+import type { EncryptedArchiveObject } from "@meta-uber/mesh-replication/history-archive-crypto"
 import { MAX_ARCHIVE_PART_BYTES, type ArchiveIndexRoot, type ArchiveObjectStore, type ArchiveTreeContext } from "@meta-uber/mesh-replication/history-archive"
-import { capturePeerHistoryBackup, type PeerHistoryBackupBasis, type PeerHistoryBackupEntry } from "../product-replica"
+import { capturePeerHistoryBackup, legacyHistoryReader, parseWireHistoryBaseline, type PeerHistoryBackupBasis, type PeerHistoryBackupEntry } from "../product-replica"
 import type { BlindReplicaConfig } from "../product-replica/config"
 import { createWorkspaceHistoryPreparation } from "./historyPreparationRepository"
 import { copyPeerHistoryObjects, type PeerHistoryRecoverySource } from "./peerHistoryRecovery"
 import { privateReplicaBinding } from "./privateReplicaBinding"
 import { workspacePeerHistoryRecoveryLineage } from "./workspacePeerHistoryLineage"
+import { createReceivedHistoryBaselineRepository } from "./receivedHistoryBaselineRepository"
+import { getPrivateReplicaProgress, getReplicaConfigurations } from "./privateReplicaRepository"
 
 const encode = (value: string) => new TextEncoder().encode(value)
 const maxDocumentBytes = 256 * 1024 * 1024
@@ -105,10 +109,12 @@ export async function storePeerHistoryArchive(personId: string, source: PeerHist
 
 /** Prepare only the active signed chain. Unrelated retained histories never travel in a normal board backup. */
 export async function storeWorkspaceHistoryLineage(input: { personId: string; config: BlindReplicaConfig; activeBaselineId: string;
-  trustedScopeAuthority: unknown; ensureCurrent: () => void; guard: () => Promise<void>; remote: HistoryPreparationRemote }) {
-  const { personId, config, activeBaselineId, trustedScopeAuthority, ensureCurrent, guard, remote } = input
+  trustedScopeAuthority: unknown; ensureCurrent: () => void; guard: () => Promise<void>; remote: HistoryPreparationRemote;
+  fetchFor: (config: BlindReplicaConfig) => RustyFetch }) {
+  const { personId, config, activeBaselineId, trustedScopeAuthority, ensureCurrent, guard, remote, fetchFor } = input
   const { sources, missingParents } = await workspacePeerHistoryRecoveryLineage({ personId, workspaceId: config.workspaceId,
-    trustedScopeAuthority, ensureCurrent, guard })
+    trustedScopeAuthority, ensureCurrent, guard, activeBaselineId,
+    readSaved: createLegacyArchiveSourceReader(personId, config.workspaceId, ensureCurrent, guard, fetchFor) })
   const byId = new Map(sources.map(source => [source.baselineId, source]))
   const chain: typeof sources = []
   let id: string | null = activeBaselineId
@@ -131,4 +137,29 @@ export async function storeWorkspaceHistoryLineage(input: { personId: string; co
   }
   await guard()
   return capturePeerHistoryBackup({ version: 1, keyEpoch: config.keyEpoch, entries }, config.workspaceId, activeBaselineId)
+}
+
+function createLegacyArchiveSourceReader(personId: string, workspaceId: string, ensureCurrent: () => void,
+  guard: () => Promise<void>, fetchFor: (config: BlindReplicaConfig) => RustyFetch) {
+  const repository = createReceivedHistoryBaselineRepository(workspaceId, ensureCurrent)
+  let rows: ReturnType<typeof repository.readArchiveRecords> | undefined
+  return async (baselineId: string): Promise<(PeerHistoryRecoverySource & { document: Uint8Array }) | undefined> => {
+    await guard()
+    const row = (await (rows ??= repository.readArchiveRecords())).find(value =>
+      value.baselineId === baselineId && value.scopeId && value.wire !== undefined)
+    if (!row) return
+    const configs = await getReplicaConfigurations(personId)
+    const old = configs.find(value => value.workspaceId === workspaceId && value.scopeId === row.scopeId &&
+      value.servicePublicKey === row.pinnedStorage?.servicePublicKey && !value.removalPending)
+    if (!old) return
+    const wire = parseWireHistoryBaseline(row.wire)
+    if (wire.signedJson !== encodeBlindBytes(row.signedJson)) throw new Error("Saved archive route differs from its original signature")
+    const requireAccess = async () => { await guard(); await getPrivateReplicaProgress(personId, old); ensureCurrent() }
+    const remote = createArchiveRemote(old, { fetch: fetchFor(old), ensureCurrent: requireAccess })
+    const retained = new Map(row.encryptedObjects.map(entry => [entry.ciphertextId, entry.object as EncryptedArchiveObject]))
+    const store = await legacyHistoryReader(wire, old).openArchive({ ensureCurrent: requireAccess,
+      download: async id => retained.get(id) ?? remote.download(id) })
+    return { workspaceId, baselineId, signedJson: row.signedJson, document: row.document,
+      read: (id, binding) => store.read(id, MAX_ARCHIVE_PART_BYTES, binding) }
+  }
 }

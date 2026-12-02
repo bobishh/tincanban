@@ -11,10 +11,10 @@ type HistoryHooks = Pick<BlindReplicaStore, "merge" | "receiveHistoryBaseline" |
   "readHistoryBaseline" | "readHistoryArchive" | "readHistoryRevision" | "prepareHistoryArchive">
 
 export function createBlindHistoryStoreHooks(context: ReceiveContext, publishSnapshot: () => Promise<void>): HistoryHooks {
-  const { config, owner, tincanban, guardIdentity, scopeFetch, readReplicaProgress } = context
+  const { config, owner, tincanban, guardIdentity, readReplicaProgress } = context
   let historyBackup: Promise<ReturnType<typeof createPeerHistoryBackupPublisher>> | undefined
   const loadHistoryBackup = () => historyBackup ??= import("./peerHistoryBackupPublisher").then(module => module.createPeerHistoryBackupPublisher({
-    personId: owner, config, scopeFetch, ensureCurrent: guardIdentity,
+    personId: owner, config, app: tincanban, ensureCurrent: guardIdentity,
     guard: async () => { await readReplicaProgress() }, publishSnapshot,
   }))
   return {

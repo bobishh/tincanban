@@ -52,7 +52,8 @@ import { createBlindReplica } from "./blindReplicaStore"
 import { receiveBlindReplicaHistory } from "./blindReplicaHistoryReceive"
 import { createReceivedHistoryBaselineRepository } from "./receivedHistoryBaselineRepository"
 import { reverifyActiveHistoryForWorkspace } from "./historyBaselineStartup"
-import { readPeerHistoryBackupBasis, storePeerHistoryArchive } from "./peerHistoryStorage"
+import { readPeerHistoryBackupBasis, storePeerHistoryArchive, storeWorkspaceHistoryLineage } from "./peerHistoryStorage"
+import { verifyPeerReceivedHistoryBaseline } from "./peerHistoryBaselineReceiver"
 import { WorkspaceUnavailableError } from "../workspaceAvailability"
 import { storeAttachment, blobDescriptor } from "../attachments"
 import type { AttachmentCoverageStatus } from "./attachmentReplicationTypes"
@@ -850,6 +851,13 @@ test("Given a Native-derived original-history catalogue, when data and locator c
     try { expect(restartedBrowser?.document()).toEqual(current.document) }
     finally { restartedBrowser?.free() }
 
+    const newAccess = { ...access, scopeId: `migrated-${crypto.randomUUID()}` }
+    newAccess.policyRevision = await approveRustyScope(newAccess, profile, false, { minimumWriterVersion: 2 })
+    const newKey = crypto.getRandomValues(new Uint8Array(32))
+    const freshConfig = { ...receiveConfig, ...newAccess, contentKey: toBase64Url(newKey) }
+    const portable = await storeWorkspaceHistoryLineage({ personId: profile.identity.personId, config: freshConfig,
+      activeBaselineId: ownerProposal.baselineId, trustedScopeAuthority, ensureCurrent: () => {}, guard: async () => {},
+      remote: createArchiveRemote(newAccess, { fetch, ensureCurrent: () => {} }), fetchFor: () => fetch })
     const localObjects = new Map<string, Uint8Array>()
     const localProposal = current.capture.writePeerHistoryProposal(current.rebase, scopeAuthoritySnapshot,
       (id: string, bytes: Uint8Array) => { localObjects.set(id, bytes) }, () => {}) as typeof ownerProposal
@@ -863,6 +871,17 @@ test("Given a Native-derived original-history catalogue, when data and locator c
     localObjects.clear()
     await stopRusty(service.child)
     service = await startRusty(profile, { port: Number(new URL(service.origin).port), stateDirectory: service.stateDirectory })
+    const legacy = portable.entries[0]!
+    const portableReader = createLocatedArchiveStore({ scopeId: newAccess.scopeId, keyEpoch: 1, key: newKey }, legacy.root,
+      { download: createArchiveRemote(newAccess, { fetch, ensureCurrent: () => {} }).download, ensureCurrent: () => {} })
+    const restoredLegacy = await readPeerHistoryBackupBasis(legacy.baseline, context, portableReader)
+    expect(restoredLegacy).toEqual({ signedJson: signedBaselineBytes, document: current.document })
+    const portableBasis = await verifyPeerReceivedHistoryBaseline({ signedJson: restoredLegacy.signedJson,
+      baselineDocument: restoredLegacy.document, trustedScopeAuthority, ensureCurrent: () => {},
+      fetch: { ensureCurrent: () => {}, read: (id, binding) => portableReader.read(id, 64 * 1024, binding) } })
+    try { expect(portableBasis.document()).toEqual(current.document) }
+    finally { portableBasis.free() }
+    expect((await readArchiveIndex(context, current.catalogue.root, portableReader, { prefix: "pending/" })).entries).toHaveLength(1)
     const backedUpHistory = createLocatedArchiveStore(scope, backup.root, checkpointRead)
     expect(await readPeerHistoryBackupBasis(backup.baseline, context, backedUpHistory)).toEqual({ signedJson: localSigned, document: current.document })
     const retained = (await readArchiveIndex(context, current.catalogue.root, backedUpHistory, { prefix: "pending/" })).entries[0]!
@@ -940,7 +959,7 @@ test("Given a Native-derived original-history catalogue, when data and locator c
     releaseCurrent()
     await stopRusty(service.child); await rm(service.stateDirectory, { recursive: true, force: true }); vi.unstubAllGlobals()
   }
-}, 30_000)
+}, 45_000)
 
 test("Given Rusty has the current board but its attachment was unavailable, when the replica reopens with the attachment bytes, then ordinary replication confirms discoverable coverage", async () => {
   vi.stubGlobal("indexedDB", new IDBFactory())

@@ -5,12 +5,13 @@ import { initSync as initPolicy, WasmMeshAuthenticatedSessions } from "@meta-ube
 import { meshNetworkConnection } from "@meta-uber/mesh-transport";
 import { MeshHandshakeCodec } from "@meta-uber/mesh-runtime";
 import { profileFromIdentitySeedForDevice } from "@meta-uber/mesh-identity";
-import { createAutomationMembershipGrant, createPeerAdvertisement } from "@meta-uber/mesh-workspace";
+import { createPeerAdvertisement } from "@meta-uber/mesh-workspace";
 import * as Automerge from "@automerge/automerge/slim";
 import automerge from "@automerge/automerge/automerge.wasm";
 import policy from "../../../vendor/meta-mesh/packages/mesh-transport/wasm/policy/meta_mesh_policy_bg.wasm";
 import transport from "../../../vendor/meta-mesh/packages/mesh-transport/transport-wasm/meta_mesh_bg.wasm";
 import { initializePolicyBrowserRuntime, meshIngressBudgetProfile } from "../../../src/iroh";
+import { createAutomationMembershipGrant } from "../../../src/product-replica/automationGrant";
 import { liveAutomergeWorkspaceSync, type LiveWorkspaceSync, type WorkspaceSetStore } from "../../../src/sync/workspaceSet";
 import { createWorkspaceDoc } from "../../../src/test/boardFixture";
 import { dialWorkspacePeer, withAutomationMeshPeer } from "../src/meshTransport";

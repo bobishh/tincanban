@@ -16,10 +16,8 @@ import { capturePeerHistoryBaselineDescriptor } from "../sync/workspaceSetHistor
 import type { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
 import type { ArchiveObjectReadBinding } from "@meta-uber/mesh-replication/history-archive"
 import { selectActiveHistoryRoute } from "./workspaceActiveHistoryRoute"
-import { createRustyIdentityProfileScopeFetcher } from "../sync/rustyIdentityTransport"
-import { assertParticipantStorageAccess } from "../sync/workspaceRustyGuard"
+import { archiveScopeFetch } from "../sync/workspaceHistoryReadAccess"
 import { createPeerHistoryBackupReader, type PeerHistoryBackupReader } from "../sync/peerHistoryBackupReader"
-import type { BlindReplicaConfig } from "../sync/blindReplication"
 
 type Reader = ReturnType<typeof createHistoryArchiveReader>
 type ArchivedVersion = Awaited<ReturnType<Reader["readItemVersion"]>>
@@ -61,7 +59,7 @@ export async function createWorkspaceArchivedHistorySession(app: ReturnType<type
   const activeRead = repository.readActive()
   const backup = createPeerHistoryBackupReader({ workspaceId, personId: profile.identity.personId,
     activeId: activeRead.then(row => row?.baselineId), ensureCurrent, guard,
-    fetchFor: config => archivedHistoryScopeFetch(app, profile, config, ensureCurrent),
+    fetchFor: config => archiveScopeFetch(app, profile, config, ensureCurrent),
   })
   const readObject: PeerHistoryRemoteRead = async (target, baselineId, objectId, binding) => {
     if (target !== workspaceId) throw new Error("Archived history belongs to another workspace")
@@ -120,20 +118,6 @@ export async function createWorkspaceArchivedHistorySession(app: ReturnType<type
   } })
 }
 
-function archivedHistoryScopeFetch(app: ReturnType<typeof useTincanban>,
-  profile: NonNullable<ReturnType<ReturnType<typeof useTincanban>["getCurrentProfile"]>>, config: BlindReplicaConfig, ensureCurrent: () => void) {
-  return createRustyIdentityProfileScopeFetcher({ access: config, profile, ensureCurrent: async () => {
-    ensureCurrent()
-    if (config.boardAccess) await assertParticipantStorageAccess(app, config)
-    ensureCurrent()
-  }, workspace: { workspaceId: config.workspaceId, authorityIsReadOnly: () => true, scopeAuthority: async () => {
-    if (config.boardAccess) return config.boardAccess.principalGrant?.payload.scopeAuthority
-    const stored = await readWorkspaceSigningAuthority(config.workspaceId)
-    if (stored.invalid || !stored.authority?.scopeAuthoritySnapshot) throw new Error("Archived history requires the admitted workspace authority")
-    return stored.authority.scopeAuthoritySnapshot
-  } } })
-}
-
 async function loadStorageHistory(app: ReturnType<typeof useTincanban>, workspaceId: string,
   profile: NonNullable<ReturnType<ReturnType<typeof useTincanban>["getCurrentProfile"]>>,
   guard: () => Promise<void>, ensureCurrent: () => void): Promise<ArchiveSources> {
@@ -146,11 +130,7 @@ async function loadStorageHistory(app: ReturnType<typeof useTincanban>, workspac
     ensureCurrent()
   }
   return workspaceHistoryRecoverySources(workspaceId, wire, storageGuard,
-    config => createRustyIdentityProfileScopeFetcher({ access: config, profile, ensureCurrent: async () => {
-      ensureCurrent()
-      if (config.boardAccess) await assertParticipantStorageAccess(app, config)
-      ensureCurrent()
-    } }))
+    config => archiveScopeFetch(app, profile, config, ensureCurrent))
 }
 
 function sameBytes(left: Uint8Array, right: Uint8Array): boolean {

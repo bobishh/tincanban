@@ -38,10 +38,19 @@ test.describe("Rusty-only archived history", () => {
       })
       const credentials = await context.storageState({ indexedDB: true })
       retainOnlyWorkspaceAccess(credentials, baseURL!, board.replicaKey)
+      let archiveUploads = 0, scopeChecks = 0
+      page.on("request", request => {
+        const url = new URL(request.url())
+        if (url.origin !== rusty.origin || !url.pathname.startsWith("/v2/scopes/")) return
+        if (request.method() === "PUT" && url.pathname.includes("/archives/")) archiveUploads++
+        if (request.method() === "GET" && url.pathname.endsWith("/authority/status")) scopeChecks++
+      })
       await addJobSearchLead(page, "Rusty history card")
       await archiveFixtureRole(page, "Engineer", "Second version")
       await archiveFixtureRole(page, "Second version", "Latest version")
       await expect.poll(() => historyFixtureGenerations(page, board.workspaceId, rusty.origin, true), { timeout: 90_000 }).toBe(2)
+      expect(archiveUploads).toBeGreaterThan(20)
+      expect(scopeChecks).toBeLessThan(archiveUploads)
 
       await page.close()
       await rusty.restart()

@@ -259,7 +259,8 @@ class ReceivedHistoryBaselineRepository {
     const rows = await requestResult(transaction.objectStore("receivedBaselines").index("workspaceId").getAll(workspaceId)) as StoredReceivedHistoryBaseline[]
     await done
     this.ensureCurrent()
-    return structuredClone(rows.sort((left, right) => (left.createdAt < right.createdAt ? -1 : left.createdAt > right.createdAt ? 1 : 0)))
+    // IndexedDB already detaches these records, including the archived snapshot bytes.
+    return rows.sort((left, right) => (left.createdAt < right.createdAt ? -1 : left.createdAt > right.createdAt ? 1 : 0))
   }
 
   /** Attach authenticated Rusty routing to the exact already-active signed basis without reactivating it. */

@@ -1,10 +1,10 @@
 import { WasmStateCore, type WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
 import { canonicalizeJson } from "@meta-uber/mesh-identity"
 import { captureArchiveBytesReference, captureArchiveTreeContext, readArchiveBytes, readArchiveIndex, MAX_ARCHIVE_PART_BYTES,
-  type ArchiveBytesReference, type ArchiveTreeContext } from "@meta-uber/mesh-replication/history-archive"
+  type ArchiveBytesReference, type ArchiveObjectStore, type ArchiveTreeContext } from "@meta-uber/mesh-replication/history-archive"
 import { captureArchiveLocatorRoot, createLocatedArchiveStore, iterateArchiveLocatorEntries, lookupArchiveLocator, type ArchiveLocatorReader,
   type ArchiveLocatorRoot } from "@meta-uber/mesh-replication/history-archive-locators"
-import type { ArchiveEncryptionScope, EncryptedArchiveObject } from "@meta-uber/mesh-replication/history-archive-crypto"
+import { openArchiveObject, type ArchiveEncryptionScope, type EncryptedArchiveObject } from "@meta-uber/mesh-replication/history-archive-crypto"
 import { captureArchiveCoverageChild, type ArchiveCoverageAuthority } from "@meta-uber/mesh-replication/history-archive-coverage"
 import { verifyCompleteArchiveCoverage } from "@meta-uber/mesh-replication/history-archive-coverage-set"
 import { decodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
@@ -78,6 +78,19 @@ export function legacyHistoryReader(wire: WireHistoryBaseline, config: BlindRepl
       return withScope(scope => reverifyStoredHistoryBaseline({ stored: { workspaceId: config.workspaceId, state: "active",
         signedJson, document, wire, encryptedObjects, scopeId: config.scopeId, keyEpoch, pinnedStorage: { ...pin } },
       scope, trustedScopeAuthority, ensureCurrent }))
+    },
+    async openArchive(fetch: HistoryBaselineFetchPort): Promise<ArchiveObjectStore> {
+      const { locatorRoot } = baselineReadRouting(signedJson)
+      const { context, root } = locatorRoot
+      await fetch.ensureCurrent()
+      const encrypted = await fetch.download(root.ciphertextId)
+      return withScope(async scope => {
+        await openArchiveObject(scope, { ...context, objectId: root.objectId, objectKind: "page", partIndex: 0, partCount: 1 },
+          root.ciphertextId, encrypted)
+        await fetch.ensureCurrent()
+        return createLocatedArchiveStore(scope, locatorRoot, { ensureCurrent: fetch.ensureCurrent,
+          download: id => id === root.ciphertextId ? Promise.resolve(encrypted) : fetch.download(id) })
+      })
     },
     async coversHeads(basis: WasmVerifiedReceivedHistoryBaseline, heads: readonly string[], fetch: HistoryBaselineFetchPort) {
       const signed = basis.originalJson()

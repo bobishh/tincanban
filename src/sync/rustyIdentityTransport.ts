@@ -215,7 +215,7 @@ export function createRustyIdentityProfileScopeFetcher(options: RustyIdentityPro
       if (!view || view.personId !== profile.identity.personId || view.identityPublicKey !== profile.identity.publicKey ||
           !view.certificates.some(certificate => canonicalizeJson(certificate) === canonicalizeJson(profile.certificate)) ||
           await authorizeIdentityDataDevice(view, profile.device.deviceId) !== profile.device.publicKey) {
-        throw new Error("Current local Identity authority does not authorize Rusty workspace reads")
+        throw new Error("Current local Identity authority does not authorize Rusty workspace requests")
       }
       return view
     }
