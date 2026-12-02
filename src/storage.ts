@@ -339,6 +339,7 @@ export class WorkspaceStorage extends StorageTransactionAccess {
     Promise<LoadedWorkspaceDocument | undefined> {
     const warm = await this.delta.loadWarmDocument(workspaceId)
     if (warm) {
+      this.rememberDocument(workspaceId)
       const { doc, heads, frontier } = warm
       try {
         const saved = typeof indexedDB === "undefined" ? undefined : await this.readRevisionRecord(workspaceId)
@@ -359,8 +360,11 @@ export class WorkspaceStorage extends StorageTransactionAccess {
     const doc = canReuseDocument(cached, workspaceId, startupAdmission.heads) ? Automerge.clone(cached!) :
       delta ? createDeltaWorkspaceDocument(delta) : Automerge.load<WorkspaceDocumentV2>(basis.bytes)
     if (!canReuseDocument(doc, workspaceId, startupAdmission.heads)) { Automerge.free(doc); return }
-    if (delta) this.delta.remember(delta, doc)
-    this.rememberDocument(workspaceId, doc)
+    // The verified delta repository owns the decoded document for this frontier.
+    if (delta) {
+      this.delta.remember(delta, doc)
+      this.rememberDocument(workspaceId)
+    } else this.rememberDocument(workspaceId, doc)
     return { doc, heads: startupAdmission.heads, startupAdmission }
   }
 

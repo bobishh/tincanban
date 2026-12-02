@@ -4,6 +4,7 @@ import { beforeAll, expect, it, vi } from "vitest"
 import * as Automerge from "@automerge/automerge/slim"
 import { initializeAutomerge } from "./crdt"
 import { bootstrapIdentity } from "./domain/identity"
+import { sha256Base64Url } from "./domain/identityCrypto"
 import { createWorkspaceDoc } from "./test/boardFixture"
 import { executeCommand } from "./domain/commands"
 import type { ChangeProof, TransactionReceipt } from "./domain/model"
@@ -14,6 +15,11 @@ import { createDeltaBasis, prepareWorkspaceDelta, WorkspaceDeltaJournal } from "
 import { StorageDeltaRepository } from "./storageDeltaRepository"
 import { WorkspaceStorage } from "./storage"
 import * as storageJournal from "./storageJournal"
+
+vi.mock("@automerge/automerge/slim", async () => {
+  const actual = await vi.importActual<typeof Automerge>("@automerge/automerge/slim")
+  return { ...actual, clone: vi.fn(actual.clone) }
+})
 
 beforeAll(async () => {
   vi.stubGlobal("navigator", { locks: { request: async (_name: string, options: unknown, callback?: () => Promise<unknown>) =>
@@ -267,6 +273,33 @@ it("Given a warm tab with a checked prefix, When another tab appends a command, 
     expect(digest.mock.calls.some(([, bytes]) => bytes.byteLength === f.snapshot.bytes.byteLength)).toBe(false)
     Automerge.free(loaded!.doc)
   } finally { cold.mockRestore(); transactions.mockRestore(); digest.mockRestore(); reader.forget(f.doc.id); f.database.close() }
+})
+
+it("Given a cold board with a saved admission frontier, when opening it, then retain only one storage-owned native copy", async () => {
+  const f = await fixture()
+  const projectionHash = await sha256Base64Url(f.snapshot.bytes)
+  const seed = f.database.transaction("revisions", "readwrite")
+  const seeded = transactionDone(seed)
+  seed.objectStore("revisions").put({ id: f.doc.id, workspaceId: f.doc.id, revision: "saved-admission",
+    startupAdmission: { policy: f.frontier.policy, heads: f.frontier.heads, basisHash: f.frontier.basisHash,
+      authorityHash: f.frontier.authorityFingerprint, projectionHash, needsReview: false } })
+  await seeded
+  const storage = new class extends WorkspaceStorage {
+    constructor() { super(); vi.spyOn(this.delta, "journal").mockResolvedValue(f.journal) }
+  }()
+  const clone = vi.mocked(Automerge.clone).mockClear()
+  let doc: Awaited<ReturnType<WorkspaceStorage["loadWorkspaceDoc"]>> = null
+  try {
+    doc = await storage.loadWorkspaceDoc(f.doc.id)
+    expect(doc?.startupAdmission?.revision).toBe("saved-admission")
+    expect(doc?.doc.title).toBe(f.snapshot.title)
+    expect(clone).toHaveBeenCalledOnce()
+  } finally {
+    clone.mockClear()
+    if (doc) Automerge.free(doc.doc)
+    storage.invalidateWorkspaceCache(f.doc.id)
+    f.database.close()
+  }
 })
 
 it("Given a warm stored prefix and a reusable document already at newer heads, When loading, Then storage still verifies the new tail before reusing admission and access", async () => {
