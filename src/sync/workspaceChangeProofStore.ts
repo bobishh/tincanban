@@ -2,7 +2,7 @@ import { openWorkspaceJournal, readLocalJournalReference, readWorkspaceDeltaAuth
   withLocalJournalLock, advanceWorkspaceRevision, requestResult, transactionDone } from "../storageJournal"
 import { canonicalizeJson } from "../domain/identityCrypto"
 import { mergeAuthorizationRecords, type WorkspaceChangeAuthorization } from "../product-replica/workspaceAuthorizationRecords"
-import type { WorkspaceDeltaFrontier } from "../workspaceDeltaJournal"
+import { WorkspaceDeltaJournal, type WorkspaceDeltaFrontier } from "../workspaceDeltaJournal"
 import { withWorkspaceMutation } from "../workspaceMutation"
 export { mergeAuthorizationRecords, type WorkspaceChangeAuthorization } from "../product-replica/workspaceAuthorizationRecords"
 
@@ -18,6 +18,11 @@ function authorizationRowRequest(store: IDBObjectStore, workspaceId: string): ID
 
 export async function records(workspaceId: string): Promise<WorkspaceChangeAuthorization[]> {
   return mergeAuthorizationRecords(await basisRecords(workspaceId), await readWorkspaceDeltaAuthorizations(workspaceId) as WorkspaceChangeAuthorization[])
+}
+
+export async function recordsForExport(workspaceId: string): Promise<WorkspaceChangeAuthorization[]> {
+  const journal = new WorkspaceDeltaJournal(typeof indexedDB === "undefined" ? undefined : await openWorkspaceJournal())
+  return mergeAuthorizationRecords(await basisRecords(workspaceId), await journal.readAuthorizationEvidence(workspaceId))
 }
 
 export async function basisRecords(workspaceId: string): Promise<WorkspaceChangeAuthorization[]> {

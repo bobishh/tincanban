@@ -7,10 +7,10 @@ import { peerStore, type WorkspaceAuthorityRecord, type WorkspaceMeshCredential 
 import { type WorkspaceAuthority, type WorkspaceDeviceRevocation, type WorkspaceOwnershipTransfer,
   type WorkspaceSuccessionClaim } from "./meshRecords"
 import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
-import { mergeAuthorizationRecords, putRecords, records, type WorkspaceChangeAuthorization } from "./workspaceChangeProofStore"
+import { mergeAuthorizationRecords, putRecords, records, recordsForExport, type WorkspaceChangeAuthorization } from "./workspaceChangeProofStore"
 import { receivedHistoryBasisIdentity } from "../product-replica/receivedHistoryBasisIdentity"
 import type { IncomingAuthorizationBundle, WorkspaceAdmissionBase, WorkspaceAdmissionResult, WorkspaceWriteAuthorityEvidence } from "../product-replica"
-import { readWorkspaceSnapshot, type StoredCausalEvidence } from "../storageJournal"
+import type { StoredCausalEvidence } from "../storageJournal"
 import { defaultStorage } from "../storage"
 import { meshTrace } from "./meshTrace"
 import { admissionInputHash, hasOnlyStoredAdmissionProofs, matchesAdmissionCheckpoint,
@@ -314,9 +314,7 @@ export async function exportDocumentAuthorizationBundle(doc: Pick<WorkspaceDocum
   version: 1; records: WorkspaceChangeAuthorization[]; authority: WorkspaceWriteAuthorityEvidence
 }> {
   const { authority: evidence } = await localWorkspaceAdmissionAuthority(doc, knownProfile)
-  const snapshot = await readWorkspaceSnapshot(doc.id)
-  const rawEvidence = (snapshot?.causalEvidence?.authorizationEvidence ?? []) as Authorization[]
-  return { version: 1, records: mergeAuthorizationRecords(await records(doc.id), rawEvidence), authority: evidence }
+  return { version: 1, records: await recordsForExport(doc.id), authority: evidence }
 }
 
 /** Current authority only; ordinary local commands never export historical proofs. */

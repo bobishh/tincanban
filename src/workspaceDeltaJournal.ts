@@ -261,12 +261,23 @@ export class WorkspaceDeltaJournal {
 
   /** Cold read verifies the immutable basis and append chain without replaying historical authorization. */
   async read(workspaceId: string): Promise<{ basis: StoredWorkspaceSnapshot; frontier: WorkspaceDeltaFrontier; deltas: StoredWorkspaceDelta[] } | undefined> {
+    return (await this.readChecked(workspaceId)).delta
+  }
+
+  async readAuthorizationEvidence(workspaceId: string): Promise<WorkspaceChangeAuthorization[]> {
+    const { basis, delta } = await this.readChecked(workspaceId)
+    const retained = (basis?.causalEvidence?.authorizationEvidence ?? []) as WorkspaceChangeAuthorization[]
+    const tail = delta?.deltas.flatMap(row => row.command.authorizations) ?? []
+    return [...retained, ...tail]
+  }
+
+  private async readChecked(workspaceId: string) {
     const { basis, frontier, saved } = await this.readSaved(workspaceId)
-    if (!frontier) return undefined
+    if (!frontier) return { basis, delta: undefined }
     if (!basis || frontier.basisSavedAt !== basis.savedAt || !sameHeads(frontier.basisHeads, basis.heads) ||
       frontier.policy !== basis.causalEvidence?.admissionCheckpoint?.policy ||
       frontier.basisHash !== await basisHash(basis)) throw new Error("Delta basis no longer matches its frontier")
-    return { basis, frontier, deltas: await verifySavedTail(basis, frontier, saved) }
+    return { basis, delta: { basis, frontier, deltas: await verifySavedTail(basis, frontier, saved) } }
   }
 
   /** Read the exact locally admitted projection without hashing historical authorization evidence. */

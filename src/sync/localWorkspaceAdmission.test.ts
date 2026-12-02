@@ -79,6 +79,20 @@ it("Given a local delta commit, When a fresh instance loads, Then document and c
   expect((await new WorkspaceStorage().listWorkspaces()).find(record => record.id === f.base.id)?.title).toBe("Local edit")
 })
 
+it("Given an expanded workspace journal, when a peer requests authorization, then export basis and tail signatures without saving the document", async () => {
+  const f = await fixture()
+  const root = { id: f.base.id, ownerPersonId: f.base.ownerPersonId }
+  const basis = await exportDocumentAuthorizationBundle(root, f.profile)
+  expect((await f.extend())?.title).toBe("Local edit")
+  const save = vi.mocked(Automerge.save)
+  save.mockClear()
+
+  const exported = await exportDocumentAuthorizationBundle(root, f.profile)
+  expect(exported.records.map(record => record.signed.signature).sort()).toEqual(
+    [...basis.records, ...f.authorizations].map(record => record.signed.signature).sort())
+  expect(save).not.toHaveBeenCalled()
+})
+
 it("Given an authority change during local validation, When extending the checkpoint, Then no admitted result is returned", async () => {
   const f = await fixture()
   const prepare = deltaJournal.prepareWorkspaceDelta
