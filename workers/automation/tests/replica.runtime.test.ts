@@ -19,8 +19,8 @@ import { automationEntityId } from "../../../src/domain/automationLifecycle";
 import { isItem, type WorkspaceDocumentV2 } from "../../../src/domain/model";
 import { planApplicationMove } from "../src/applicationMove";
 import type { ApplicationBindingProof } from "../../../src/domain/applicationBinding";
-import { createAutomationMembershipGrant, createPeerAdvertisement, createStandingAutomationWorkspaceGrant,
-  createWorkspaceDeviceRevocation, createWorkspaceOwnershipTransfer } from "../../../vendor/meta-mesh/packages/mesh-workspace/src/index";
+import { createPeerAdvertisement, createWorkspaceDeviceRevocation, createWorkspaceOwnershipTransfer } from "@meta-uber/mesh-workspace";
+import { createAutomationMembershipGrant, createStandingAutomationWorkspaceGrant } from "../../../src/product-replica/automationGrant";
 import { applicationBindingEventHash, hashApplicationBindingDecision } from "../src/applicationBindingEvidence";
 import { readApplicationBindingAudit, readApplicationBindingHistory } from "../src/applicationBindingStore";
 import { CLEF_MODEL, APPLICATION_EVENT_POLICY_VERSION } from "../src/clef";
