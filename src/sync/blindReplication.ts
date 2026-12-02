@@ -4,7 +4,7 @@ import type { BlindCheckpointRequest, submitBlindCheckpoint } from "./blindCheck
 import { canonicalizeJson } from "../domain/identityCrypto"
 import { ReplicaEngine, emptyReplicaState, type ReplicaState } from "@meta-uber/mesh-replication/replica-engine"
 import type { BlindObject } from "@meta-uber/mesh-replication/rusty-replica"
-import type { AttachmentLocator, OwnerHistorySnapshot, WorkspaceReplicaSnapshot } from "../product-replica"
+import type { AttachmentLocator, WorkspaceDeltaBase, WorkspaceHistorySnapshot, WorkspaceReplicaSnapshot } from "../product-replica"
 import { openWithReplicaContentKeys } from "./replicaContentKeys"
 import { pushWithCheckpointRefresh, uploadWithCheckpointEvidence } from "./rustyCheckpointRecovery"
 
@@ -35,7 +35,7 @@ export type BlindReplicaStore = {
   /** True when a saved file transfer still needs its retry. Absent means this replica has no file retry queue. */
   attachmentRetryPending?: () => Promise<boolean>
   /** Owner-signed compact history descriptor; implementations must return only durably covered state. */
-  readHistoryBaseline?: (id: string) => Promise<OwnerHistorySnapshot | undefined>
+  readHistoryBaseline?: (id: string) => Promise<WorkspaceHistorySnapshot | undefined>
   /** Verify and atomically admit the compact basis before publishing its projection. */
   receiveHistoryBaseline?: (id: string, document: Uint8Array, authorization: unknown, history: unknown) => Promise<void>
   checkpointAllowed?: (request?: BlindCheckpointRequest) => Promise<boolean>
@@ -73,8 +73,8 @@ export class BlindReplica {
   private capturedParts?: ContentParts
   private capturedHash?: string
   private freshUpload = false
-  private pendingSnapshot?: Snapshot
-  private uploadedSnapshot?: Snapshot
+  private capturedDeltaBase?: WorkspaceDeltaBase
+  private uploadedDeltaBase?: WorkspaceDeltaBase
   private onFirstDownload?: () => void
   private operations: Promise<unknown> = Promise.resolve()
   constructor(private readonly config: BlindReplicaConfig, private readonly store: BlindReplicaStore,
@@ -225,11 +225,10 @@ export class BlindReplica {
     const parts = captured.hash === this.capturedHash && this.capturedParts
       ? this.capturedParts
       : await this.parts(captured.snapshot)
-    const { encodeWorkspaceDocumentChanges } = await import("../product-replica")
-    const delta = this.uploadedSnapshot && captured.hash !== this.capturedHash
-      ? encodeWorkspaceDocumentChanges(this.uploadedSnapshot, captured.snapshot) : undefined
+    const { prepareWorkspaceReplicaDelta } = await import("../product-replica")
+    const { base, delta } = await prepareWorkspaceReplicaDelta(captured.snapshot, this.uploadedDeltaBase)
     const plaintext = delta && delta.length <= maximumPlaintextBytes ? delta : captured.plaintext
-    this.pendingSnapshot = captured.snapshot
+    this.capturedDeltaBase = base
     this.capturedParts = parts
     this.capturedHash = captured.hash
     this.freshUpload = true
@@ -277,7 +276,7 @@ export class BlindReplica {
 
   private observeProgress(detail: Record<string, unknown>) {
     const changedFields = this.capturedParts ? changedParts(this.capturedParts, this.previousParts ?? this.receivedParts) : []
-    if (detail.phase === "uploaded" || detail.phase === "already-stored") this.uploadedSnapshot = this.pendingSnapshot ?? this.uploadedSnapshot
+    if (detail.phase === "uploaded" || detail.phase === "already-stored") this.uploadedDeltaBase = this.capturedDeltaBase
     if (detail.phase === "uploaded") {
       this.previousParts = this.capturedParts ?? this.previousParts
       this.observe("mesh.rusty.upload.completed", { phase: "changed", changedFields, bytes: detail.bytes })
@@ -290,11 +289,11 @@ export class BlindReplica {
     this.freshUpload = false
   }
 
-  private async snapshot() {
+  private async snapshot(capturedHistory?: { value: WorkspaceHistorySnapshot | undefined }) {
     const bytes = await this.store.read(this.config.workspaceId)
     const snapshot: Snapshot = { version: 1, workspaceId: this.config.workspaceId, document: encodeBlindBytes(bytes),
       authorization: await this.store.authorization(bytes, this.config.workspaceId), chat: await this.store.readChat(this.config.workspaceId) }
-    const history = await this.store.readHistoryBaseline?.(this.config.workspaceId)
+    const history = capturedHistory ? capturedHistory.value : await this.store.readHistoryBaseline?.(this.config.workspaceId)
     if (history !== undefined) {
       snapshot.history = history
       snapshot.version = 2
@@ -321,7 +320,10 @@ export class BlindReplica {
     }
     if ((this.checkpointPending?.request.authorization.payload.expiresAt ?? Infinity) <= Date.now()) this.checkpointPending = undefined
     if (!this.checkpointPending) {
-      const { bytes, snapshot, plaintext, hash } = await this.snapshot()
+      // An inline owner attestation opens the board but does not contain its original archive.
+      const history = await this.store.readHistoryBaseline?.(this.config.workspaceId)
+      if (history && !("basis" in history)) return false
+      const { bytes, snapshot, plaintext, hash } = await this.snapshot({ value: history })
       const object = await encryptBlindObject(this.config.scopeId, this.config.keyEpoch, decodeBlindBytes(this.config.contentKey), plaintext)
       const request = await this.store.prepareCheckpoint!(bytes, object, this.checkpointSequence)
       if (!request) return false

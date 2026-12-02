@@ -10,8 +10,7 @@ export async function recordReplicaHealth(config: PrivateReplicaConfig, statuses
   operation: () => Promise<boolean | void>, isCurrent: () => boolean,
   deviceIssues?: Ref<Record<string, string>>): Promise<string | undefined> {
   const key = replicaKey(config)
-  const previous = statuses.value[key]
-  statuses.value = { ...statuses.value, [key]: { phase: "syncing", lastSyncedAt: previous?.lastSyncedAt } }
+  const lastSyncedAt = beginReplicaCheck(statuses, key)
   try {
     const caughtUp = await traceDiagnosticOperation("rusty.sync", {
       "workspace.id": "workspaceId" in config ? config.workspaceId : "",
@@ -24,12 +23,21 @@ export async function recordReplicaHealth(config: PrivateReplicaConfig, statuses
       deviceIssues.value = next
     }
     statuses.value = { ...statuses.value, [key]: caughtUp === false
-      ? { phase: "catching-up", lastSyncedAt: previous?.lastSyncedAt }
+      ? { phase: "catching-up", lastSyncedAt }
       : { phase: "synced", lastSyncedAt: Date.now() } }
   } catch (cause) {
     if (!isCurrent()) return
-    return recordReplicaFailure(config, statuses, cause, previous?.lastSyncedAt, deviceIssues)
+    return recordReplicaFailure(config, statuses, cause, lastSyncedAt, deviceIssues)
   }
+}
+
+function beginReplicaCheck(statuses: Ref<Record<string, ReplicaHealth>>, key: string): number | undefined {
+  const previous = statuses.value[key]
+  const lastSyncedAt = previous?.lastSyncedAt
+  if (previous?.phase !== "error" && previous?.phase !== "paused") {
+    statuses.value = { ...statuses.value, [key]: { phase: "syncing", lastSyncedAt } }
+  }
+  return lastSyncedAt
 }
 function recordReplicaFailure(config: PrivateReplicaConfig, statuses: Ref<Record<string, ReplicaHealth>>,
   cause: unknown, lastSyncedAt: number | undefined, deviceIssues?: Ref<Record<string, string>>): string | undefined {

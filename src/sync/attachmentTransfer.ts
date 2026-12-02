@@ -7,8 +7,9 @@ import type { AttachmentPreparationRepository } from "./attachmentPreparationDat
 import { prepareAttachmentStream } from "./attachmentPreparation"
 import type { BlindObject } from "@meta-uber/mesh-replication/rusty-replica"
 import { blindHash, blindObjectId, canonicalBlindJson, type BlindAccess } from "./blindClient"
-import { uploadBlindBlob, downloadBlindBlob, verifyBlindBlobReceipt, type BlindBlobReceipt } from "./blindBlobClient"
+import { uploadRustyBlob, downloadRustyBlob, verifyRustyBlobReceipt, type RustyBlobReceipt } from "@meta-uber/mesh-replication/rusty-blob"
 import { parseAttachmentLocators } from "../product-replica"
+import { fetchBlind } from "./rustyHttp"
 
 export type AttachmentProgress = {
   version: 1
@@ -17,7 +18,7 @@ export type AttachmentProgress = {
   descriptor: BlobDescriptor
   locator: AttachmentLocator
   objects: Array<{ objectId: string; requestId: string }>
-  receipts: Record<string, BlindBlobReceipt>
+  receipts: Record<string, RustyBlobReceipt>
   received: string[]
 }
 export type AttachmentTransferRepository = {
@@ -29,7 +30,7 @@ export type AttachmentTransferRepository = {
   migrateBinding?: (expected: number, previousBinding: string, next: AttachmentProgress) => Promise<void>
 }
 export type AttachmentTransport = {
-  upload: (access: BlindAccess, object: BlindObject, requestId: string) => Promise<BlindBlobReceipt>
+  upload: (access: BlindAccess, object: BlindObject, requestId: string) => Promise<RustyBlobReceipt>
   download: (access: BlindAccess, id: string) => Promise<BlindObject>
 }
 
@@ -64,7 +65,8 @@ export class AttachmentTransfer {
   private validated = new Set<string>()
   constructor(scope: AttachmentScope, access: BlindAccess, private readonly repository: AttachmentTransferRepository,
     private readonly guard: () => Promise<void>, private readonly transport: AttachmentTransport = {
-      upload: uploadBlindBlob, download: downloadBlindBlob,
+      upload: (access, object, id) => uploadRustyBlob(access, object, id, fetchBlind),
+      download: (access, id) => downloadRustyBlob(access, id, fetchBlind),
     }) {
     this.scope = structuredClone(scope)
     this.access = structuredClone(access)
@@ -104,7 +106,7 @@ export class AttachmentTransfer {
       await this.guard()
       const object = await this.requireObject(item.objectId)
       const receipt = await this.transport.upload(this.access, object, item.requestId)
-      await verifyBlindBlobReceipt(receipt, this.access, object, item.requestId)
+      await verifyRustyBlobReceipt(receipt, this.access, object, item.requestId)
       await this.guard()
       const next: AttachmentProgress = { ...state, generation: state.generation + 1,
         receipts: { ...state.receipts, [item.objectId]: receipt } }
@@ -224,7 +226,7 @@ export class AttachmentTransfer {
           throw new Error("Stored attachment receipt belongs to a newer or invalid policy")
         }
         // A historical durable receipt remains evidence for immutable bytes; live replies must match current access exactly.
-        await verifyBlindBlobReceipt(receipt, { ...this.access, policyRevision: revision }, await this.requireObject(item.objectId), item.requestId)
+        await verifyRustyBlobReceipt(receipt, { ...this.access, policyRevision: revision }, await this.requireObject(item.objectId), item.requestId)
       }
     }
     this.validated.clear()

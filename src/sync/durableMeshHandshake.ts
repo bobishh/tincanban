@@ -69,7 +69,7 @@ export abstract class DurableMeshHandshake extends DurableMeshAuthority {
       localGrant: grant ?? null, updatedAt: new Date().toISOString() }) as WorkspaceMeshCredential
     const peers = envelope.peers.filter(peer => peer.advertisement.payload.deviceId !== profile.device.deviceId)
     if (!peers.length) return false
-    const node = await startPersistentNode(this.options.transport, undefined, `connection-probe-${crypto.randomUUID()}`)
+    const node = await this.options.transport.start()
     try {
       const own = await createPeerAdvertisement(profile, workspaceId, node.endpointId, {
         certificates: uniqueCertificates(profile, await defaultProofStore.listCertificates()), grant,

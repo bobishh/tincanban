@@ -467,12 +467,14 @@ export async function readOwnerHistorySnapshot(workspaceId: string, guard: () =>
   const repository = createReceivedHistoryBaselineRepository(workspaceId, guard)
   const row = await repository.readActive()
   if (!row && !expectedId) return undefined
-  if (!row?.peerProofs || expectedId && row.baselineId !== expectedId) {
+  if (!row || expectedId && row.baselineId !== expectedId) {
     throw new Error("Local board history changed before snapshot export")
   }
-  const { captureOwnerHistorySnapshot } = await import("../product-replica")
+  const { captureOwnerHistorySnapshot, parseWireHistoryBaseline } = await import("../product-replica")
   guard()
-  return captureOwnerHistorySnapshot({ ...row, peerProofs: row.peerProofs })
+  if (row.peerProofs) return captureOwnerHistorySnapshot({ ...row, peerProofs: row.peerProofs })
+  if (row.wire !== undefined) return parseWireHistoryBaseline(row.wire)
+  throw new Error("Saved board history has no portable checkpoint descriptor")
 }
 
 export function createReceivedHistoryBaselineRepository(workspaceId: string, ensureCurrent: () => void) {

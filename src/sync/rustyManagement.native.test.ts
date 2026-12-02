@@ -14,7 +14,7 @@ import { createPersonalRoot, registerWorkspaceInRoot } from "../domain/personalR
 import { createWorkspaceDoc } from "../test/boardFixture"
 import type { WorkspaceDocumentV2 } from "../domain/model"
 import { certHashDefault, createDelegatedCertificate, defaultProofStore } from "../domain/proofs"
-import { validateWorkerHistoryAuthority } from "../../workers/automation/src/historyBaseline"
+import { receiveWorkerHistoryBasis, restoreWorkerHistoryBasis, validateWorkerHistoryAuthority } from "../../workers/automation/src/historyBaseline"
 import { defaultStorage } from "../storage"
 import { deleteLocal, listLocalKeys } from "../localDb"
 import { exportPrivateReplicaState, getIdentityReplicaConfigurations, getPrivateReplicaProgress, getReplicaConfigurations,
@@ -40,7 +40,7 @@ import { identityProfileValue, readIdentityProfileState } from "../domain/identi
 import { createBlobDescriptor } from "@meta-uber/mesh-blob"
 import { AttachmentTransfer } from "./attachmentTransfer"
 import { createAttachmentRepository } from "./attachmentRepository"
-import { uploadBlindBlob, downloadBlindBlob } from "./blindBlobClient"
+import { uploadRustyBlob, downloadRustyBlob } from "@meta-uber/mesh-replication/rusty-blob"
 import { createAttachmentIndexRepository } from "./attachmentIndexRepository"
 import { privateReplicaBinding } from "./privateReplicaRepository"
 import { fetchRustyAttachment } from "./rustyAttachmentDelivery"
@@ -49,10 +49,14 @@ import { blindHash, canonicalBlindJson, encodeBlindBytes } from "./blindClient"
 import { ensureWorkspaceReplicaWriter } from "./workspaceReplicaWriter"
 import { confirmRustyAttachmentCoverage } from "./attachmentCoverage"
 import { createBlindReplica } from "./blindReplicaStore"
+import { receiveBlindReplicaHistory } from "./blindReplicaHistoryReceive"
+import { createReceivedHistoryBaselineRepository } from "./receivedHistoryBaselineRepository"
+import { reverifyActiveHistoryForWorkspace } from "./historyBaselineStartup"
+import { WorkspaceUnavailableError } from "../workspaceAvailability"
 import { storeAttachment, blobDescriptor } from "../attachments"
 import type { AttachmentCoverageStatus } from "./attachmentReplicationTypes"
-import { writeArchiveBytes, readArchiveBytes, readArchiveIndex,
-  type ArchiveObjectStore } from "@meta-uber/mesh-replication/history-archive"
+import { MAX_ARCHIVE_PART_BYTES, writeArchiveBytes, readArchiveBytes, readArchiveIndex,
+  type ArchiveObjectStore, type ArchiveTreeContext } from "@meta-uber/mesh-replication/history-archive"
 import { openArchiveObject, type ArchiveEncryptionBinding, type EncryptedArchiveObject } from "@meta-uber/mesh-replication/history-archive-crypto"
 import { createArchiveRemote } from "@meta-uber/mesh-replication/history-archive-remote"
 import { createLocatedArchiveStore } from "@meta-uber/mesh-replication/history-archive-locators"
@@ -753,6 +757,47 @@ test("Given a Native-derived original-history catalogue, when data and locator c
         archive: current.catalogue, locatorRoot: prepared.root }), ownerAttestation: null })
     expect(verified.basis.byteLength).toBeLessThan(2048)
     const trustedScopeAuthority = validateWorkerHistoryAuthority(scopeAuthoritySnapshot, context.workspaceId)
+    const basisContext: ArchiveTreeContext = { workspaceId: context.workspaceId, historyEpoch: context.historyEpoch, indexId: "basis-document" }
+    const basisIdentity = { ...identity, transitionId: `${transitionId}-basis-data`,
+      sourceRevision: await blindHash(current.document) }
+    const basisData = createWorkspaceHistoryPreparation(basisIdentity, () => {})
+    await basisData.capture([current.document])
+    let partIndex = 0
+    const partCount = Math.ceil(current.document.byteLength / MAX_ARCHIVE_PART_BYTES)
+    const compactStore: ArchiveObjectStore = {
+      async read() { return undefined },
+      async write(objectId, bytes) {
+        let page = false
+        try {
+          const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))
+          page = Boolean(value && typeof value === "object" && !Array.isArray(value) &&
+            (value as Record<string, unknown>).kind === "workspace-history-index-page")
+        } catch { /* Binary archive parts are not index pages. */ }
+        const binding: ArchiveEncryptionBinding = { ...basisContext, objectId,
+          objectKind: page ? "page" : "part", partIndex: page ? 0 : partIndex++, partCount: page ? 1 : partCount }
+        await basisData.stage(scope, binding, bytes)
+      },
+    }
+    const basisReference = await writeArchiveBytes(basisContext, [current.document], compactStore)
+    let basisRootBinding: ArchiveEncryptionBinding | undefined
+    for await (const item of basisData.objects()) {
+      if (item.binding.objectId === basisReference.root.objectId) basisRootBinding = item.binding
+    }
+    if (!basisRootBinding) throw new Error("Compact history basis root was not staged")
+    await basisData.archive(basisRootBinding)
+    const preparationRemote = createArchiveRemote(access, { fetch, ensureCurrent: () => {} })
+    await basisData.cover(preparationRemote)
+    const basisDirectory = createWorkspaceHistoryPreparation({ ...basisIdentity, transitionId: `${transitionId}-basis-directory` }, () => {})
+    const basisLocators = await prepareArchiveLocators({ data: basisData, directory: basisDirectory, scope,
+      remote: preparationRemote, ensureCurrent: () => {} })
+    const basisCoverageObjects: Array<{ objectId: string; keyEpoch: number }> = []
+    for (const source of [basisData, basisDirectory]) {
+      for await (const item of source.objects()) basisCoverageObjects.push({ objectId: item.sealed.ciphertextId, keyEpoch: scope.keyEpoch })
+    }
+    basisCoverageObjects.sort((left, right) => left.objectId < right.objectId ? -1 : left.objectId > right.objectId ? 1 : 0)
+    const basisCoverage = await confirmArchiveCoverageSet(nativeInput.authority, basisLocators.root.root.ciphertextId,
+      `${transitionId}-basis-set`, basisCoverageObjects, { coverage: preparationRemote.coverage,
+        aggregate: preparationRemote.aggregate, ensureCurrent: () => {} })
     const encryptedObjects = new Map(objects.map(entry => [entry.ciphertextId, entry.object]))
     const verifiedStorage = current.capture.verifyStorageDirectory(scope.scopeId, scope.keyEpoch, scope.key,
       prepared.root, encryptedObjects, () => {})
@@ -768,6 +813,42 @@ test("Given a Native-derived original-history catalogue, when data and locator c
       verifiedStorage.free()
     }
     const signedBaseline = await signEnvelope(signer, ownerProposal, nativeInput.signer.deviceId, "MESH-HISTORY/1")
+    const signedBaselineBytes = new TextEncoder().encode(canonicalBlindJson(signedBaseline))
+    const wire = { version: 1 as const, signedJson: encodeBlindBytes(signedBaselineBytes),
+      basis: { context: basisContext, reference: basisReference, locatorRoot: basisLocators.root, coverage: basisCoverage } }
+    const receiveConfig = { ...access, workspaceId: context.workspaceId, keyEpoch: scope.keyEpoch,
+      contentKey: toBase64Url(scope.key), cursor: 0, lastUploaded: "", minimumWriterVersion: 2 as const }
+
+    // This is the descriptor actually produced by the pre-local archive writer.
+    // The restarted Rusty and a current receiver must work without the sender's journal.
+    const checkpointRead = { ensureCurrent: () => {}, download: recipient.download }
+    const restored = await receiveWorkerHistoryBasis({ wire, workspaceId: context.workspaceId,
+      config: receiveConfig, fetch: checkpointRead, trustedScopeAuthority, guard: () => {}, ensureCurrent: () => {} })
+    try { expect(restored.basis.document()).toEqual(current.document) }
+    finally { restored.basis.free() }
+    const restartedWorker = await restoreWorkerHistoryBasis(restored.stored, context.workspaceId,
+      trustedScopeAuthority, () => {}, () => {}, receiveConfig)
+    try { expect(restartedWorker.document()).toEqual(current.document) }
+    finally { restartedWorker.free() }
+
+    await peerStore.putWorkspaceAuthority({ version: 1, workspaceId: context.workspaceId,
+      ownerPersonId: historyFixture.expected.personId, ownerPublicKey: historyFixture.expected.publicKey,
+      ownerCertificates: originalSigner.certificates, epoch: 1, updatedAt: new Date().toISOString(), scopeAuthoritySnapshot })
+    await setReplicaPreference(profile.identity.personId, receiveConfig)
+    const [browserConfig] = await getReplicaConfigurations(profile.identity.personId)
+    if (!browserConfig) throw new Error("Legacy browser restore fixture is missing its storage connection")
+    const mergeAuthorizedWorkspace = vi.fn(async () => {})
+    await receiveBlindReplicaHistory({ config: browserConfig, owner: profile.identity.personId, guardIdentity: () => {},
+      scopeFetch: fetch, readReplicaProgress: () => getPrivateReplicaProgress(profile.identity.personId, browserConfig),
+      tincanban: { mergeAuthorizedWorkspace, readWorkspaceBytes: async () => { throw new WorkspaceUnavailableError() } } as never },
+    context.workspaceId, current.document, historyFixture.originals.authorizations, wire)
+    expect(mergeAuthorizedWorkspace).toHaveBeenCalledOnce()
+    const browserRepository = createReceivedHistoryBaselineRepository(context.workspaceId, () => {})
+    expect((await browserRepository.readActive())?.wire).toEqual(wire)
+    const restartedBrowser = await reverifyActiveHistoryForWorkspace(context.workspaceId, profile.identity.personId, () => {})
+    try { expect(restartedBrowser?.document()).toEqual(current.document) }
+    finally { restartedBrowser?.free() }
+
     const signedNativeBaseline = await signEnvelope(signer, verified.ownerProposal, nativeInput.signer.deviceId, "MESH-HISTORY/1")
     expect(await verifyNativeArchive({ ...nativeInput, signedBaseline: JSON.stringify(signedNativeBaseline) })).toEqual({ ...verified,
       ownerAttestation: { baselineId: verified.ownerProposal.baselineId, historyEpoch: 1, deviceId: nativeInput.signer.deviceId } })
@@ -935,9 +1016,9 @@ test("Given encrypted attachment chunks and a lost response, when Rusty and the 
     const source = createAttachmentRepository(`native-sender:${crypto.randomUUID()}`, () => {})
     const attempts: Array<{ object: unknown; requestId: string }> = []
     let loseResponse = true
-    const transport = { download: downloadBlindBlob, upload: async (...args: Parameters<typeof uploadBlindBlob>) => {
+    const transport = { download: downloadRustyBlob, upload: async (...args: Parameters<typeof uploadRustyBlob>) => {
       attempts.push({ object: structuredClone(args[1]), requestId: args[2] })
-      const receipt = await uploadBlindBlob(...args)
+      const receipt = await uploadRustyBlob(...args)
       if (loseResponse) { loseResponse = false; throw new Error("Response lost after durable commit") }
       return receipt
     } }
@@ -957,7 +1038,7 @@ test("Given encrypted attachment chunks and a lost response, when Rusty and the 
       .toEqual((await source.read())!.objects.map(object => object.objectId).sort())
     const recipient = createAttachmentRepository(`native-recipient:${crypto.randomUUID()}`, () => {})
     const received = await new AttachmentTransfer(scope, access, recipient, async () => {}, {
-      upload: async () => { throw new Error("Source device unavailable") }, download: downloadBlindBlob,
+      upload: async () => { throw new Error("Source device unavailable") }, download: downloadRustyBlob,
     }).download(descriptor, locator)
     expect(received).toEqual(bytes)
     expect((await recipient.read())?.received).toHaveLength(3)

@@ -4,7 +4,7 @@ import type { AttachmentPreparation } from "./attachmentPreparationData"
 import type { AttachmentProgress, AttachmentTransferRepository } from "./attachmentTransfer"
 import { blindHash, blindObjectId, canonicalBlindJson, type BlindAccess } from "./blindClient"
 import { encodeBlindBytes, type BlindObject } from "@meta-uber/mesh-replication/rusty-replica"
-import type { BlindBlobReceipt } from "./blindBlobClient"
+import type { RustyBlobReceipt } from "@meta-uber/mesh-replication/rusty-blob"
 
 export function repository() {
   let state: AttachmentProgress | null = null
@@ -55,7 +55,7 @@ export async function fixture(size = 256 * 1024 + 37) {
   const bytes = new Uint8Array(size).fill(47)
   const descriptor = await createBlobDescriptor(bytes, "private-attachment.txt", "text/plain")
   const remote = new Map<string, BlindObject>()
-  const sign = async (object: BlindObject, requestId: string): Promise<BlindBlobReceipt> => {
+  const sign = async (object: BlindObject, requestId: string): Promise<RustyBlobReceipt> => {
     const payload = { kind: "blind-blob-storage-receipt" as const, version: 1 as const, serviceId,
       scopeId: access.scopeId, keyEpoch: scope.keyEpoch, objectId: await blindObjectId(object),
       policyRevision: access.policyRevision, requestId }

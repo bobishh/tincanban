@@ -1,7 +1,7 @@
 import { BLOB_CHUNK_BYTES, validateBlobDescriptor, type BlobDescriptor } from "@meta-uber/mesh-blob"
 import { decodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
 import type { BlindObject } from "@meta-uber/mesh-replication/rusty-replica"
-import type { BlindBlobReceipt } from "./blindBlobClient"
+import type { RustyBlobReceipt } from "@meta-uber/mesh-replication/rusty-blob"
 import type { AttachmentProgress } from "./attachmentTransfer"
 
 export const STATE_LIMIT = 256 * 1024
@@ -62,21 +62,21 @@ function validObjectEncoding(object: BlindObject): boolean {
   return nonce.length === 12 && ciphertext.length >= 16 && ciphertext.length <= BLOB_CHUNK_BYTES + 16
 }
 
-function isReceiptEnvelope(value: unknown): value is BlindBlobReceipt {
+function isReceiptEnvelope(value: unknown): value is RustyBlobReceipt {
   return !!value && typeof value === "object" && !Array.isArray(value) && hasExactKeys(value, ["payload", "signerKeyId", "signature"])
 }
 
-function validReceiptPayload(value: unknown): value is BlindBlobReceipt["payload"] {
+function validReceiptPayload(value: unknown): value is RustyBlobReceipt["payload"] {
   if (!value || typeof value !== "object" || Array.isArray(value) || !hasExactKeys(value,
     ["kind", "version", "serviceId", "scopeId", "keyEpoch", "objectId", "policyRevision", "requestId"])) return false
-  const payload = value as BlindBlobReceipt["payload"]
+  const payload = value as RustyBlobReceipt["payload"]
   return payload.kind === "blind-blob-storage-receipt" && payload.version === 1 && ID_PATTERN.test(payload.serviceId) &&
     typeof payload.scopeId === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(payload.scopeId) &&
     Number.isSafeInteger(payload.keyEpoch) && payload.keyEpoch >= 1 && ID_PATTERN.test(payload.objectId) &&
     Number.isSafeInteger(payload.policyRevision) && payload.policyRevision >= 0 && REQUEST_PATTERN.test(payload.requestId)
 }
 
-function validateReceipt(value: unknown): BlindBlobReceipt {
+function validateReceipt(value: unknown): RustyBlobReceipt {
   if (!isReceiptEnvelope(value)) return fail("Invalid attachment receipt")
   const receipt = value
   if (typeof receipt.signerKeyId !== "string" || !ID_PATTERN.test(receipt.signerKeyId) || typeof receipt.signature !== "string" ||
@@ -116,9 +116,9 @@ function validateReceived(value: unknown, objects: AttachmentProgress["objects"]
   return received
 }
 
-function validateReceipts(value: unknown, objects: AttachmentProgress["objects"]): Record<string, BlindBlobReceipt> {
+function validateReceipts(value: unknown, objects: AttachmentProgress["objects"]): Record<string, RustyBlobReceipt> {
   if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length > OBJECT_LIMIT) return fail("Invalid attachment receipt bounds")
-  const receipts: Record<string, BlindBlobReceipt> = Object.create(null) as Record<string, BlindBlobReceipt>
+  const receipts: Record<string, RustyBlobReceipt> = Object.create(null) as Record<string, RustyBlobReceipt>
   const objectIds = new Set(objects.map(object => object.objectId))
   for (const [id, raw] of Object.entries(value)) {
     if (!objectIds.has(id)) return fail("Receipt is outside attachment object plan")

@@ -1,6 +1,6 @@
 import { WasmStateCore, type WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
 import { canonicalizeJson } from "@meta-uber/mesh-identity"
-import { captureArchiveBytesReference, captureArchiveTreeContext, readArchiveBytes, MAX_ARCHIVE_PART_BYTES,
+import { captureArchiveBytesReference, captureArchiveTreeContext, readArchiveBytes, readArchiveIndex, MAX_ARCHIVE_PART_BYTES,
   type ArchiveBytesReference, type ArchiveTreeContext } from "@meta-uber/mesh-replication/history-archive"
 import { captureArchiveLocatorRoot, createLocatedArchiveStore, iterateArchiveLocatorEntries, lookupArchiveLocator, type ArchiveLocatorReader,
   type ArchiveLocatorRoot } from "@meta-uber/mesh-replication/history-archive-locators"
@@ -8,6 +8,8 @@ import type { ArchiveEncryptionScope, EncryptedArchiveObject } from "@meta-uber/
 import { captureArchiveCoverageChild, type ArchiveCoverageAuthority } from "@meta-uber/mesh-replication/history-archive-coverage"
 import { verifyCompleteArchiveCoverage } from "@meta-uber/mesh-replication/history-archive-coverage-set"
 import { decodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
+import { openWithReplicaContentKeys } from "../domain/replicaContentKeys"
+import type { BlindReplicaConfig } from "./config"
 
 export type StoredHistoryBaselineEvidence = {
   workspaceId: string
@@ -42,6 +44,58 @@ export type WireHistoryBaseline = {
   version: 1
   signedJson: string
   basis: { context: ArchiveTreeContext; reference: ArchiveBytesReference; locatorRoot: ArchiveLocatorRoot; coverage: unknown }
+}
+
+/** Route a pre-local checkpoint through its existing encrypted basis and verified storage pin. */
+export function legacyHistoryReader(wire: WireHistoryBaseline, config: BlindReplicaConfig) {
+  const signedJson = decodeBlindBytes(wire.signedJson)
+  const signed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(signedJson)) as {
+    payload?: { workspaceId?: unknown; storage?: { keyEpoch: number; authority: ArchiveCoverageAuthority } }
+  }
+  const { storage, workspaceId } = signed.payload ?? {}
+  const pin = storage?.authority
+  if (workspaceId !== config.workspaceId || wire.basis.context.workspaceId !== workspaceId || !storage || !pin ||
+    !Number.isSafeInteger(storage.keyEpoch) || storage.keyEpoch < 1 ||
+    pin.scopeId !== config.scopeId || pin.servicePublicKey !== config.servicePublicKey ||
+    !Number.isSafeInteger(pin.policyRevision) || pin.policyRevision < 1 || pin.policyRevision > config.policyRevision) {
+    throw new Error("History checkpoint differs from pinned workspace storage")
+  }
+  const keyEpoch = storage.keyEpoch
+  const withScope = <T>(read: (scope: ArchiveEncryptionScope) => Promise<T>) =>
+    openWithReplicaContentKeys(config, keyEpoch, async key => {
+      const bytes = decodeBlindBytes(key)
+      try { return await read({ scopeId: config.scopeId, keyEpoch, key: bytes }) }
+      finally { bytes.fill(0) }
+    })
+  return {
+    receive(input: { trustedScopeAuthority: unknown; previous?: WasmVerifiedReceivedHistoryBaseline;
+      fetch: HistoryBaselineFetchPort; ensureCurrent: () => void }) {
+      return withScope(scope => verifyReceivedWireHistoryBaseline({ ...input, wire, scope, pinnedStorage: pin }))
+    },
+    restore(input: { document: Uint8Array; encryptedObjects: StoredHistoryBaselineEvidence["encryptedObjects"];
+      trustedScopeAuthority: unknown; ensureCurrent: () => void }) {
+      const { document, encryptedObjects, trustedScopeAuthority, ensureCurrent } = input
+      return withScope(scope => reverifyStoredHistoryBaseline({ stored: { workspaceId: config.workspaceId, state: "active",
+        signedJson, document, wire, encryptedObjects, scopeId: config.scopeId, keyEpoch, pinnedStorage: { ...pin } },
+      scope, trustedScopeAuthority, ensureCurrent }))
+    },
+    async coversHeads(basis: WasmVerifiedReceivedHistoryBaseline, heads: readonly string[], fetch: HistoryBaselineFetchPort) {
+      const signed = basis.originalJson()
+      if (signed.length !== signedJson.length || signed.some((byte, index) => byte !== signedJson[index])) {
+        throw new Error("History archive route differs from the verified checkpoint")
+      }
+      const { archiveContext, archiveRoot, locatorRoot } = baselineReadRouting(signed)
+      return withScope(async scope => {
+        const store = createLocatedArchiveStore(scope, locatorRoot, fetch)
+        for (const head of heads) {
+          const target = `change/${head}`
+          const page = await readArchiveIndex(archiveContext, archiveRoot, store, { prefix: target, limit: 1 })
+          if (!page.entries.some(entry => entry.key === target)) return false
+        }
+        return true
+      })
+    },
+  }
 }
 
 function exactRecord(value: unknown, keys: readonly string[]): value is Record<string, unknown> {

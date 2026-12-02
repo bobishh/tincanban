@@ -1,11 +1,13 @@
 import { WasmStateCore, type WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
 import { decodeBlindBytes, encodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
+import { parseWireHistoryBaseline, type WireHistoryBaseline } from "./historyBaselineReceiver"
 
 export type OwnerHistorySnapshot = {
   signedJson: string
   document: string
   proofs: Array<{ objectId: string; bytes: string }>
 }
+export type WorkspaceHistorySnapshot = OwnerHistorySnapshot | WireHistoryBaseline
 const encoded = /^[A-Za-z0-9_-]+$/
 const objectIdPattern = /^[A-Za-z0-9_-]{43}$/
 const maximumArchiveBytes = 16 * 1024 * 1024
@@ -43,6 +45,10 @@ export function parseOwnerHistorySnapshot(value: unknown): OwnerHistorySnapshot 
     proofs.push(proof)
   }
   return { signedJson: value.signedJson, document: value.document, proofs }
+}
+
+export function parseWorkspaceHistorySnapshot(value: unknown): WorkspaceHistorySnapshot {
+  return isRecord(value) && Object.hasOwn(value, "basis") ? parseWireHistoryBaseline(value) : parseOwnerHistorySnapshot(value)
 }
 
 export function ownerHistorySnapshotRouting(wire: Pick<OwnerHistorySnapshot, "signedJson">) {

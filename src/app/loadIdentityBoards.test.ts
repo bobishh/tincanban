@@ -4,16 +4,17 @@ import { createWorkspaceDoc } from "../domain/seeds"
 import type { WorkspaceDocumentV2 } from "../domain/model"
 import { beforeAll, beforeEach, expect, it, vi } from "vitest"
 const f = vi.hoisted(() => ({ identityPull: vi.fn(), workspacePull: vi.fn(), roots: vi.fn(),
-  identityConfigs: vi.fn(), workspaceConfigs: vi.fn(), refreshCatalog: vi.fn(), signIn: vi.fn() }))
+  identityConfigs: vi.fn(), workspaceConfigs: vi.fn(), refreshCatalog: vi.fn(), signIn: vi.fn(), credential: vi.fn() }))
 vi.mock("../sync/identityReplicaStore", () => ({ createIdentityReplica: () => ({ pull: f.identityPull }) }))
 vi.mock("../sync/blindReplicaStore", () => ({ createBlindReplica: vi.fn(() => ({ pull: f.workspacePull })) }))
 vi.mock("../sync/privateReplicaRepository", () => ({ getIdentityReplicaConfigurations: f.identityConfigs, getReplicaConfigurations: f.workspaceConfigs }))
+vi.mock("../sync/peerStore", () => ({ peerStore: { getWorkspaceCredential: f.credential } }))
 vi.mock("../storage", () => ({ defaultStorage: { loadPersonalRoot: f.roots } }))
 vi.mock("../statePersistence", () => ({ refreshAvailableWorkspaces: f.refreshCatalog }))
 vi.mock("./connectAdoptedIdentityBoards", () => ({ connectAdoptedIdentityBoards: vi.fn() }))
 vi.mock("../domain/identity", () => ({ isCurrentIdentityProfile: () => true }))
 vi.mock("./identityBrowserSignIn", () => ({ recordIdentityBrowserSignIn: f.signIn }))
-import { loadIdentityBoards } from "./loadIdentityBoards"
+import { loadIdentityBoards, type IdentityWorkspaceRecovery } from "./loadIdentityBoards"
 import { createBlindReplica } from "../sync/blindReplicaStore"
 import { createSyncActions } from "../stateSyncActions"
 import type { WorkspaceStorage } from "../storage"
@@ -23,8 +24,9 @@ beforeEach(() => {
   f.identityConfigs.mockResolvedValue([{ purpose: "identity", personId: "bo", origin: "https://rusty.example", scopeId: "catalog" }])
   f.workspaceConfigs.mockResolvedValue([{ workspaceId: "job-search", origin: "https://rusty.example", scopeId: "board" }])
   f.roots.mockResolvedValue({ identity: { personId: "bo" }, workspaces: { "job-search": { workspaceId: "job-search", forgotten: false } } })
-  f.identityPull.mockResolvedValue(true)
-  f.workspacePull.mockResolvedValue(true)
+  f.identityPull.mockReset().mockResolvedValue(true)
+  f.workspacePull.mockReset().mockResolvedValue(true)
+  f.credential.mockReset().mockResolvedValue(null)
 })
 function app() {
   return { getCurrentProfile: () => ({ identity: { personId: "bo" } }), refreshIdentity: vi.fn(),
@@ -79,16 +81,20 @@ it("Given board creation already runs when sign-in loading starts, when the empt
   expect(state.createWorkspaceAsync).not.toHaveBeenCalled()
   expect(state.switchWorkspace).not.toHaveBeenCalled()
 })
-it("Given a restored private catalog, when loading board data, then restore original mesh access before publishing boards and recover routes for already loaded copies", async () => {
+it("Given a shared copy has no saved membership, when loading board data, then wait for its own signed route before pulling", async () => {
   const state = app()
-  const phases: string[] = []
-  f.workspacePull.mockImplementationOnce(async () => { phases.push("board"); return true })
-  const recover = vi.fn(async (_ids: string[], options?: { routesOnly?: boolean }) => {
-    phases.push(options?.routesOnly ? "routes" : "peers")
+  f.workspaceConfigs.mockResolvedValue([{ workspaceId: "job-search", boardAccess: {} }])
+  const membership = Promise.withResolvers<void>()
+  const recover = vi.fn<IdentityWorkspaceRecovery>(async (_ids, options) => {
+    await membership.promise
+    options?.routesChecked?.("job-search")
   })
-  await loadIdentityBoards(state as never, "/", recover)
-  expect(phases).toEqual(["routes", "board", "peers"])
-  expect(recover).toHaveBeenLastCalledWith(["job-search"])
+  const loading = loadIdentityBoards(state as never, "/", recover)
+  try {
+    await vi.waitFor(() => expect(f.credential).toHaveBeenCalledWith("job-search"))
+    expect(f.workspacePull).not.toHaveBeenCalled()
+  } finally { membership.resolve(); await loading }
+  expect(f.workspacePull).toHaveBeenCalledOnce()
 })
 it("Given an owned catalog on Rusty and only the guest default active, when sign-in loads boards, then activate the existing board after both pulls", async () => {
   const state = app()
@@ -136,7 +142,7 @@ it("Given Rusty knows one shared editor board and its peers are absent, when a c
     expect(createBlindReplica).toHaveBeenCalledExactlyOnceWith(scope, state, expect.any(Function), expect.any(Function))
     expect(state.switchWorkspace).toHaveBeenCalledWith("shared")
     expect(state.createWorkspaceAsync).not.toHaveBeenCalled()
-    expect(recoverOfflinePeers).toHaveBeenLastCalledWith(["shared"])
+    expect(recoverOfflinePeers).toHaveBeenLastCalledWith(["shared"], expect.any(Object))
   } finally { Automerge.free(board) }
 })
 
@@ -245,7 +251,7 @@ it("Given the catalog knows an owner board and its Rusty copy is unavailable, wh
     state.availableWorkspaces.value = [{ id: "job-search" }]
   })
   await loadIdentityBoards(state as never, "/", recover)
-  expect(recover).toHaveBeenCalledTimes(2)
+  expect(recover).toHaveBeenCalledOnce()
   expect(state.switchWorkspace).toHaveBeenCalledWith("job-search")
   expect(state.createWorkspaceAsync).not.toHaveBeenCalled()
 })
@@ -306,7 +312,7 @@ it("Given a retained shared-board reference and peer address while Rusty catalog
     if (!options?.routesOnly) state.readWorkspaceDoc.mockImplementation(read)
   })
   await expect(loadIdentityBoards(state as never, "/", recover)).rejects.toThrow("Rusty catalog offline")
-  expect(recover).toHaveBeenLastCalledWith(["job-search"])
+  expect(recover).toHaveBeenLastCalledWith(["job-search"], expect.any(Object))
   expect(state.switchWorkspace).toHaveBeenCalledWith("job-search")
   expect(state.createWorkspaceAsync).not.toHaveBeenCalled()
 })
@@ -338,8 +344,8 @@ it("Given a stored board arrives while another board's P2P recovery stays pendin
   })
   const loading = loadIdentityBoards(state as never, "/", recover)
   try {
-    await vi.waitFor(() => expect(recover).toHaveBeenCalledTimes(2))
-    expect(state.switchWorkspace).toHaveBeenCalledWith("job-search")
+    await vi.waitFor(() => expect(state.switchWorkspace).toHaveBeenCalledWith("job-search"))
+    expect(recover).toHaveBeenCalledOnce()
   } finally { release(); await loading }
 })
 
@@ -361,4 +367,38 @@ it("Given independent saved boards, when the first copy stalls, then open the ne
     finish(true)
     await loading
   }
+})
+
+it("Given peer startup fails, when Rusty holds the missing board, then open the admitted storage copy", async () => {
+  const state = app()
+  state.availableWorkspaces.value = []
+  f.workspacePull.mockImplementationOnce(async () => {
+    state.availableWorkspaces.value = [{ id: "job-search" }]
+    return true
+  })
+  const recover = vi.fn(async () => { throw new Error("Peer transport startup failed") })
+  await loadIdentityBoards(state as never, "/", recover)
+  expect(f.workspacePull).toHaveBeenCalledOnce()
+  expect(state.switchWorkspace).toHaveBeenCalledWith("job-search")
+})
+
+it("Given a Rusty pull is stalled, when a peer restores another board, then open that board while the pull is outstanding", async () => {
+  const state = app()
+  state.availableWorkspaces.value = []
+  f.roots.mockResolvedValue({ identity: { personId: "bo" }, workspaces: {
+    slow: { workspaceId: "slow", forgotten: false },
+    "job-search": { workspaceId: "job-search", forgotten: false },
+  } })
+  f.workspaceConfigs.mockResolvedValue([{ workspaceId: "slow" }])
+  const storage = Promise.withResolvers<boolean>()
+  f.workspacePull.mockReturnValueOnce(storage.promise)
+  const recover: IdentityWorkspaceRecovery = async (_ids, options) => {
+    if (options?.routesOnly) return
+    state.availableWorkspaces.value = [{ id: "job-search" }]
+  }
+  const loading = loadIdentityBoards(state as never, "/", recover)
+  try {
+    await vi.waitFor(() => expect(state.switchWorkspace).toHaveBeenCalledWith("job-search"), { timeout: 300 })
+    expect(f.workspacePull).toHaveBeenCalledOnce()
+  } finally { storage.resolve(true); await loading }
 })

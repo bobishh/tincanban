@@ -1,7 +1,11 @@
 import { WasmStateCore, type WasmVerifiedReceivedHistoryBaseline } from '@meta-uber/mesh-transport/wasm';
-import { parseOwnerHistorySnapshot, verifyOwnerHistorySnapshot, type OwnerHistorySnapshot } from '../../../src/product-replica';
+import { decodeBlindBytes, encodeBlindBytes } from '@meta-uber/mesh-replication/rusty-replica';
+import { legacyHistoryReader, parseWorkspaceHistorySnapshot, verifyOwnerHistorySnapshot,
+  type BlindReplicaConfig, type HistoryBaselineFetchPort, type OwnerHistorySnapshot, type WireHistoryBaseline } from '../../../src/product-replica';
 
-export type StoredWorkerHistoryBasis = { wire: OwnerHistorySnapshot };
+type LegacyWorkerHistoryBasis = { version: 1; wire: WireHistoryBaseline; document: string;
+  encryptedObjects: Array<{ ciphertextId: string; object: unknown }> };
+export type StoredWorkerHistoryBasis = { wire: OwnerHistorySnapshot } | LegacyWorkerHistoryBasis;
 
 /** A baseline cannot install its own trust anchor. */
 export function validateWorkerHistoryAuthority(snapshot: unknown, workspaceId: string, owner?: { personId: string; publicKey: string }): unknown {
@@ -16,16 +20,40 @@ export function validateWorkerHistoryAuthority(snapshot: unknown, workspaceId: s
 
 export async function receiveWorkerHistoryBasis(input: { wire: unknown; workspaceId: string;
   trustedScopeAuthority: unknown; previous?: WasmVerifiedReceivedHistoryBaseline;
-  guard: () => void | Promise<void>; ensureCurrent: () => void }): Promise<{ stored: StoredWorkerHistoryBasis; basis: WasmVerifiedReceivedHistoryBaseline }> {
-  const wire = parseOwnerHistorySnapshot(input.wire);
+  guard: () => void | Promise<void>; ensureCurrent: () => void; config?: BlindReplicaConfig; fetch?: HistoryBaselineFetchPort
+}): Promise<{ stored: StoredWorkerHistoryBasis; basis: WasmVerifiedReceivedHistoryBaseline }> {
+  const wire = parseWorkspaceHistorySnapshot(input.wire);
   await input.guard();
+  if ("basis" in wire) {
+    if (!input.config || input.config.workspaceId !== input.workspaceId || !input.fetch) throw new Error('Legacy history requires its pinned storage connection');
+    const basis = await legacyHistoryReader(wire, input.config).receive({ ...input, fetch: input.fetch });
+    try {
+      await input.guard();
+      const encryptedObjects = [...basis.encryptedObjects()].map(([ciphertextId, object]) => ({ ciphertextId, object }));
+      const stored: LegacyWorkerHistoryBasis = { version: 1, wire, document: encodeBlindBytes(basis.document()), encryptedObjects };
+      return { stored, basis };
+    } catch (error) { basis.free(); throw error; }
+  }
   const basis = verifyOwnerHistorySnapshot(wire, input.workspaceId, input.trustedScopeAuthority, input.previous, input.ensureCurrent);
   try { await input.guard(); return { stored: { wire }, basis }; }
   catch (error) { basis.free(); throw error; }
 }
 
 export async function restoreWorkerHistoryBasis(stored: StoredWorkerHistoryBasis, workspaceId: string,
-  trustedScopeAuthority: unknown, guard: () => void | Promise<void>, ensureCurrent: () => void): Promise<WasmVerifiedReceivedHistoryBaseline> {
+  trustedScopeAuthority: unknown, guard: () => void | Promise<void>, ensureCurrent: () => void,
+  config?: BlindReplicaConfig): Promise<WasmVerifiedReceivedHistoryBaseline> {
+  if ("version" in stored) {
+    if (!config || config.workspaceId !== workspaceId || stored.version !== 1 || typeof stored.document !== "string" ||
+        !Array.isArray(stored.encryptedObjects) || !stored.encryptedObjects.length || stored.encryptedObjects.length > 8192) {
+      throw new Error('Invalid saved legacy Worker checkpoint');
+    }
+    const wire = parseWorkspaceHistorySnapshot(stored.wire);
+    if (!("basis" in wire)) throw new Error('Invalid saved legacy Worker checkpoint');
+    await guard();
+    const basis = await legacyHistoryReader(wire, config).restore({ ...stored, document: decodeBlindBytes(stored.document),
+      trustedScopeAuthority, ensureCurrent });
+    try { await guard(); return basis; } catch (error) { basis.free(); throw error; }
+  }
   const result = await receiveWorkerHistoryBasis({ wire: stored.wire, workspaceId, trustedScopeAuthority, guard, ensureCurrent });
   return result.basis;
 }

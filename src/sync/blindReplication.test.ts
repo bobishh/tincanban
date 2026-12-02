@@ -666,29 +666,33 @@ test("Given a stored history baseline and an unchanged board, when ordinary push
   expect(uploads).toBe(1)
 })
 
-test("Given retained replica objects and a stored history baseline, when they are compacted, then the compacted head contains that baseline", async () => {
+test("Given a saved board has only archive bootstrap proofs, when storage compaction runs, then append the new board without pruning older copies", async () => {
   const key = crypto.getRandomValues(new Uint8Array(32))
   const config: BlindReplicaConfig = { origin: "http://localhost:8080", scopeId: "opaque", servicePublicKey: signer.publicKey, readToken: "read", writeToken: "write", policyRevision: 1, keyEpoch: 1, contentKey: encodeBlindBytes(key), workspaceId: "board", cursor: 0, lastUploaded: "" }
   const history = storedHistoryBaseline()
   const stored = { version: 1 as const, workspaceId: "board", document: encodeBlindBytes(new Uint8Array([1])), authorization: { signed: true }, chat: null }
   const object = await encryptBlindObject(config.scopeId, 1, key, new TextEncoder().encode(JSON.stringify(stored)))
   const objectId = await blindObjectId(object)
-  let compacted: BlindObject | undefined
+  let uploaded: BlindObject | undefined
+  const checkpoint = vi.fn(async (_access, request: BlindCheckpointRequest) =>
+    ({ payload: { sequence: request.authorization.payload.expectedSequence + 1 } } as BlindCheckpointReceipt))
   const replica = new BlindReplica(config, {
     read: async () => new Uint8Array([1]), authorization: async () => stored.authorization, readChat: async () => null,
     readHistoryBaseline: async () => history, mergeChat: async () => {}, merge: async () => {}, persist: async () => {},
     checkpointAllowed: async () => true,
     prepareCheckpoint: async (_bytes, replacement, expectedSequence) => {
-      compacted = replacement
       return { object: replacement, identity: { personId: "owner", publicKey: "unused", displayName: "Owner" }, deviceId: "device", certificates: [],
         authorization: { payload: { kind: "rusty-snapshot-checkpoint", version: 1, serviceId: "unused", origin: config.origin, scopeId: config.scopeId, keyEpoch: 1, policyRevision: 1,
           expectedSequence, objectId: await blindObjectId(replacement), requestId: crypto.randomUUID(), issuedAt: Date.now(), expiresAt: Date.now() + 120000 }, signerKeyId: "device", signature: "unused" } }
     },
   }, { inventory: async (_access, after) => ({ objects: after < 8 ? [{ objectId, sequence: 8 }] : [], cursor: Math.max(after, 8), hasMore: false, objectCount: after < 8 ? 8 : 1, maxSequence: 8 }),
-    download: async () => object, upload: async () => { throw new Error("Ordinary upload is not compaction") },
-    checkpoint: async (_access, request) => ({ payload: { sequence: request.authorization.payload.expectedSequence + 1 } } as BlindCheckpointReceipt) })
+    download: async () => object, upload: async (access, replacement, requestId) => {
+      uploaded = replacement
+      return signedReceipt(access, replacement, requestId)
+    }, checkpoint })
   expect(await replica.sync()).toBe(true)
-  expect((await openUploadedSnapshot(config, key, compacted!)).history).toEqual(history)
+  expect(checkpoint).not.toHaveBeenCalled()
+  expect((await openUploadedSnapshot(config, key, uploaded!)).history).toEqual(history)
 })
 
 test("Given a stored object that still contains history, when admission fails and later succeeds, then the cursor advances only after admission", async () => {

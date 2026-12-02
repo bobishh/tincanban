@@ -7,9 +7,9 @@ import automergeWasm from "@automerge/automerge/automerge.wasm";
 import wasmModule from "../../../vendor/meta-mesh/packages/mesh-transport/wasm/policy/meta_mesh_policy_bg.wasm";
 import { initSync, WasmStateCore, type WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm";
 import { computeWorkspaceAdmission, type IncomingAuthorizationBundle, type WorkspaceAdmissionResult, type WorkspaceWriteAuthorityEvidence,
-  mergeAttachmentLocators, parseAttachmentLocators, readWorkspaceReplicaSnapshot, encodeWorkspaceDocumentChanges,
+  mergeAttachmentLocators, parseAttachmentLocators, readWorkspaceReplicaSnapshot, prepareWorkspaceReplicaDelta, type WorkspaceDeltaBase,
   type WorkspaceAdmissionSource,
-  parseOwnerHistorySnapshot, ownerHistorySnapshotRouting, type AttachmentLocator, type OwnerHistorySnapshot,
+  legacyHistoryReader, parseWorkspaceHistorySnapshot, ownerHistorySnapshotRouting, type AttachmentLocator, type WorkspaceHistorySnapshot,
   type WorkspaceChangeAuthorization } from "../../../src/product-replica";
 import { importWorkspaceHistory } from "../../../src/product-replica/workspaceHistoryImport";
 import { authorityCertificateEvidence, mergeAuthorizationRecords } from "../../../src/product-replica/workspaceAuthorizationRecords";
@@ -38,6 +38,7 @@ import { rustyHash as blindHash, downloadRustyObject as downloadBlindObject, inv
   type RustyReplicaAccess as BlindAccess, type RustyStorageReceipt as BlindReceipt, type BlindObject, type RustyFetch } from "@meta-uber/mesh-replication/rusty-replica";
 import type { BlindReplicaConfig } from "../../../src/product-replica";
 import { ReplicaEngine, emptyReplicaState, parseReplicaState, type ReplicaState } from "@meta-uber/mesh-replication/replica-engine";
+import { createArchiveRemote } from "@meta-uber/mesh-replication/history-archive-remote";
 import { captureApplicationSource } from "./applicationSourceCapture";
 import type { JobPageResult } from "./extraction";
 import { emailNoteText, type ForwardedMail } from "./email";
@@ -118,7 +119,7 @@ export type AutomationReplicaBindings = {
 
 export type AutomationInitialSnapshot = {
   document: string;
-  history?: OwnerHistorySnapshot;
+  history?: WorkspaceHistorySnapshot;
   scopeAuthoritySnapshot?: unknown;
   authorization: IncomingAuthorizationBundle;
   chat?: unknown;
@@ -257,7 +258,7 @@ type PendingUpload = { hash: string; object: BlindObject; requestId?: string; ob
 type ActiveHistoryUsage = { baselineId: string | null; admittedChanges: number; encodedBytes: number };
 const activeHistoryChangeLimit = 512;
 const activeHistoryByteLimit = 4 * 1024 * 1024;
-function historyBaselineId(wire: OwnerHistorySnapshot): string {
+function historyBaselineId(wire: WorkspaceHistorySnapshot): string {
   return ownerHistorySnapshotRouting(wire).baselineId;
 }
 function parseActiveHistoryUsage(value: unknown, baselineId: string | null): ActiveHistoryUsage | undefined {
@@ -330,7 +331,7 @@ type SerializedReplica = {
   applied: Record<string, AppliedEvent>;
   publicDelivery?: { pending: boolean; sourceHeads: string[]; error?: string };
 };
-type WireSnapshot = { version: 1 | 2; history?: OwnerHistorySnapshot; workspaceId: string; document: string; authorization: IncomingAuthorizationBundle;
+type WireSnapshot = { version: 1 | 2; history?: WorkspaceHistorySnapshot; workspaceId: string; document: string; authorization: IncomingAuthorizationBundle;
   chat: OpaqueChatBatch | null; attachments?: AttachmentLocator[] };
 
 const defaultTransport: ReplicaTransport = {
@@ -359,8 +360,8 @@ export class AutomationReplica {
   private attachments: AttachmentLocator[];
   private progress: ReplicaState<BlindObject>;
   private contentRevision: string;
-  private capturedSnapshot?: WireSnapshot;
-  private uploadedSnapshot?: WireSnapshot;
+  private capturedDeltaBase?: WorkspaceDeltaBase;
+  private uploadedDeltaBase?: WorkspaceDeltaBase;
   private engine: ReplicaEngine<Uint8Array, BlindObject, BlindReceipt>;
   private applied: Record<string, AppliedEvent>;
   private definition?: SignedEnvelope<AutomationDefinition>;
@@ -451,10 +452,12 @@ export class AutomationReplica {
         if (retained?.history) {
           replica.history = structuredClone(retained.history);
           replica.historyBasis = await restoreWorkerHistoryBasis(replica.history, packet.workspaceId,
-            replica.scopeAuthoritySnapshot, ensureCurrent, ensureCurrent);
+            replica.scopeAuthoritySnapshot, ensureCurrent, ensureCurrent, replica.storageConfig);
         } else {
+          const legacy = "basis" in packet.initial.history;
           const received = await receiveWorkerHistoryBasis({ wire: packet.initial.history, workspaceId: packet.workspaceId,
-            trustedScopeAuthority: replica.scopeAuthoritySnapshot, guard: ensureCurrent, ensureCurrent });
+            trustedScopeAuthority: replica.scopeAuthoritySnapshot, guard: ensureCurrent, ensureCurrent,
+            ...(legacy ? { config: replica.blind, fetch: replica.historyArchiveFetch(ensureCurrent) } : {}) });
           replica.history = received.stored; replica.historyBasis = received.basis;
         }
       }
@@ -1490,7 +1493,7 @@ export class AutomationReplica {
       },
       admit: object => this.receiveSnapshot(object, managementGuard),
       observe: (_event, detail) => {
-        if (detail.phase === "uploaded" || detail.phase === "already-stored") this.uploadedSnapshot = this.capturedSnapshot ?? this.uploadedSnapshot;
+        if (detail.phase === "uploaded" || detail.phase === "already-stored") this.uploadedDeltaBase = this.capturedDeltaBase;
       },
       verifyReceipt: async (receipt, object, requestId) => {
         await verifyBlindReceipt(receipt, this.blind, object, requestId);
@@ -1520,9 +1523,9 @@ export class AutomationReplica {
     const snapshot = this.wireSnapshot();
     const plaintext = new TextEncoder().encode(canonicalizeJson(snapshot));
     if (plaintext.length > maximumSnapshotBytes) throw new Error("Automation snapshot exceeds the Rusty object limit");
-    const delta = this.uploadedSnapshot ? encodeWorkspaceDocumentChanges(this.uploadedSnapshot, snapshot) : undefined;
+    const { base, delta } = await prepareWorkspaceReplicaDelta(snapshot, this.uploadedDeltaBase);
     const payload = delta && delta.length <= maximumSnapshotBytes ? delta : plaintext;
-    this.capturedSnapshot = snapshot;
+    this.capturedDeltaBase = base;
     return { hash: await blindHash(plaintext), bytes: payload.length, payload };
   }
 
@@ -1549,7 +1552,7 @@ export class AutomationReplica {
       const hash = await blindHash(plaintext);
       if (hash === this.progress.lastUploaded) {
         // This exact authenticated snapshot is already admitted. The engine still persists its cursor.
-        this.uploadedSnapshot = this.wireSnapshot();
+        this.uploadedDeltaBase = (await prepareWorkspaceReplicaDelta(this.wireSnapshot())).base;
         return { hash };
       }
     }
@@ -1571,14 +1574,23 @@ export class AutomationReplica {
     const nextAttachments = mergeAttachmentLocators(this.attachments, snapshot.attachments);
     const incoming = decodeBlindBytes(snapshot.document), local = decodeBlindBytes(this.rawDocument);
     let nextHistory = this.history, nextBasis = this.historyBasis, switching = false;
-    if (snapshot.history && canonicalizeJson(parseOwnerHistorySnapshot(snapshot.history)) !== canonicalizeJson(this.history?.wire ?? null)) {
+    const history = snapshot.history === undefined ? undefined : parseWorkspaceHistorySnapshot(snapshot.history);
+    if (history && canonicalizeJson(history) !== canonicalizeJson(this.history?.wire ?? null)) {
       if (!this.scopeAuthoritySnapshot) throw new Error("Worker history requires an admitted signed scope authority");
       if (this.progress.pending) throw new Error("Confirm the exact original Worker outbox before switching history basis");
-      const received = await receiveWorkerHistoryBasis({ wire: snapshot.history, workspaceId: this.workspaceId,
-        trustedScopeAuthority: this.scopeAuthoritySnapshot, previous: this.historyBasis, guard, ensureCurrent });
+      const fetch = "basis" in history ? this.historyArchiveFetch(guard) : undefined;
+      const received = await receiveWorkerHistoryBasis({ wire: history, workspaceId: this.workspaceId,
+        trustedScopeAuthority: this.scopeAuthoritySnapshot, previous: this.historyBasis, guard, ensureCurrent, config: this.blind, fetch });
       try {
         const document = Automerge.load<WorkspaceDocumentV2>(local);
-        try { await assertWorkerHistoryCoversHeads(received.basis, Automerge.getHeads(document), guard); }
+        try {
+          const heads = Automerge.getHeads(document);
+          if (fetch && "basis" in history) {
+            if (!await legacyHistoryReader(history, this.blind).coversHeads(received.basis, heads, fetch)) {
+              throw new Error("The board checkpoint does not cover this Worker branch");
+            }
+          } else await assertWorkerHistoryCoversHeads(received.basis, heads, guard);
+        }
         finally { Automerge.free(document); }
       } catch (error) { received.basis.free(); throw error; }
       nextHistory = received.stored; nextBasis = received.basis; switching = true;
@@ -1805,6 +1817,12 @@ export class AutomationReplica {
     }
   }
 
+  private historyArchiveFetch(ensureCurrent: () => void | Promise<void>) {
+    const fetch = this.storageFetcher() ?? ((url, init) => globalThis.fetch(url, init));
+    const { download } = createArchiveRemote(this.blind, { fetch, ensureCurrent });
+    return { download, ensureCurrent };
+  }
+
   private async confirmAccess(): Promise<void> {
     if (this.mesh && await this.tryMesh(false)) return;
     await this.confirmStorageAccess();
@@ -2024,7 +2042,7 @@ function validateBindings(bindings: AutomationReplicaBindings, scope?: Automatio
 async function restoreSerializedHistory(value: SerializedReplica, ensureCurrent: () => void): Promise<WasmVerifiedReceivedHistoryBaseline | undefined> {
   if (!value.history) return undefined;
   const anchor = validateWorkerHistoryAuthority(value.scopeAuthoritySnapshot, value.workspaceId);
-  return restoreWorkerHistoryBasis(value.history, value.workspaceId, anchor, ensureCurrent, ensureCurrent);
+  return restoreWorkerHistoryBasis(value.history, value.workspaceId, anchor, ensureCurrent, ensureCurrent, value.blind);
 }
 
 async function parseManagementReplica(serialized: string, persist: unknown): Promise<SerializedReplica> {

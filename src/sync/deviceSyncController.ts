@@ -521,7 +521,7 @@ export class DeviceSyncController {
       canReconnectDevice: computed(() => canReconnectDevice(state)), reconnectDevice: () => reconnectWorkspaceDevice({ state,
         stop: () => this.stopLiveSync(), resetMesh: async () => { await (this.durableMesh ?? await this.durableMeshPromise)?.dispose(); this.durableMesh = undefined; this.durableMeshPromise = undefined },
         identityChanged: this.identityChanged, refreshProfile: () => this.getProfile(), join: () => this.acceptWorkspaceJoin() }),
-      joinFromLocation: (raw: string) => isWorkspacePairingLocation(raw, url => { void this.prepareJoin(url) }), startDurableMesh: () => this.startDurableMesh(), recoverIdentityWorkspaces: (ids: string[], options?: { routesOnly?: boolean }) => this.identityPeerRecovery.recover(ids, options), stopLiveSync: () => this.stopLiveSync(), addOwnerWorkspace: async (id: string) => { await (await this.ensureDurableMesh())?.addOwnerWorkspace(id); await this.identityPeerRecovery.start() },
+      joinFromLocation: (raw: string) => isWorkspacePairingLocation(raw, url => { void this.prepareJoin(url) }), startDurableMesh: () => this.startDurableMesh(), recoverIdentityWorkspaces: this.identityPeerRecovery.recover, stopLiveSync: () => this.stopLiveSync(), addOwnerWorkspace: async (id: string) => { await (await this.ensureDurableMesh())?.addOwnerWorkspace(id); await this.identityPeerRecovery.start() },
       fetchBlob: async (workspaceId: string, descriptor: BlobDescriptor) => (await this.ensureDurableMesh())?.fetchBlob(workspaceId, descriptor),
       deliverBoard: (intent: { workspaceId: string; changed: boolean }) => this.publishInstalled(intent),
       deliverUnknownBoard: () => this.publishInstalled(),

@@ -11,7 +11,6 @@ import { readIdentityWorkspaceRouteRecovery, restoreIdentityWorkspaceRoutes } fr
 import { peerStore } from "./peerStore"
 import { createEnrollmentRequest, readEnrollmentRequest } from "./enrollment"
 import { receiveApprovedIdentityWorkspace, serveApprovedIdentityWorkspace } from "./deviceSyncSamePersonWorkspace"
-import { startPersistentNode } from "./persistentNode"
 import { meshTrace } from "./meshTrace"
 import type { DurableMesh } from "./durableMesh"
 import type { SyncAcceptor, SyncConnection, SyncNode, SyncTransport } from "./transport"
@@ -25,6 +24,12 @@ type Options = {
   workspaces(): { id: string; title: string }[]
   workspaceOwner?(id: string): Promise<string | undefined>
   changed(): Promise<void>
+}
+
+export type IdentityPeerRecoveryOptions = {
+  routesOnly?: boolean
+  routesChecked?(workspaceId: string): void
+  received?(): Promise<void>
 }
 
 /** Private catalog discovers a source; the existing signed same-person bootstrap carries board history. */
@@ -63,7 +68,7 @@ export class IdentityPeerRecovery {
       if (!authority?.certificates.some(certificate => certificate.payload.deviceId !== profile.device.deviceId)) return
     }
     if (generation !== this.generation) return
-    const node = await startPersistentNode(this.options.transport, undefined, `identity-recovery-${crypto.randomUUID()}`)
+    const node = await this.options.transport.start()
     if (generation !== this.generation) { await node.close("Identity recovery superseded"); return }
     this.profile = profile
     this.node = node
@@ -79,9 +84,9 @@ export class IdentityPeerRecovery {
     void this.accept(generation).catch(error => this.failed(error))
   }
 
-  private sameProfile(profile: LocalProfile): boolean {
+  private sameProfile(profile: LocalProfile, other = this.profile): boolean {
     return canonicalizeJson({ identity: profile.identity, device: profile.device, certificate: profile.certificate }) ===
-      canonicalizeJson({ identity: this.profile?.identity, device: this.profile?.device, certificate: this.profile?.certificate })
+      canonicalizeJson({ identity: other?.identity, device: other?.device, certificate: other?.certificate })
   }
 
   private current(generation: number, profile: LocalProfile): boolean {
@@ -120,43 +125,46 @@ export class IdentityPeerRecovery {
 
   private async retry() {
     if (this.pending) return this.pending
-    this.pending = (async () => {
+    const run = (async () => {
       if (!this.profile || !this.sameProfile(await this.options.getProfile())) { await this.start(); return }
       await this.publishSources()
       const root = await defaultStorage.loadPersonalRoot()
-      if (root?.identity.personId !== this.profile?.identity.personId) return
-      await this.recoverNow(Object.values(root.workspaces).filter(reference => !reference.forgotten).map(reference => reference.workspaceId))
-    })().finally(() => { this.pending = undefined })
-    return this.pending
+      const profile = this.profile
+      if (!profile || root?.identity.personId !== profile.identity.personId) return
+      const workspaceIds = Object.values(root.workspaces).filter(reference => !reference.forgotten).map(reference => reference.workspaceId)
+      await this.restoreRoutes(workspaceIds, profile)
+      await this.recoverNow(workspaceIds)
+    })()
+    return this.trackRecovery(run)
   }
 
-  async recover(workspaceIds: string[], options: { routesOnly?: boolean } = {}): Promise<void> {
+  async recover(workspaceIds: string[], options: IdentityPeerRecoveryOptions = {}): Promise<void> {
+    const inFlight = this.pending
+    const profile = captureIdentityProfile(await this.options.getProfile())
+    await this.restoreRoutes(workspaceIds, profile, options.routesChecked)
+    if (options.routesOnly || !this.sameProfile(profile, await this.options.getProfile())) return
     await this.start(true)
-    if (options.routesOnly) return this.recoverNow(workspaceIds, true)
-    if (this.pending) await this.pending
-    else this.retryAt.clear()
-    this.pending = this.recoverNow(workspaceIds).finally(() => { this.pending = undefined })
-    await this.pending
+    if (!this.sameProfile(profile)) return
+    const previous = this.pending ?? inFlight
+    if (!previous) this.retryAt.clear()
+    await this.trackRecovery(Promise.resolve(previous).then(() => this.recoverNow(workspaceIds, options)))
   }
 
-  private async recoverNow(workspaceIds: string[], routesOnly = false) {
+  private async trackRecovery(run: Promise<void>) {
+    this.pending = run
+    try { await run }
+    finally { if (this.pending === run) this.pending = undefined }
+  }
+
+  private async recoverNow(workspaceIds: string[], options: IdentityPeerRecoveryOptions = {}) {
     const profile = this.profile
     const node = this.node
     if (!profile || !node) return
     const generation = this.generation
     const isCurrent = () => this.current(generation, profile)
     const candidates = await readIdentityPeerRecovery(profile.identity.personId)
-    const routeRecovery = await readIdentityWorkspaceRouteRecovery(profile.identity.personId)
     for (const workspaceId of new Set(workspaceIds)) {
       if (!isCurrent()) return
-      try {
-        await restoreIdentityWorkspaceRoutes({ mesh: this.options.mesh, envelopes: routeRecovery.envelopes,
-          workspaceIds: [workspaceId], profile, readCredential: id => peerStore.getWorkspaceCredential(id) })
-      } catch (error) {
-        meshTrace("identity.workspace-routes.pending", { workspaceId,
-          reason: error instanceof Error ? error.message : String(error) }, "warn")
-      }
-      if (routesOnly) continue
       try { await this.options.store.read(workspaceId); continue }
       catch { /* A catalog reference is not a retained board copy. */ }
       for (const source of candidates.filter(source => source.workspaceId === workspaceId &&
@@ -175,6 +183,7 @@ export class IdentityPeerRecovery {
                 received: async receivedId => {
                   if (receivedId !== workspaceId) throw new Error("Identity peer returned another workspace")
                   await this.options.changed()
+                  await options.received?.()
                 } })
             })
           meshTrace("identity.peer-recovery.completed", { workspaceId, sourceDeviceId: source.invite.issuerDeviceId })
@@ -184,6 +193,26 @@ export class IdentityPeerRecovery {
           meshTrace("identity.peer-recovery.pending", { workspaceId, reason: error instanceof Error ? error.message : String(error) }, "warn")
         }
       }
+    }
+  }
+
+  private async restoreRoutes(workspaceIds: string[], profile: LocalProfile, checked?: (id: string) => void) {
+    const routeRecovery = await readIdentityWorkspaceRouteRecovery(profile.identity.personId)
+    for (const id of new Set(workspaceIds)) {
+      if (!this.sameProfile(profile, await this.options.getProfile())) return
+      await this.restoreWorkspaceRoute(id, profile, routeRecovery.envelopes)
+      checked?.(id)
+    }
+  }
+
+  private async restoreWorkspaceRoute(workspaceId: string, profile: LocalProfile,
+    envelopes: Awaited<ReturnType<typeof readIdentityWorkspaceRouteRecovery>>["envelopes"]) {
+    try {
+      await restoreIdentityWorkspaceRoutes({ mesh: this.options.mesh, envelopes, workspaceIds: [workspaceId], profile,
+        readCredential: id => peerStore.getWorkspaceCredential(id) })
+    } catch (error) {
+      meshTrace("identity.workspace-routes.pending", { workspaceId,
+        reason: error instanceof Error ? error.message : String(error) }, "warn")
     }
   }
 

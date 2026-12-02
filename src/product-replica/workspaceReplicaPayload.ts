@@ -1,5 +1,5 @@
-import { applyChanges, clone, decodeChange, free, getChanges, getHeads, hasHeads, load, save, view } from "@automerge/automerge/slim"
-import { decodeBlindBytes, encodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
+import { applyChanges, clone, decodeChange, free, getChangesSince, getHeads, hasHeads, load, save, view } from "@automerge/automerge/slim"
+import { decodeBlindBytes, encodeBlindBytes, rustyHash } from "@meta-uber/mesh-replication/rusty-replica"
 import { canonicalizeJson } from "../domain/identityCrypto"
 import type { AttachmentLocator } from "./attachmentLocator"
 
@@ -12,24 +12,27 @@ type DocumentChanges = Omit<WorkspaceReplicaSnapshot, "version" | "document" | "
 }
 const invalidSnapshot = "Encrypted snapshot does not match this workspace"
 
-/** Board payloads belong to the product; encryption, delivery and receipts belong to the SDK. */
-export function encodeWorkspaceDocumentChanges(previous: WorkspaceReplicaSnapshot, next: WorkspaceReplicaSnapshot): Uint8Array | undefined {
-  if (canonicalizeJson(metadata(previous)) !== canonicalizeJson(metadata(next))) return
-  let before: ReturnType<typeof load> | undefined, after: ReturnType<typeof load> | undefined
+export type WorkspaceDeltaBase = { heads: string[]; metadataDigest: string }
+
+/** A committed frontier and one digest are sufficient to prepare the next document delta. */
+export async function prepareWorkspaceReplicaDelta(next: WorkspaceReplicaSnapshot, previous?: WorkspaceDeltaBase):
+  Promise<{ base?: WorkspaceDeltaBase; delta?: Uint8Array }> {
+  let document: ReturnType<typeof load> | undefined
   try {
-    before = load(decodeBlindBytes(previous.document))
-    after = load(decodeBlindBytes(next.document))
-    if (!hasHeads(after, getHeads(before))) return
-    const heads = getHeads(after)
-    if (!heads.length || heads.length > 256) return
-    const changes = getChanges(before, after)
-    if (!changes.length) return
+    const metadataDigest = await rustyHash(new TextEncoder().encode(canonicalizeJson(metadata(next))))
+    document = load(decodeBlindBytes(next.document))
+    const heads = getHeads(document)
+    if (!heads.length || heads.length > 256) return {}
+    const base = { heads, metadataDigest }
+    if (!previous || previous.metadataDigest !== metadataDigest || !hasHeads(document, previous.heads)) return { base }
+    const changes = getChangesSince(document, previous.heads)
+    if (!changes.length) return { base }
     const payload: DocumentChanges = { version: 3, kind: "document-changes", workspaceId: next.workspaceId,
       authorization: next.authorization, chat: next.chat, heads, changes: changes.map(encodeBlindBytes),
       ...(next.attachments === undefined ? {} : { attachments: next.attachments }) }
-    return new TextEncoder().encode(canonicalizeJson(payload))
-  } catch { return }
-  finally { if (before) free(before); if (after) free(after) }
+    return { base, delta: new TextEncoder().encode(canonicalizeJson(payload)) }
+  } catch { return {} }
+  finally { if (document) free(document) }
 }
 
 /** Decode a current board without admitting it; each host must still verify signed causal authority. */

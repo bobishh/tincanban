@@ -13,6 +13,7 @@ import { peerStore } from "./peerStore"
 import { preflightPeerHistoryAncestors } from "./peerHistoryAncestorPreflight"
 import { readVerifiedHistoryAncestors, type VerifiedHistoryAncestors } from "./verifiedHistoryAncestors"
 import { archiveContainsHead, type HistoryCatalogue } from "./archivedSnapshotCoverage"
+import type { WireHistoryBaseline } from "../product-replica"
 
 const verifiedReceives = new WeakMap<WasmVerifiedReceivedHistoryBaseline, { ancestors: VerifiedHistoryAncestors; heads: string[] }>()
 const decoder = new TextDecoder("utf-8", { fatal: true })
@@ -185,6 +186,7 @@ export async function activatePeerBrowserHistoryBaseline(input: {
   candidate: WasmVerifiedReceivedHistoryBaseline
   tincanban: ReturnType<typeof useTincanban>
   ensureCurrent(): void
+  archive?: { wire: WireHistoryBaseline; coversHeads(heads: string[]): Promise<boolean> }
 }): Promise<void> {
   const guard = input.ensureCurrent
   guard()
@@ -204,13 +206,14 @@ export async function activatePeerBrowserHistoryBaseline(input: {
     }
     const local = await readLocalSnapshot(input.workspaceId, input.tincanban)
     const covered = new Set([...payload.sourceHeads, ...(verified?.heads ?? [])])
-    if (local.heads.some(head => !covered.has(head))) throw new Error("Peer history baseline does not cover the current workspace head")
+    const missing = local.heads.filter(head => !covered.has(head))
+    if (missing.length && !await input.archive?.coversHeads(missing)) throw new Error("History baseline does not cover the current workspace head")
     const progress = await defaultStorage.historyProgressForRead(input.workspaceId)
     guard()
     if (progress.transitionId) throw new Error("Finish the current workspace history transition before receiving a peer baseline")
     const expected: StoredWorkspaceSnapshot | null = (await readWorkspaceBasisSnapshot(input.workspaceId)) ?? null
     guard()
-    const stageId = await repository.stage(input.candidate, expected, undefined, verified?.ancestors)
+    const stageId = await repository.stage(input.candidate, expected, input.archive?.wire, verified?.ancestors)
     guard()
     await repository.activate(stageId, input.candidate, transaction)
   })

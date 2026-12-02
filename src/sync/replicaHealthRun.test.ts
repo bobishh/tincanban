@@ -84,6 +84,19 @@ test("Given Rusty sync times out, when reporting failure, then distinguish that 
   expect(JSON.stringify(meshTraceSnapshot())).not.toContain("Private request details")
 })
 
+test("Given a visible Rusty timeout, when a retry waits for inventory, then keep the timeout until the retry returns", async () => {
+  const key = replicaKey(config)
+  const statuses = ref<Record<string, ReplicaHealth>>({ [key]: { phase: "error", errorKind: "timeout",
+    error: "A Rusty request timed out. Retry sync.", lastSyncedAt: Date.now() } })
+  const inventory = Promise.withResolvers<boolean>()
+  const retry = recordReplicaHealth(config, statuses, () => inventory.promise, () => true)
+  const pendingStatus = replicaStatus(config, statuses.value[key], Date.now())
+  inventory.resolve(true)
+  await retry
+  expect(pendingStatus).toBe("Timed out")
+  expect(replicaStatus(config, statuses.value[key], Date.now())).toBe("Synced")
+})
+
 test("Given a competing writer commits first, when the sync operation rereads durable progress, then retry safely and clear the device issue", async () => {
   const { ReplicaProgressConflictError } = await import("./replicationErrors")
   const statuses = ref<Record<string, ReplicaHealth>>({})

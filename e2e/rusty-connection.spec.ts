@@ -193,12 +193,19 @@ test("Given a phone reopens a cached board, when Rusty is delayed or unreachable
     unavailable = true
     gate.resolve()
     await expect(freshness).toHaveText("Rusty check failed")
-    await expect(dialog.getByRole("region", { name: "Rusty", exact: true })
-      .getByText("Board: Rusty returned HTTP 503. Retry sync.", { exact: true })).toBeVisible()
+    const failedCheck = dialog.getByRole("region", { name: "Rusty", exact: true })
+      .getByText("Board: Rusty returned HTTP 503. Retry sync.", { exact: true })
+    await expect(failedCheck).toBeVisible()
     await expect(search).toBeVisible()
     expect((await toolbar.boundingBox())!.height).toBe(pendingHeight)
+    gate = Promise.withResolvers<void>()
     unavailable = false
+    await mobile.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })))
+    await expect(freshness).toHaveText("Checking Rusty…")
+    await expect(failedCheck).toBeVisible()
+    gate.resolve()
     await expect(freshness).toHaveText(/^Rusty checked \d{2}:\d{2}$/)
+    await expect(failedCheck).toHaveCount(0)
     await mobile.route(url => url.origin === rusty.origin && url.pathname.startsWith(`/v2/scopes/${scope}/objects/`), async route => {
       if (route.request().method() === "GET") await download.promise
       await route.continue()

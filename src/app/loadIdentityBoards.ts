@@ -11,9 +11,11 @@ import { getIdentityReplicaConfigurations, getReplicaConfigurations } from "../s
 import { recordIdentityBrowserSignIn } from "./identityBrowserSignIn"
 import { hasEntityKind } from "../domain/model"
 import { parseBoardRouteUrl, resolveEligibleBoardRoute, type EligibleBoardRoute } from "./boardRoute"
+import { peerStore } from "../sync/peerStore"
+import type { IdentityPeerRecoveryOptions } from "../sync/identityPeerRecovery"
 
 type App = ReturnType<typeof useTincanban>
-export type IdentityWorkspaceRecovery = (workspaceIds: string[], options?: { routesOnly?: boolean }) => Promise<void>
+export type IdentityWorkspaceRecovery = (workspaceIds: string[], options?: IdentityPeerRecoveryOptions) => Promise<void>
 
 export class IdentityBoardLoadPending extends Error {
   constructor(message: string, cause?: unknown) {
@@ -71,31 +73,39 @@ export async function loadIdentityBoards(app: App, returnPath = "/", recoverPeer
     const root = await defaultStorage.loadPersonalRoot()
     if (!root || root.identity.personId !== profile.identity.personId) throw new Error("Your board catalog is unavailable")
     const ids = new Set(Object.values(root.workspaces).filter(reference => !reference.forgotten).map(reference => reference.workspaceId))
-    await recoverPeers?.([...ids], { routesOnly: true })
     guard()
-    const byWorkspace = new Map<string, BlindReplicaConfig[]>()
-    for (const config of await getReplicaConfigurations(profile.identity.personId)) {
-      if (!ids.has(config.workspaceId)) continue
-      const configs = byWorkspace.get(config.workspaceId) ?? []
-      configs.push(config)
-      byWorkspace.set(config.workspaceId, configs)
-    }
+    const byWorkspace = await configuredWorkspaceCopies(profile.identity.personId, ids)
     let showing = Promise.resolve()
-    const pulls = await Promise.allSettled([...byWorkspace.values()].map(async configs => {
+    const showAvailable = () => {
+      const show = showing.then(async () => {
+        guard()
+        await refreshAvailableWorkspaces()
+        if (!selected) selected = await restoreBoardSelection(app, returnPath, false, initialSelection, guard, true)
+      })
+      showing = show.catch(() => {})
+      return show
+    }
+
+    // A cold shared copy may need its own signed membership installed from the catalog.
+    const routes = new Map([...byWorkspace].filter(([, configs]) => recoverPeers && configs.some(config => config.boardAccess))
+      .map(([id]) => [id, Promise.withResolvers<void>()] as const))
+    const peers = Promise.resolve().then(() => recoverPeers?.([...ids], {
+      routesChecked: id => routes.get(id)?.resolve(),
+      received: showAvailable,
+    })).finally(() => { for (const route of routes.values()) route.resolve() }).then(showAvailable)
+
+    const pulls = [...byWorkspace.values()].map(async configs => {
       let failure: unknown
       for (const config of configs) {
         guard()
         try {
+          const route = config.boardAccess && routes.get(config.workspaceId)
+          if (route && !await peerStore.getWorkspaceCredential(config.workspaceId)) await route.promise
+          guard()
           if (!await createBlindReplica(config, app, guard, async () => {}).pull()) {
             throw new IdentityBoardLoadPending("Your boards are still loading.")
           }
-          const show = showing.then(async () => {
-            guard()
-            await refreshAvailableWorkspaces()
-            if (!selected) selected = await restoreBoardSelection(app, returnPath, false, initialSelection, guard, true)
-          })
-          showing = show.catch(() => {})
-          await show
+          await showAvailable()
         } catch (cause) {
           guard()
           if (!recoverPeers) throw cause
@@ -103,30 +113,33 @@ export async function loadIdentityBoards(app: App, returnPath = "/", recoverPeer
         }
       }
       return failure
-    }))
+    })
+    const [peerResult, ...storageResults] = await Promise.allSettled([peers, ...pulls])
     guard()
-    const rejected = pulls.find(pull => pull.status === "rejected")
+    const rejected = storageResults.find(pull => pull.status === "rejected")
     if (rejected) throw rejected.reason
-    const storageFailure = pulls.flatMap(pull => pull.status === "fulfilled" ? [pull.value] : [])
+    const storageFailure = storageResults.flatMap(pull => pull.status === "fulfilled" ? [pull.value] : [])
       .find(failure => failure !== undefined)
-    const missing = recoverPeers ? await recoverMissingBoards(app, [...ids], recoverPeers,
-      () => restoreBoardSelection(app, returnPath, false, initialSelection, guard, true), guard) : []
+    const missing = recoverPeers ? await missingWorkspaceIds(app, [...ids], guard) : []
     await refreshAvailableWorkspaces()
     if (!catalogFailure || ids.size) await restoreBoardSelection(app, returnPath, !catalogFailure && ids.size === 0, initialSelection, guard, !!catalogFailure)
     if (missing.length) {
-      throw new IdentityBoardLoadPending(`${missing.length} ${missing.length === 1 ? "board is" : "boards are"} not saved on this device; waiting for an available peer or stored copy.`, storageFailure)
+      throw new IdentityBoardLoadPending(`${missing.length} ${missing.length === 1 ? "board is" : "boards are"} not saved on this device; waiting for an available peer or stored copy.`,
+        storageFailure ?? (peerResult?.status === "rejected" ? peerResult.reason : undefined))
     }
   })
   if (catalogFailure) throw catalogFailure.cause
 }
 
-async function recoverMissingBoards(app: App, ids: string[], recover: IdentityWorkspaceRecovery,
-  showAvailable: () => Promise<boolean>, guard: () => void): Promise<string[]> {
-  await refreshAvailableWorkspaces()
-  await showAvailable()
-  await recover(ids)
-  guard()
-  return missingWorkspaceIds(app, ids, guard)
+async function configuredWorkspaceCopies(personId: string, ids: Set<string>) {
+  const byWorkspace = new Map<string, BlindReplicaConfig[]>()
+  for (const config of await getReplicaConfigurations(personId)) {
+    if (!ids.has(config.workspaceId)) continue
+    const configs = byWorkspace.get(config.workspaceId) ?? []
+    configs.push(config)
+    byWorkspace.set(config.workspaceId, configs)
+  }
+  return byWorkspace
 }
 
 async function missingWorkspaceIds(app: App, ids: string[], guard: () => void): Promise<string[]> {

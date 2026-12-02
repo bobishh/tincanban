@@ -113,6 +113,23 @@ it("Given peer history recovery is waiting on an offline device, when saved rout
   }
 })
 
+it("Given the peer listener is still starting, when loading a shared board, then report its local routes before waiting for that listener", async () => {
+  const { recovery, start } = await recoveryFixture()
+  const started = Promise.withResolvers<void>()
+  const network = Promise.withResolvers<SyncNode>()
+  start.mockImplementationOnce(() => { started.resolve(); return network.promise })
+  const routesChecked = vi.fn()
+  const load = recovery.recover(["board"], { routesChecked })
+  try {
+    await started.promise
+    expect(routesChecked).toHaveBeenCalledWith("board")
+  } finally {
+    network.reject(new Error("Peer listener unavailable"))
+    await load.catch(() => {})
+    await recovery.close()
+  }
+})
+
 it("Given peer recovery is already in flight, when another recovery request joins it, then reuse its failed attempt instead of immediately redialing the same offline source", async () => {
   let rejectDial!: (error: Error) => void
   const dial = vi.fn(async () => { throw new Error("Peer offline") })
@@ -147,6 +164,7 @@ it("Given an unpaired local Identity, when background recovery starts, then keep
     expect(start).not.toHaveBeenCalled()
     await recovery.recover(["board"])
     expect(start).toHaveBeenCalledOnce()
+    expect(start).toHaveBeenCalledWith()
     expect(dial).toHaveBeenCalledWith("remote")
   } finally { await recovery.close() }
 })

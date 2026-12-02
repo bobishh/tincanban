@@ -2,7 +2,7 @@ import type { useTincanban } from "../state"
 import { readStoredAttachmentStream } from "../attachments"
 import { BLOB_CHUNK_BYTES } from "@meta-uber/mesh-blob"
 import { blindHash, canonicalBlindJson, discoverBlindKeeper } from "./blindClient"
-import { downloadBlindBlob, uploadBlindBlob } from "./blindBlobClient"
+import { downloadRustyBlob, uploadRustyBlob } from "@meta-uber/mesh-replication/rusty-blob"
 import type { BlindReplicaConfig } from "./blindReplication"
 import { createWorkspaceAttachmentIndex, attachmentIndexBinding } from "./attachmentIndexScope"
 import { createAttachmentRepository } from "./attachmentRepository"
@@ -66,9 +66,9 @@ export function createWorkspaceAttachmentReplication(app: AttachmentApp, configI
       const selected = transfers.get(descriptorKey(descriptor)) ?? await selectTransfer(descriptor)
       const context = { workspaceId: config.workspaceId, scopeId: config.scopeId, ...parseReplicaContentKeys(selected.config) }
       const transport = scopeFetch ? {
-        upload: (access: Parameters<typeof uploadBlindBlob>[0], object: Parameters<typeof uploadBlindBlob>[1], requestId: string) =>
-          uploadBlindBlob(access, object, requestId, scopeFetch),
-        download: (access: Parameters<typeof downloadBlindBlob>[0], id: string) => downloadBlindBlob(access, id, scopeFetch),
+        upload: (access: Parameters<typeof uploadRustyBlob>[0], object: Parameters<typeof uploadRustyBlob>[1], requestId: string) =>
+          uploadRustyBlob(access, object, requestId, scopeFetch),
+        download: (access: Parameters<typeof downloadRustyBlob>[0], id: string) => downloadRustyBlob(access, id, scopeFetch),
       } : undefined
       return new AttachmentTransfer(context, config, selected.repository, guard, transport).uploadStream(descriptor, source)
     },

@@ -1,6 +1,6 @@
 import { subscribeIdentityDevicePreferences } from "./identityDevicePreferenceEvents"
 import { meshTrace } from "./meshTrace"
-import type { IdentityPeerRecovery } from "./identityPeerRecovery"
+import type { IdentityPeerRecovery, IdentityPeerRecoveryOptions } from "./identityPeerRecovery"
 import type { selectDeviceEnrollment } from "./deviceSyncEnrollment"
 
 type Context = Parameters<typeof selectDeviceEnrollment>[0]
@@ -60,7 +60,7 @@ export function lazyIdentityPeerRecovery(context: () => Context, initialize: () 
   const unsubscribe = subscribeIdentityDevicePreferences(() => { if (context().state.isEnabled.value) void start() })
   return {
     start,
-    recover: async (ids: string[], options?: { routesOnly?: boolean }) => { if (!disposed) await (await load())?.recover(ids, options) },
+    recover: async (ids: string[], options?: IdentityPeerRecoveryOptions) => { if (!disposed) await (await load())?.recover(ids, options) },
     close: async (permanent = false) => {
       if (permanent) { disposed = true; unsubscribe() }
       await (recovery ?? await loading)?.close()

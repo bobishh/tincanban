@@ -156,11 +156,12 @@ it("Given an identity sync captured the prior profile revision, when the owner r
   }
 })
 
-it("Given a manual check encounters denied access, when a queued sync starts, then report the manual result before it is replaced", async () => {
+it("Given a manual check encounters denied access, when a queued sync starts, then keep the manual result until the retry returns", async () => {
   const f = await fixture()
   await setReplicaPreference(f.personId, f.workspace)
   const controller = f.start()
   const queued = Promise.withResolvers<boolean>()
+  const retryStarted = Promise.withResolvers<void>()
   const readStatus = () => replicaStatus(f.workspace, controller.statuses.value[replicaKey(f.workspace)], Date.now())
   try {
     await vi.waitFor(() => expect(readStatus()).toBe("Synced"))
@@ -168,13 +169,16 @@ it("Given a manual check encounters denied access, when a queued sync starts, th
     runtime.workspaceSync.mockImplementationOnce(async () => {
       void controller.syncWorkspace({ workspaceId: f.workspace.workspaceId, changed: true })
       throw rustyRequestFailure(new Error("Access denied"), 403)
-    }).mockReturnValueOnce(queued.promise)
+    }).mockImplementationOnce(() => { retryStarted.resolve(); return queued.promise })
     const report = vi.fn(() => readStatus())
 
     await controller.syncNow(report)
 
     expect(report).toHaveReturnedWith("Access required")
-    await vi.waitFor(() => expect(readStatus()).toBe("Syncing"))
+    await retryStarted.promise
+    expect(readStatus()).toBe("Access required")
+    queued.resolve(true)
+    await vi.waitFor(() => expect(readStatus()).toBe("Synced"))
   } finally { queued.resolve(true) }
 })
 

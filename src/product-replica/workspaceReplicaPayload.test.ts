@@ -2,12 +2,17 @@ import { readFile } from "node:fs/promises"
 import { beforeAll, expect, test, vi } from "vitest"
 import * as Automerge from "@automerge/automerge/slim"
 import { decodeBlindBytes, encodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
-import { encodeWorkspaceDocumentChanges, readWorkspaceReplicaSnapshot, type WorkspaceReplicaSnapshot } from "./workspaceReplicaPayload"
+import { prepareWorkspaceReplicaDelta, readWorkspaceReplicaSnapshot, type WorkspaceReplicaSnapshot } from "./workspaceReplicaPayload"
 
 vi.mock("@automerge/automerge/slim", { spy: true })
 
 beforeAll(async () => { await Automerge.initializeWasm(await readFile("node_modules/@automerge/automerge/dist/automerge.wasm")) })
 const encoded = (value: unknown) => new TextEncoder().encode(JSON.stringify(value))
+
+async function encodeDelta(before: WorkspaceReplicaSnapshot, after: WorkspaceReplicaSnapshot) {
+  const { base } = await prepareWorkspaceReplicaDelta(before)
+  return (await prepareWorkspaceReplicaDelta(after, base)).delta
+}
 
 function fixture() {
   const before = Automerge.from({ title: "Initial", notes: "" })
@@ -23,23 +28,27 @@ function fixture() {
 test("Given a delta completing the local frontier, when received, then restore the sender state without copying its full history", async () => {
   const f = fixture()
   const clone = vi.spyOn(Automerge, "clone")
+  const { base } = await prepareWorkspaceReplicaDelta(f.snapshot)
+  const load = vi.spyOn(Automerge, "load").mockClear()
   try {
-    const delta = encodeWorkspaceDocumentChanges(f.snapshot, f.updated)!
-    const snapshot = await readWorkspaceReplicaSnapshot(delta, "board", async () => decodeBlindBytes(f.snapshot.document))
+    const { delta } = await prepareWorkspaceReplicaDelta(f.updated, base)
+    expect(load).toHaveBeenCalledOnce()
+    expect(load).toHaveBeenCalledWith(decodeBlindBytes(f.updated.document))
+    const snapshot = await readWorkspaceReplicaSnapshot(delta!, "board", async () => decodeBlindBytes(f.snapshot.document))
     const restored = Automerge.load<{ title: string }>(decodeBlindBytes(snapshot.document))
     try {
       expect(restored.title).toBe("Updated")
       expect(Automerge.getHeads(restored)).toEqual(Automerge.getHeads(f.after))
       expect(clone).not.toHaveBeenCalled()
     } finally { Automerge.free(restored) }
-  } finally { clone.mockRestore(); f.close() }
+  } finally { load.mockRestore(); clone.mockRestore(); f.close() }
 })
 
 test("Given both snapshots already share an owner checkpoint, when a card changes, then send only the new document changes", async () => {
   const f = fixture()
   const history = { signedJson: "e30", document: "AQ", proofs: [{ objectId: "A".repeat(43), bytes: "AQ" }] }
   try {
-    const delta = encodeWorkspaceDocumentChanges({ ...f.snapshot, version: 2, history }, { ...f.updated, version: 2, history })
+    const delta = await encodeDelta({ ...f.snapshot, version: 2, history }, { ...f.updated, version: 2, history })
     expect(delta).toBeDefined()
     const snapshot = await readWorkspaceReplicaSnapshot(delta!, "board", async () => decodeBlindBytes(f.snapshot.document))
     expect(snapshot.document).toBe(f.updated.document)
@@ -53,7 +62,7 @@ test("Given a document delta and a concurrent local edit, when replayed twice, t
   try {
     local = Automerge.change(local, draft => { draft.notes = "Concurrent local note" })
     let bytes = Automerge.save(local)
-    const delta = encodeWorkspaceDocumentChanges(f.snapshot, f.updated)!
+    const delta = (await encodeDelta(f.snapshot, f.updated))!
     for (let pass = 0; pass < 2; pass++) {
       const snapshot = await readWorkspaceReplicaSnapshot(delta, "board", async () => bytes)
       const current = Automerge.load(bytes), incoming = Automerge.load<{ notes: string }>(decodeBlindBytes(snapshot.document))
@@ -73,7 +82,7 @@ test("Given a document delta and a concurrent local edit, when replayed twice, t
 })
 
 test.each(["policy", "chat", "attachments", "history", "unrelated document"] as const)(
-  "Given a %s change, when preparing replica delivery, then retain a full snapshot", field => {
+  "Given a %s change, when preparing replica delivery, then retain a full snapshot", async field => {
     const f = fixture()
     let unrelated: ReturnType<typeof Automerge.from> | undefined
     try {
@@ -83,7 +92,7 @@ test.each(["policy", "chat", "attachments", "history", "unrelated document"] as 
       if (field === "attachments") next.attachments = []
       if (field === "history") next.history = { signed: "baseline" }
       if (field === "unrelated document") { unrelated = Automerge.from({ title: "Unrelated" }); next.document = encodeBlindBytes(Automerge.save(unrelated)) }
-      expect(encodeWorkspaceDocumentChanges(f.snapshot, next)).toBeUndefined()
+      expect(await encodeDelta(f.snapshot, next)).toBeUndefined()
     } finally { if (unrelated) Automerge.free(unrelated); f.close() }
   })
 
@@ -112,7 +121,7 @@ test.each(["unavailable head", "head before supplied changes"] as const)(
     const f = fixture()
     const base = Automerge.load(decodeBlindBytes(f.snapshot.document))
     try {
-      const payload = JSON.parse(new TextDecoder().decode(encodeWorkspaceDocumentChanges(f.snapshot, f.updated)!)) as { heads: string[] }
+      const payload = JSON.parse(new TextDecoder().decode((await encodeDelta(f.snapshot, f.updated))!)) as { heads: string[] }
       payload.heads = scenario === "unavailable head" ? ["f".repeat(64)] : Automerge.getHeads(base)
       await expect(readWorkspaceReplicaSnapshot(encoded(payload), "board", async () => decodeBlindBytes(f.snapshot.document)))
         .rejects.toThrow(/dependencies|snapshot/)

@@ -2,11 +2,12 @@ import { validateBlobDescriptor, type BlobDescriptor } from "@meta-uber/mesh-blo
 import type { BlindAccess } from "./blindClient"
 import { rustyOrigin as blindOrigin } from "@meta-uber/mesh-replication/rusty-replica"
 import { decodeBlindBytes, type BlindObject } from "@meta-uber/mesh-replication/rusty-replica"
-import { downloadBlindBlob } from "./blindBlobClient"
+import { downloadRustyBlob } from "@meta-uber/mesh-replication/rusty-blob"
 import { openAttachmentManifest, type AttachmentScope } from "./attachmentCodec"
 import type { AttachmentLocator } from "../product-replica"
 import { requestBlindBlobCoverage, type BlindBlobCoverageReceipt } from "./blindBlobCoverage"
 import { parseReplicaContentKeys } from "./replicaContentKeys"
+import { fetchBlind } from "./rustyHttp"
 import type { RustyFetch } from "@meta-uber/mesh-replication/rusty-replica"
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/
@@ -74,7 +75,7 @@ export async function confirmRustyAttachmentCoverage(scopeInput: AttachmentScope
   const locator = captureLocator(locatorInput, descriptor)
   await guard()
 
-  const manifestObject: BlindObject = await downloadBlindBlob(access, locator.manifestId, fetcher)
+  const manifestObject: BlindObject = await downloadRustyBlob(access, locator.manifestId, fetcher ?? fetchBlind)
   await guard()
   const manifest = await openAttachmentManifest(scope, descriptor, locator, manifestObject)
   await guard()
