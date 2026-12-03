@@ -1,6 +1,10 @@
 import { sha256Base64Url } from "@meta-uber/mesh-identity"
 import { MAX_ARCHIVE_PART_BYTES, type ArchiveObjectStore, type ArchiveTreeContext } from "@meta-uber/mesh-replication/history-archive"
-import { captureArchiveLocatorRoot, type ArchiveLocatorRoot } from "@meta-uber/mesh-replication/history-archive-locators"
+import { captureArchiveLocatorRoot, createLocatedArchiveStore, type ArchiveLocatorReader, type ArchiveLocatorRoot } from "@meta-uber/mesh-replication/history-archive-locators"
+import { openArchiveObject } from "@meta-uber/mesh-replication/history-archive-crypto"
+import { decodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
+import { openWithReplicaContentKeys } from "../domain/replicaContentKeys"
+import type { BlindReplicaConfig } from "./config"
 
 const maxDocumentBytes = 256 * 1024 * 1024
 const maxSignedBytes = MAX_ARCHIVE_PART_BYTES
@@ -52,6 +56,24 @@ export async function readPeerHistoryBackupBasis(basis: PeerHistoryBackupBasis, 
   return { signedJson, document }
 }
 
+/** Use the advertised key epoch only after it authenticates the located root. */
+export async function openPeerHistoryBackupEntry(entry: PeerHistoryBackupEntry, config: BlindReplicaConfig, keyEpoch: number, fetch: ArchiveLocatorReader) {
+  const { root } = entry
+  await fetch.ensureCurrent()
+  const ciphertext = await fetch.download(root.root.ciphertextId)
+  await fetch.ensureCurrent()
+  return openWithReplicaContentKeys(config, keyEpoch, async contentKey => {
+    const key = decodeBlindBytes(contentKey)
+    const scope = { scopeId: config.scopeId, keyEpoch, key }
+    try {
+      await openArchiveObject(scope, { ...root.context, objectId: root.root.objectId,
+        objectKind: "page", partIndex: 0, partCount: 1 }, root.root.ciphertextId, ciphertext)
+      return createLocatedArchiveStore(scope, root, { ensureCurrent: fetch.ensureCurrent,
+        download: async id => id === root.root.ciphertextId ? ciphertext : fetch.download(id) })
+    } finally { key.fill(0) }
+  })
+}
+
 const objectIdPattern = /^[A-Za-z0-9_-]{43}$/
 const objectId = (value: unknown): value is string => typeof value === "string" && objectIdPattern.test(value)
 function exact(value: unknown, keys: string[]): value is Record<string, unknown> {
@@ -79,12 +101,13 @@ function captureBackupEntry(input: unknown, workspaceId: string): PeerHistoryBac
 }
 
 /** An encrypted snapshot may carry routes, but each read still verifies the original signed baseline. */
-export function capturePeerHistoryBackup(input: unknown, workspaceId: string, activeBaselineId: string): PeerHistoryBackup {
+export function capturePeerHistoryBackup(input: unknown, workspaceId: string, activeBaselineId: string, historyEpoch?: number): PeerHistoryBackup {
   if (!exact(input, ["version", "keyEpoch", "entries"]) || input.version !== 1 ||
     typeof input.keyEpoch !== "number" || !Number.isSafeInteger(input.keyEpoch) || input.keyEpoch < 1 ||
     !Array.isArray(input.entries) || !input.entries.length || input.entries.length > 256) throw new Error("Invalid portable history route")
   const entries = (input.entries as unknown[]).map(entry => captureBackupEntry(entry, workspaceId))
-  if (entries[0]?.baselineId !== activeBaselineId || new Set(entries.map(entry => entry.baselineId)).size !== entries.length ||
+  if (entries[0]?.baselineId !== activeBaselineId || historyEpoch !== undefined && entries.length !== historyEpoch ||
+    new Set(entries.map(entry => entry.baselineId)).size !== entries.length ||
     entries.some((entry, index) => entry.root.context.historyEpoch !== entries.length - index)) {
     throw new Error("Portable archive does not describe the complete history lineage")
   }

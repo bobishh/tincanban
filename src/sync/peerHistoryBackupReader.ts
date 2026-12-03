@@ -1,12 +1,9 @@
 import { createArchiveRemote } from "@meta-uber/mesh-replication/history-archive-remote"
-import { openArchiveObject } from "@meta-uber/mesh-replication/history-archive-crypto"
 import { MAX_ARCHIVE_PART_BYTES, type ArchiveObjectReadBinding } from "@meta-uber/mesh-replication/history-archive"
-import { createLocatedArchiveStore } from "@meta-uber/mesh-replication/history-archive-locators"
-import { decodeBlindBytes, type RustyFetch } from "@meta-uber/mesh-replication/rusty-replica"
+import type { RustyFetch } from "@meta-uber/mesh-replication/rusty-replica"
 import type { BlindReplicaConfig } from "../product-replica/config"
-import { readPeerHistoryBackupBasis, type PeerHistoryBackupEntry } from "../product-replica"
+import { openPeerHistoryBackupEntry, readPeerHistoryBackupBasis, type PeerHistoryBackupEntry } from "../product-replica"
 import type { PeerHistoryRecoverySource } from "./peerHistoryRecovery"
-import { openWithReplicaContentKeys } from "./replicaContentKeys"
 import { createPeerHistoryBackupRepository } from "./peerHistoryBackupRepository"
 import { getPrivateReplicaProgress, getReplicaConfigurations } from "./privateReplicaRepository"
 
@@ -16,22 +13,21 @@ export type PeerHistoryBackupReader = {
 }
 
 export function createPeerHistoryBackupReader(input: { workspaceId: string; personId: string; activeId: Promise<string | undefined>;
-  ensureCurrent: () => void; guard: () => Promise<void>; fetchFor(config: BlindReplicaConfig): RustyFetch;
-  destination?: BlindReplicaConfig }): PeerHistoryBackupReader {
-  const { workspaceId, personId, activeId, ensureCurrent, guard, fetchFor, destination } = input
+  ensureCurrent: () => void; guard: () => Promise<void>; fetchFor(config: BlindReplicaConfig): RustyFetch }): PeerHistoryBackupReader {
+  const { workspaceId, personId, activeId, ensureCurrent, guard, fetchFor } = input
   let sources: Promise<ReadRoute[]> | undefined
   async function loadSources() {
     const id = await activeId
     if (!id) return []
     await guard()
-    const configs = (destination ? [destination] : await getReplicaConfigurations(personId))
-      .filter(config => config.workspaceId === workspaceId && !config.removalPending)
+    const configs = (await getReplicaConfigurations(personId)).filter(config => config.workspaceId === workspaceId && !config.removalPending)
     const available = await Promise.all(configs.map(async config => {
       const archive = await createPeerHistoryBackupRepository(personId, config, ensureCurrent).read(id)
       if (!archive) return []
       const guardStorage = async () => { await guard(); await getPrivateReplicaProgress(personId, config); ensureCurrent() }
       const remote = createArchiveRemote(config, { fetch: fetchFor(config), ensureCurrent: guardStorage })
-      return archive.entries.map(entry => createReadRoute(entry, config, archive.keyEpoch, remote.download, guardStorage))
+      return archive.entries.map(entry => createReadRoute(entry, () => openPeerHistoryBackupEntry(entry, config, archive.keyEpoch,
+        { download: remote.download, ensureCurrent: guardStorage })))
     }))
     await guard()
     return available.flat()
@@ -68,22 +64,8 @@ export function createPeerHistoryBackupReader(input: { workspaceId: string; pers
 }
 
 type ReadRoute = ReturnType<typeof createReadRoute>
-function createReadRoute(entry: PeerHistoryBackupEntry, config: BlindReplicaConfig, keyEpoch: number,
-  download: ReturnType<typeof createArchiveRemote>["download"], ensureCurrent: () => Promise<void>) {
-  const { root } = entry
-  let store: Promise<ReturnType<typeof createLocatedArchiveStore>> | undefined
-  const open = () => store ??= (async () => {
-    const ciphertext = await download(root.root.ciphertextId)
-    return openWithReplicaContentKeys(config, keyEpoch, async contentKey => {
-      const key = decodeBlindBytes(contentKey)
-      const scope = { scopeId: config.scopeId, keyEpoch, key }
-      try {
-        await openArchiveObject(scope, { ...root.context, objectId: root.root.objectId,
-          objectKind: "page", partIndex: 0, partCount: 1 }, root.root.ciphertextId, ciphertext)
-        return createLocatedArchiveStore(scope, root, { ensureCurrent,
-          download: async id => id === root.root.ciphertextId ? ciphertext : download(id) })
-      } finally { key.fill(0) }
-    })
-  })().catch(error => { store = undefined; throw error })
+function createReadRoute(entry: PeerHistoryBackupEntry, openEntry: () => ReturnType<typeof openPeerHistoryBackupEntry>) {
+  let store: ReturnType<typeof openPeerHistoryBackupEntry> | undefined
+  const open = () => store ??= openEntry().catch(error => { store = undefined; throw error })
   return { entry, open }
 }

@@ -5,7 +5,7 @@ import { captureArchiveEncryptionScope, type ArchiveEncryptionScope, type Encryp
 import { readArchiveIndex, readArchiveBytes, captureArchiveBytesReference,
   type ArchiveIndexRoot, type ArchiveBytesReference, type ArchiveTreeContext, type ArchiveObjectStore } from "@meta-uber/mesh-replication/history-archive"
 import type { HistoryBaselineFetchPort } from "../product-replica"
-import type { PeerHistoryPlaintextFetch } from "./peerHistoryBaselineReceiver"
+import type { PeerHistoryPlaintextFetch } from "../product-replica"
 import { canonicalizeJson, sha256Base64Url } from "../domain/identity"
 import { isItem, validateEntity, workspaceEntityMap, type Item, type WorkspaceDocumentV2 } from "../domain/model"
 

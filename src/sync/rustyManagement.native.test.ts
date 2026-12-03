@@ -978,11 +978,13 @@ test("Given a Native-derived original-history catalogue, when data and locator c
     await stopRusty(service.child)
     await setReplicaPreference(profile.identity.personId, freshConfig)
     const target = (await getReplicaConfigurations(profile.identity.personId)).find(config => config.scopeId === freshConfig.scopeId)!
+    let archiveAvailable = true
     const targetFetch = vi.fn<typeof fetch>(async (input, init) => {
       const request = new Request(input, init)
       const url = new URL(request.url)
       expect(url.origin).toBe(destinationService!.origin)
       expect(url.pathname).toContain(`/scopes/${target.scopeId}/`)
+      if (!archiveAvailable && url.pathname.includes("/archives/")) return new Response(null, { status: 503 })
       return fetch(request)
     })
     const targetContext = { ...receiveContext, config: target, scopeFetch: targetFetch,
@@ -998,16 +1000,41 @@ test("Given a Native-derived original-history catalogue, when data and locator c
     const { expectedCurrentOwner, ...originalAuthority } = control
     const authorization = { version: 1, records: [], authority: { ...originalAuthority,
       currentOwner: expectedCurrentOwner, currentEpoch: 1 } }
+    // Leave room for the archive route and signature, but not the complete inline basis.
+    const snapshotSizeWithoutChat = new TextEncoder().encode(canonicalBlindJson({ version: 2, workspaceId: context.workspaceId,
+      document: encodeBlindBytes(current.document), authorization, chat: { backlog: "" }, history: { signedJson: wire.signedJson },
+      historyArchive: portableRoute })).length
+    const chat = { backlog: "x".repeat(16 * 1024 * 1024 - 16 - snapshotSizeWithoutChat - 128) }
+    let uploadedSnapshot: { version: number; history: unknown } | undefined
     const makeTargetReplica = () => new BlindReplica({ ...target }, {
       ...createBlindHistoryStoreHooks(targetContext, async () => {}), read: async () => current.document,
-      authorization: async () => authorization, readChat: async () => null,
+      authorization: async () => authorization, readChat: async () => chat,
       mergeChat: async () => {}, persist: async () => {},
     }, {
       inventory: (access, after) => inventoryBlindObjects(access, after, targetFetch),
       download: (access, id) => downloadBlindObject(access, id, targetFetch),
-      upload: (access, object, id, after) => uploadBlindObject(access, object, id, after, targetFetch),
+      upload: async (access, object, id, after) => {
+        const plaintext = await decryptBlindObject(object, access.scopeId, target.keyEpoch, newKey)
+        uploadedSnapshot = JSON.parse(new TextDecoder().decode(plaintext))
+        return uploadBlindObject(access, object, id, after, targetFetch)
+      },
     })
     await makeTargetReplica().push()
+    expect(uploadedSnapshot).toMatchObject({ version: 4, history: { kind: "archive-reference", signedJson: wire.signedJson } })
+    const ensureWorkerCurrent = () => {}
+    const { download: downloadWorkerArchive } = createArchiveRemote(target, { fetch: targetFetch, ensureCurrent: ensureWorkerCurrent })
+    const workerRead = { workspaceId: context.workspaceId, wire: uploadedSnapshot?.history, historyArchive: portableRoute, config: target,
+      trustedScopeAuthority, fetch: { download: downloadWorkerArchive, ensureCurrent: ensureWorkerCurrent },
+      guard: ensureWorkerCurrent, ensureCurrent: ensureWorkerCurrent }
+    const wrongSignature = { ...signedBaseline, signature: encodeBlindBytes(new Uint8Array(64)) }
+    const wrongReference = { kind: "archive-reference", signedJson: encodeBlindBytes(new TextEncoder().encode(canonicalBlindJson(wrongSignature))) }
+    await expect(receiveWorkerHistoryBasis({ ...workerRead, wire: wrongReference })).rejects.toThrow("differs from the original signature")
+    const workerHistory = await receiveWorkerHistoryBasis(workerRead)
+    try { expect(workerHistory.basis.originalJson()).toEqual(signedBaselineBytes) }
+    finally { workerHistory.basis.free() }
+    const coldWorker = await restoreWorkerHistoryBasis(workerHistory.stored, context.workspaceId, trustedScopeAuthority, () => {}, () => {})
+    try { expect(coldWorker.document()).toEqual(current.document) }
+    finally { coldWorker.free() }
     const journalBeforeColdRestore = await openWorkspaceJournal()
     const closed = new Promise<void>(resolve => journalBeforeColdRestore.addEventListener("close", () => resolve(), { once: true }))
     // @ts-expect-error fake-indexeddb declares a constructor for an instance method.
@@ -1019,10 +1046,18 @@ test("Given a Native-derived original-history catalogue, when data and locator c
       ownerCertificates: originalSigner.certificates, epoch: 1, updatedAt: new Date().toISOString(), scopeAuthoritySnapshot })
     await setReplicaPreference(profile.identity.personId, target)
     expect(await defaultStorage.readWorkspaceBaselineId(context.workspaceId)).toBeNull()
-    expect(await makeTargetReplica().pull()).toBe(true)
+    const receivingReplica = makeTargetReplica()
+    archiveAvailable = false
+    await expect(receivingReplica.pull()).rejects.toThrow("Rusty archive HTTP 503")
+    expect(await defaultStorage.readWorkspaceBaselineId(context.workspaceId)).toBeNull()
+    archiveAvailable = true
+    expect(await receivingReplica.pull()).toBe(true)
     const restoredFromTarget = await reverifyActiveHistoryForWorkspace(context.workspaceId, profile.identity.personId, () => {})
     try { expect(restoredFromTarget?.originalJson()).toEqual(signedBaselineBytes) }
     finally { restoredFromTarget?.free() }
+    archiveAvailable = false
+    expect(await makeTargetReplica().pull()).toBe(true)
+    archiveAvailable = true
     expect(await createPeerHistoryBackupRepository(profile.identity.personId, target, () => {}).read(ownerProposal.baselineId)).toEqual(portable)
     const coldReader = createPeerHistoryBackupReader({ workspaceId: context.workspaceId, personId: profile.identity.personId,
       activeId: Promise.resolve(ownerProposal.baselineId), ensureCurrent: () => {}, guard: async () => {}, fetchFor: () => targetFetch })

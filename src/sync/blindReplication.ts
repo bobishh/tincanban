@@ -50,6 +50,25 @@ export type BlindReplicaStore = {
 type Transport = { inventory: typeof inventoryBlindObjects; download: typeof downloadBlindObject; upload: (access: BlindAccess, object: BlindObject, requestId: string, observedSequence?: number) => Promise<BlindReceipt>; checkpoint?: typeof submitBlindCheckpoint }
 type Snapshot = WorkspaceReplicaSnapshot
 const maximumPlaintextBytes = 16 * 1024 * 1024 - 16
+
+function encodeSnapshotWithinLimit(snapshot: Snapshot): Uint8Array | undefined {
+  const json = canonicalizeJson(snapshot)
+  if (json.length > maximumPlaintextBytes) return undefined
+  const bytes = new TextEncoder().encode(json)
+  return bytes.length <= maximumPlaintextBytes ? bytes : undefined
+}
+
+function encodeSnapshot(snapshot: Snapshot, history: WorkspaceHistorySnapshot | undefined): Uint8Array {
+  const inline = encodeSnapshotWithinLimit(snapshot)
+  if (inline) return inline
+  if (snapshot.historyArchive !== undefined && history && "proofs" in history) {
+    snapshot.version = 4
+    snapshot.history = { kind: "archive-reference", signedJson: history.signedJson }
+    const referenced = encodeSnapshotWithinLimit(snapshot)
+    if (referenced) return referenced
+  }
+  throw new Error("Workspace snapshot exceeds Rusty object limit")
+}
 type ContentParts = { document: string; authority: string; chat: string; attachments?: string; history?: string; revision?: string }
 function changedParts(parts: ContentParts, previous?: ContentParts): string[] {
   if (!previous) return []
@@ -317,8 +336,7 @@ export class BlindReplica {
     if ((await this.store.readHistoryBaseline?.(workspaceId))?.signedJson !== history?.signedJson) {
       throw new Error("History changed during storage backup")
     }
-    const plaintext = new TextEncoder().encode(canonicalizeJson(snapshot))
-    if (plaintext.length > maximumPlaintextBytes) throw new Error("Workspace snapshot exceeds Rusty object limit")
+    const plaintext = encodeSnapshot(snapshot, history)
     return { bytes, snapshot, plaintext, hash: await blindHash(plaintext) }
   }
 

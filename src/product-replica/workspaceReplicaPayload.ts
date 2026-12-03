@@ -4,7 +4,7 @@ import { canonicalizeJson } from "../domain/identityCrypto"
 import type { AttachmentLocator } from "./attachmentLocator"
 
 export type WorkspaceReplicaSnapshot<Authorization = unknown, Chat = unknown> = {
-  version: 1 | 2; workspaceId: string; document: string; authorization: Authorization; chat: Chat
+  version: 1 | 2 | 4; workspaceId: string; document: string; authorization: Authorization; chat: Chat
   attachments?: AttachmentLocator[]; history?: unknown; historyArchive?: unknown
 }
 type DocumentChanges = Omit<WorkspaceReplicaSnapshot, "version" | "document" | "history" | "historyArchive"> & {
@@ -13,6 +13,15 @@ type DocumentChanges = Omit<WorkspaceReplicaSnapshot, "version" | "document" | "
 type ArchivedDelta<Chat> = { archived: true; workspaceId: string; chat: Chat; attachments?: AttachmentLocator[] }
 type CheckArchive = (hashes: readonly string[]) => Promise<boolean>
 const invalidSnapshot = "Encrypted snapshot does not match this workspace"
+
+function assertFullSnapshotShape(value: Record<string, unknown>) {
+  const { history } = value
+  const referenced = history && typeof history === "object" && "kind" in history && history.kind === "archive-reference"
+  const version = referenced ? 4 : history === undefined ? 1 : 2
+  if (value.kind !== undefined || typeof value.document !== "string" || value.changes !== undefined ||
+      value.version !== version || (version === 1 && value.historyArchive !== undefined) ||
+      (version === 4 && value.historyArchive === undefined)) throw new Error(invalidSnapshot)
+}
 
 export type WorkspaceDeltaBase = { heads: string[]; metadataDigest: string }
 
@@ -51,9 +60,7 @@ export async function readWorkspaceReplicaSnapshot(plaintext: Uint8Array,
   const value = decoded as Record<string, unknown>
   if (value.workspaceId !== workspaceId || !value.authorization || Object.hasOwn(value, "archived")) throw new Error(invalidSnapshot)
   if (value.kind === "document-changes") return applyDocumentChanges(value as DocumentChanges, readDocument, checkArchive)
-  if (value.kind !== undefined || typeof value.document !== "string" || value.changes !== undefined ||
-      (value.historyArchive !== undefined && value.history === undefined) ||
-      value.version !== (value.history === undefined ? 1 : 2)) throw new Error(invalidSnapshot)
+  assertFullSnapshotShape(value)
   return value as WorkspaceReplicaSnapshot
 }
 

@@ -1,6 +1,6 @@
 import { WasmStateCore, type WasmVerifiedReceivedHistoryBaseline } from '../../../src/vendor/browser-policy/tincanban_browser_policy.js';
 import { decodeBlindBytes, encodeBlindBytes } from '@meta-uber/mesh-replication/rusty-replica';
-import { legacyHistoryReader, parseWorkspaceHistorySnapshot, verifyOwnerHistorySnapshot,
+import { legacyHistoryReader, parseStorageHistorySnapshot, parseWorkspaceHistorySnapshot, resolveOwnerHistorySnapshot, verifyOwnerHistorySnapshot,
   type BlindReplicaConfig, type HistoryBaselineFetchPort, type OwnerHistorySnapshot, type WireHistoryBaseline } from '../../../src/product-replica';
 
 type LegacyWorkerHistoryBasis = { version: 1; wire: WireHistoryBaseline; document: string;
@@ -20,9 +20,9 @@ export function validateWorkerHistoryAuthority(snapshot: unknown, workspaceId: s
 
 export async function receiveWorkerHistoryBasis(input: { wire: unknown; workspaceId: string;
   trustedScopeAuthority: unknown; previous?: WasmVerifiedReceivedHistoryBaseline;
-  guard: () => void | Promise<void>; ensureCurrent: () => void; config?: BlindReplicaConfig; fetch?: HistoryBaselineFetchPort
+  guard: () => void | Promise<void>; ensureCurrent: () => void; config?: BlindReplicaConfig; fetch?: HistoryBaselineFetchPort; historyArchive?: unknown
 }): Promise<{ stored: StoredWorkerHistoryBasis; basis: WasmVerifiedReceivedHistoryBaseline }> {
-  const wire = parseWorkspaceHistorySnapshot(input.wire);
+  const wire = parseStorageHistorySnapshot(input.wire);
   await input.guard();
   if ("basis" in wire) {
     if (!input.config || input.config.workspaceId !== input.workspaceId || !input.fetch) throw new Error('Legacy history requires its pinned storage connection');
@@ -34,8 +34,9 @@ export async function receiveWorkerHistoryBasis(input: { wire: unknown; workspac
       return { stored, basis };
     } catch (error) { basis.free(); throw error; }
   }
-  const basis = verifyOwnerHistorySnapshot(wire, input.workspaceId, input.trustedScopeAuthority, input.previous, input.ensureCurrent);
-  try { await input.guard(); return { stored: { wire }, basis }; }
+  const resolved = await resolveOwnerHistorySnapshot(wire, input.historyArchive, input.config, input.fetch, input.ensureCurrent);
+  const basis = verifyOwnerHistorySnapshot(resolved, input.workspaceId, input.trustedScopeAuthority, input.previous, input.ensureCurrent);
+  try { await input.guard(); return { stored: { wire: resolved }, basis }; }
   catch (error) { basis.free(); throw error; }
 }
 

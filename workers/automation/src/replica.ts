@@ -9,8 +9,8 @@ import wasmModule from "../../../src/vendor/browser-policy/tincanban_browser_pol
 import { initSync, WasmStateCore, WasmTincanbanAdmission, type WasmVerifiedReceivedHistoryBaseline } from "../../../src/vendor/browser-policy/tincanban_browser_policy.js";
 import { computeWorkspaceAdmission, type IncomingAuthorizationBundle, type WorkspaceAdmissionResult, type WorkspaceWriteAuthorityEvidence,
   mergeAttachmentLocators, parseAttachmentLocators, readWorkspaceReplicaSnapshot, prepareWorkspaceReplicaDelta, type WorkspaceDeltaBase,
-  type WorkspaceAdmissionSource,
-  legacyHistoryReader, parseWorkspaceHistorySnapshot, ownerHistorySnapshotRouting, type AttachmentLocator, type WorkspaceHistorySnapshot,
+  type WorkspaceAdmissionSource, type WorkspaceReplicaSnapshot,
+  legacyHistoryReader, parseStorageHistorySnapshot, ownerHistorySnapshotRouting, type AttachmentLocator, type WorkspaceHistorySnapshot,
   type WorkspaceChangeAuthorization } from "../../../src/product-replica";
 import { importWorkspaceHistory } from "../../../src/product-replica/workspaceHistoryImport";
 import { authorityCertificateEvidence, mergeAuthorizationRecords } from "../../../src/product-replica/workspaceAuthorizationRecords";
@@ -332,8 +332,7 @@ type SerializedReplica = {
   applied: Record<string, AppliedEvent>;
   publicDelivery?: { pending: boolean; sourceHeads: string[]; error?: string };
 };
-type WireSnapshot = { version: 1 | 2; history?: WorkspaceHistorySnapshot; workspaceId: string; document: string; authorization: IncomingAuthorizationBundle;
-  chat: OpaqueChatBatch | null; attachments?: AttachmentLocator[] };
+type WireSnapshot = WorkspaceReplicaSnapshot<IncomingAuthorizationBundle, OpaqueChatBatch | null> & { history?: WorkspaceHistorySnapshot };
 
 const defaultTransport: ReplicaTransport = {
   publicDelivery: input => deliverPublicBoard({ ...input, client: "automation", http: automationPublicDeliveryHttp }),
@@ -1594,13 +1593,17 @@ export class AutomationReplica {
     const nextAttachments = mergeAttachmentLocators(this.attachments, snapshot.attachments);
     const incoming = decodeBlindBytes(snapshot.document), local = decodeBlindBytes(this.rawDocument);
     let nextHistory = this.history, nextBasis = this.historyBasis, switching = false;
-    const history = snapshot.history === undefined ? undefined : parseWorkspaceHistorySnapshot(snapshot.history);
-    if (history && canonicalizeJson(history) !== canonicalizeJson(this.history?.wire ?? null)) {
+    const history = snapshot.history === undefined ? undefined : parseStorageHistorySnapshot(snapshot.history);
+    const referenced = history && "kind" in history;
+    const sameHistory = history && (referenced ? history.signedJson === this.history?.wire.signedJson
+      : canonicalizeJson(history) === canonicalizeJson(this.history?.wire ?? null));
+    if (history && !sameHistory) {
       if (!this.scopeAuthoritySnapshot) throw new Error("Worker history requires an admitted signed scope authority");
       if (this.progress.pending) throw new Error("Confirm the exact original Worker outbox before switching history basis");
-      const fetch = "basis" in history ? this.historyArchiveFetch(guard) : undefined;
+      const fetch = "basis" in history || referenced ? this.historyArchiveFetch(guard) : undefined;
       const received = await receiveWorkerHistoryBasis({ wire: history, workspaceId: this.workspaceId,
-        trustedScopeAuthority: this.scopeAuthoritySnapshot, previous: this.historyBasis, guard, ensureCurrent, config: this.blind, fetch });
+        trustedScopeAuthority: this.scopeAuthoritySnapshot, previous: this.historyBasis, guard, ensureCurrent, config: this.blind, fetch,
+        historyArchive: snapshot.historyArchive });
       try {
         const document = Automerge.load<WorkspaceDocumentV2>(local);
         try {

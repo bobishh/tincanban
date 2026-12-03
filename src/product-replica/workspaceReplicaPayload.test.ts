@@ -128,6 +128,17 @@ test("Given an existing full snapshot, when decoded, then preserve it without re
   } finally { f.close() }
 })
 
+test("Given a snapshot carries a history reference, when decoding, then require the referenced snapshot version and its archive", async () => {
+  const f = fixture(), read = vi.fn<() => Promise<Uint8Array>>()
+  try {
+    const snapshot = { ...f.snapshot, version: 4, history: { kind: "archive-reference", signedJson: "e30" }, historyArchive: {} }
+    await expect(readWorkspaceReplicaSnapshot(encoded(snapshot), "board", read)).resolves.toEqual(snapshot)
+    await expect(readWorkspaceReplicaSnapshot(encoded({ ...snapshot, version: 2 }), "board", read)).rejects.toThrow(/snapshot/)
+    await expect(readWorkspaceReplicaSnapshot(encoded({ ...snapshot, historyArchive: undefined }), "board", read)).rejects.toThrow(/snapshot/)
+    expect(read).not.toHaveBeenCalled()
+  } finally { f.close() }
+})
+
 test.each(["unavailable head", "head before supplied changes"] as const)(
   "Given a delta with an %s, when decoded, then reject instead of acknowledging an incomplete sender state", async scenario => {
     const f = fixture()

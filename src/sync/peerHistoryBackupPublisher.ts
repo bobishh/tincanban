@@ -1,7 +1,7 @@
 import { createArchiveRemote } from "@meta-uber/mesh-replication/history-archive-remote"
-import { captureOwnerHistorySnapshot, legacyHistoryUsesReplica, ownerHistorySnapshotRouting, parseWireHistoryBaseline,
+import { legacyHistoryUsesReplica, ownerHistorySnapshotRouting, parseWireHistoryBaseline, resolveOwnerHistorySnapshot, verifyOwnerHistorySnapshot,
   type WireHistoryBaseline, type WorkspaceHistorySnapshot } from "../product-replica"
-import { encodeBlindBytes, type RustyFetch } from "@meta-uber/mesh-replication/rusty-replica"
+import type { RustyFetch } from "@meta-uber/mesh-replication/rusty-replica"
 import type { BlindReplicaConfig } from "../product-replica/config"
 import { defaultStorage } from "../storage"
 import type { useTincanban } from "../state"
@@ -11,8 +11,6 @@ import { peerStore } from "./peerStore"
 import { storeWorkspaceHistoryLineage } from "./peerHistoryStorage"
 import { meshTrace } from "./meshTrace"
 import { archiveScopeFetch, prepareArchiveScopeUpload } from "./workspaceHistoryReadAccess"
-import { createPeerHistoryBackupReader } from "./peerHistoryBackupReader"
-import { verifyPeerReceivedHistoryBaseline } from "./peerHistoryBaselineReceiver"
 
 let backupInProgress = false
 
@@ -57,19 +55,15 @@ export function createPeerHistoryBackupPublisher(input: { personId: string; conf
   return {
     async readPortableLegacySnapshot(history: WireHistoryBaseline) {
       const { baselineId } = ownerHistorySnapshotRouting(history)
-      const reader = createPeerHistoryBackupReader({ workspaceId, personId, activeId: Promise.resolve(baselineId),
-        ensureCurrent, guard, fetchFor: () => scopeFetch, destination: config })
-      const source = await reader.readBaseline(baselineId)
-      if (!source || encodeBlindBytes(source.signedJson) !== history.signedJson) {
-        throw new Error("Confirm the archived history on this Rusty before publishing the board")
-      }
+      const archive = await repository.read(baselineId)
+      if (!archive) throw new Error("Confirm the archived history on this Rusty before publishing the board")
+      const { download } = createArchiveRemote(config, { fetch: scopeFetch, ensureCurrent: guard })
+      const snapshot = await resolveOwnerHistorySnapshot({ kind: "archive-reference", signedJson: history.signedJson },
+        archive, config, { download, ensureCurrent: guard }, ensureCurrent)
       const trustedScopeAuthority = (await peerStore.getWorkspaceAuthority(workspaceId))?.scopeAuthoritySnapshot
-      const basis = await verifyPeerReceivedHistoryBaseline({ signedJson: source.signedJson, baselineDocument: source.document,
-        trustedScopeAuthority, fetch: { ensureCurrent: guard, read: async (id, binding) => binding && source.read(id, binding) }, ensureCurrent })
-      try {
-        const objects = [...basis.plaintextObjects() as Map<string, Uint8Array>].map(([objectId, bytes]) => ({ objectId, bytes }))
-        return captureOwnerHistorySnapshot({ signedJson: source.signedJson, document: source.document, peerProofs: { objects } })
-      } finally { basis.free() }
+      verifyOwnerHistorySnapshot(snapshot, workspaceId, trustedScopeAuthority, undefined, ensureCurrent).free()
+      await guard()
+      return snapshot
     },
     async read(history: WorkspaceHistorySnapshot) {
       if ("basis" in history) return
