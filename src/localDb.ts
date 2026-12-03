@@ -39,7 +39,7 @@ export async function deleteLocal(key: string): Promise<void> {
 }
 
 export async function listLocalKeys(): Promise<string[]> {
-  return (await store.list<string>("kv")).map(item => item.key)
+  return store.listKeys("kv")
 }
 
 type LocalStateCondition = { key: string; value: string | null }

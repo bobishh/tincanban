@@ -1,8 +1,25 @@
-import { IDBDatabase, IDBFactory } from "fake-indexeddb"
+import { IDBDatabase, IDBFactory, IDBObjectStore } from "fake-indexeddb"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { BrowserMeshStore, MemoryMeshStore } from "@meta-uber/mesh-browser-store"
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+it("Given large unrelated local records, when recovery lists saved keys, then IndexedDB does not read their values", async () => {
+  vi.stubGlobal("indexedDB", new IDBFactory())
+  vi.resetModules()
+  const { writeLocal, listLocalKeys, readLocal } = await import("./localDb")
+  const ciphertext = "a".repeat(1024 * 1024)
+  await writeLocal("attachment-ciphertext", ciphertext)
+  await writeLocal("archive-recovery", "saved")
+  const valueCursor = vi.spyOn(IDBObjectStore.prototype, "openCursor")
+  const allValues = vi.spyOn(IDBObjectStore.prototype, "getAll")
+  const singleValue = vi.spyOn(IDBObjectStore.prototype, "get")
+  await expect(listLocalKeys()).resolves.toEqual(["archive-recovery", "attachment-ciphertext"])
+  expect(valueCursor).not.toHaveBeenCalled()
+  expect(allValues).not.toHaveBeenCalled()
+  expect(singleValue).not.toHaveBeenCalled()
+  await expect(readLocal("attachment-ciphertext")).resolves.toBe(ciphertext)
+})
 
 describe.each(["memory", "indexeddb"] as const)("atomic device activation in %s", mode => {
   function createStore() {
