@@ -101,6 +101,7 @@ function useAppCollaboration(tincanban: ReturnType<typeof useTincanban>, ui: Ret
     ownerReconnect: {
       expectedOwner: async input => (await import("./ownerReconnectFlow")).expectedOwnerForReconnect(input),
       readSource: async input => (await import("./ownerReconnectFlow")).readOwnerReconnectSource(input),
+      async admitHistory(input) { return (await import("../product-replica/workspaceHistoryImport")).admitOwnerReconnectHistory(input) },
       commit: async input => (await import("./ownerReconnectFlow")).persistVerifiedOwnerReconnect(input),
       title: async workspace => (await import("./ownerReconnectFlow")).verifiedOwnerReconnectTitle(workspace),
     },

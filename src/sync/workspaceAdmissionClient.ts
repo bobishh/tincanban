@@ -1,4 +1,3 @@
-import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
 import type { WorkspaceAdmissionInput, WorkspaceAdmissionResult, WorkspaceAdmissionSource } from "../product-replica"
 import type { WorkspaceAdmissionRequest, WorkspaceAdmissionResponse } from "./workspaceAdmissionWorkerContract"
 import type { WorkspaceAccessInput } from "./workspaceAccessInput"
@@ -162,8 +161,10 @@ export async function runWorkspaceAdmission(input: WorkspaceAdmissionInput): Pro
   // The opaque Native baseline handle cannot cross the browser Worker boundary.
   // Starting from the compact basis still needs the handle on this side.
   if (history.kind === "basis" || typeof window === "undefined") {
-    const { computeWorkspaceAdmission } = await import("../product-replica")
-    return computeWorkspaceAdmission({ ...source, history, receivedBasis }, meshRustRuntime().state)
+    const [{ computeWorkspaceAdmission }, { WasmStateCore }] = await Promise.all([
+      import("../product-replica"), import("@meta-uber/mesh-transport/wasm"),
+    ])
+    return computeWorkspaceAdmission({ ...source, history, receivedBasis }, WasmStateCore)
   }
   const result = await runPolicyRequest({ ...source, history }, "admission")
   if (typeof result === "string") throw new Error("Workspace admission response has the wrong type")
@@ -173,8 +174,10 @@ export async function runWorkspaceAdmission(input: WorkspaceAdmissionInput): Pro
 /** Separate request for history with no local verified frontier. */
 export async function runWorkspaceInitialImport(input: WorkspaceAdmissionSource): Promise<WorkspaceAdmissionResult> {
   if (input.receivedBasis || typeof window === "undefined") {
-    const { importWorkspaceHistory } = await import("../product-replica/workspaceHistoryImport")
-    return importWorkspaceHistory(input, meshRustRuntime().state)
+    const [{ importWorkspaceHistory }, { WasmStateCore }] = await Promise.all([
+      import("../product-replica/workspaceHistoryImport"), import("@meta-uber/mesh-transport/wasm"),
+    ])
+    return importWorkspaceHistory(input, WasmStateCore)
   }
   const result = await runPolicyRequest(input, "import")
   if (typeof result === "string") throw new Error("Workspace import response has the wrong type")

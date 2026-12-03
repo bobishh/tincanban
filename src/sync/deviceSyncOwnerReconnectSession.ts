@@ -1,7 +1,7 @@
 import type { Ref } from "vue"
 import type { OwnerReconnectInvitation } from "@meta-uber/mesh-pairing"
 import type { BrowserOwnerReconnectHost } from "@meta-uber/mesh-runtime/ownerReconnect"
-import type { OwnerReconnectAuthenticatedPeer, OwnerReconnectHistoryReader, OwnerReconnectSourceState,
+import type { OwnerReconnectAuthenticatedPeer, OwnerReconnectHistoryAdmission, OwnerReconnectHistoryReader, OwnerReconnectSourceState,
   OwnerReconnectApprovalIntent, VerifiedOwnerReconnectWorkspace } from "@meta-uber/mesh-workspace"
 import { canonicalizeJson, type LocalProfile } from "../domain/identity"
 import { requireIdentityAuthorityView } from "./identityAuthorityStore"
@@ -14,6 +14,7 @@ export type OwnerReconnectAdapter = {
   expectedOwner(input: { workspaceId: string; store: WorkspaceSetStore }): Promise<{ personId: string; publicKey: string }>
   readSource(input: { profile: LocalProfile; peer: OwnerReconnectAuthenticatedPeer; workspaceId: string; title: string; store: WorkspaceSetStore;
     mesh: Pick<OwnerReconnectMesh, "invitationPayload">; ensureCurrent(): void | Promise<void> }): Promise<OwnerReconnectSourceState>
+  admitHistory: OwnerReconnectHistoryAdmission
   commit(input: { invitationId: string; profile: LocalProfile; store: WorkspaceSetStore; workspaceId: string;
     verified: VerifiedOwnerReconnectWorkspace; mesh: Pick<OwnerReconnectMesh, "validateInvitation" | "receiveInvitation">; history: OwnerReconnectHistoryReader; ensureCurrent(): void | Promise<void> }): Promise<void>
   title(workspace: unknown): string | Promise<string>
@@ -143,6 +144,7 @@ async function connectOwnerReconnect(options: Options, session: Session, invitat
     ])
     await connectBrowserOwnerReconnect({ invitation, profile, authorityView, relayUrls: browserRelayUrls(), ensureCurrent, signal: abort.signal,
       approve: request => requestOwnerConsent(options, session, request, invitation.workspaceId, ensureCurrent),
+      admitHistory: options.adapter.admitHistory,
       commit: (verified, history) => commitOwnerReconnect(options, invitation, profile, store, verified, history, ensureCurrent),
     })
     await ensureCurrent()

@@ -1,7 +1,7 @@
 import * as Automerge from "@automerge/automerge/slim"
 import { canonicalizeJson } from "../domain/identityCrypto"
 import { receivedHistoryBasisIdentity } from "./receivedHistoryBasisIdentity"
-import { WasmIdentityCrypto, WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import { WasmIdentityCrypto, type WasmStateCore, WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
 import type { RustStateCore } from "@meta-uber/mesh-replication/runtime"
 import type { WorkspaceDocumentV2 } from "../domain/model"
 import { assertWorkspaceEntityTransitions, assertWorkspaceRootTransition, assertWorkspaceTransition } from "../domain/permissions"
@@ -75,7 +75,7 @@ type CausalAdmissionStatus =
   | { type: "quarantined" | "pending"; reason: string }
 
 type AdmissionPolicy = Pick<RustStateCore, "authorizationRecordPages" | "prepareWriteEvidence"> &
-  Partial<Pick<RustStateCore, "evaluateCausalAdmissionFromFrontier" | "admitWorkspaceChangeAuthorizations">>
+  Partial<Pick<RustStateCore, "admitWorkspaceChangeAuthorizations"> & Pick<typeof WasmStateCore, "evaluateCausalAdmissionFromFrontier">>
 export type AdmissionPlan = {
   decisions: Array<{ hash: string; status: CausalAdmissionStatus }>
   verifiedAuthorizations: WorkspaceChangeAuthorization[]
@@ -131,7 +131,7 @@ function admitWorkspaceDocument(input: Omit<WorkspaceAdmissionSource, "local" | 
 export function extendAutomationAdmission(input: {
   base: Automerge.Doc<WorkspaceDocumentV2>; document: Automerge.Doc<WorkspaceDocumentV2>
   authorization: WorkspaceChangeAuthorization; authority: WorkspaceWriteAuthorityEvidence; previous: WorkspaceAdmissionResult
-}, policy: Pick<RustStateCore, "validateAuthoredAutomationChange">): WorkspaceAdmissionResult {
+}, policy: Pick<typeof WasmStateCore, "validateAuthoredAutomationChange">): WorkspaceAdmissionResult {
   const { base, document, authorization, authority, previous } = input
   if (base.id !== document.id || previous.pendingHashes.length || previous.quarantinedHashes.length ||
     canonicalizeJson([...previous.authorizedHeads].sort()) !== canonicalizeJson(Automerge.getHeads(base).sort())) {
@@ -141,7 +141,7 @@ export function extendAutomationAdmission(input: {
   // An owned Automerge command advances its backend. Keep the pre-command
   // admitted bytes rather than saving an older proxy of that advanced backend.
   const admitted = policy.validateAuthoredAutomationChange(previous.authorizedDocument, { records: [authorization],
-    snapshot: admissionSnapshot(document.id, authority, bytes), nowMs: Date.now() })
+    snapshot: admissionSnapshot(document.id, authority, bytes), nowMs: Date.now() }) as { hash: string; role: "automation" }
   const decisions = [...previous.decisions, { hash: admitted.hash, status: { type: "admitted" as const, role: admitted.role } }]
   return { authorityIdentity: previous.authorityIdentity, neededHashes: [...previous.neededHashes, admitted.hash], admittedHashes: [...previous.admittedHashes, admitted.hash],
     decisions, verifiedAuthorizations: [...previous.verifiedAuthorizations, authorization],
@@ -282,8 +282,8 @@ function extendAdmission(base: WorkspaceAdmissionBase, authority: WorkspaceWrite
   try {
     const frontier = { heads: retained.heads, changeCount: retained.decisions.length,
       containsAutomation: retained.decisions.some(decision => decision.status.type === "admitted" && decision.status.role === "automation") }
-    const result = policy.evaluateCausalAdmissionFromFrontier(frontier, { ...input, records })
-    const tail = result.plan as AdmissionPlan
+    const result = policy.evaluateCausalAdmissionFromFrontier(frontier, { ...input, records }) as { plan: AdmissionPlan; reusedChanges: number; evaluatedChanges: number }
+    const tail = result.plan
     const accepted = new Map(tail.verifiedAuthorizations.map(record => [admissionProofIdentity(record), record]))
     const verifiedAuthorizations = (input.records as WorkspaceChangeAuthorization[]).flatMap(record => {
       const key = admissionProofIdentity(record)

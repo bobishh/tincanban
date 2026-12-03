@@ -76,8 +76,10 @@ const fullAdmissionEntrances = {
     "src/product-replica/workspaceAdmission.ts": ["extendAdmission"],
   },
   evaluateCausalAdmission: {
-    "src/product-replica/workspaceHistoryImport.ts": ["importWorkspaceHistory"],
-    "vendor/meta-mesh/packages/mesh-workspace/src/ownerReconnect.ts": ["admitOwnerRecoverySnapshot"],
+    "src/product-replica/workspaceHistoryImport.ts": ["importWorkspaceHistory", "admitOwnerReconnectHistory"],
+  },
+  admitOwnerReconnectHistory: {
+    "src/app/useAppCore.ts": ["admitHistory"],
   },
   importWorkspaceHistory: {
     "src/product-replica/historicalAutomationAuthority.ts": ["admitHistoricalAutomationAuthority"],
@@ -174,6 +176,7 @@ test("Full causal admission rejects aliases, re-exports and wrappers outside its
     'export * from "./workspaceHistoryImport"',
     'function sync(input) { return importWorkspaceHistory(input, policy) }',
     'function sync(input) { return client.runWorkspaceInitialImport(input) }',
+    'async function sync(input) { return (await import("./workspaceHistoryImport")).admitOwnerReconnectHistory(input) }',
     'function sync(input) { return importIncomingWorkspaceHistory(input) }',
     'const replay = recoverStoredWorkspaceAdmission',
     'export * from "@meta-uber/mesh-transport/wasm"',
@@ -181,4 +184,10 @@ test("Full causal admission rejects aliases, re-exports and wrappers outside its
     const path = "src/sync/ordinaryWorkspaceSync.ts"
     assert.throws(() => assertFullAdmissionEntrances(path, ts.createSourceFile(path, code, ts.ScriptTarget.Latest, true)))
   }
+})
+
+test("Owner reconnect supplies admission from the application import boundary", () => {
+  const path = "src/app/useAppCore.ts"
+  const code = 'const adapter = { async admitHistory(input) { return (await import("./workspaceHistoryImport")).admitOwnerReconnectHistory(input) } }'
+  assertFullAdmissionEntrances(path, ts.createSourceFile(path, code, ts.ScriptTarget.Latest, true))
 })

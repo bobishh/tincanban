@@ -6,6 +6,7 @@ import { initializeAutomerge } from "../crdt"
 import { bootstrapIdentity, resetIdentityStorageForTest, signEnvelope, fromBase64Url } from "../domain/identity"
 import { createWorkspaceDoc } from "../test/boardFixture"
 import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
+import { WasmStateCore } from "@meta-uber/mesh-transport/wasm"
 import { importWorkspaceHistory } from "../product-replica/workspaceHistoryImport"
 import type { IncomingAuthorizationBundle } from "../product-replica/workspaceAdmission"
 import { liveAutomergeWorkspaceSync, workspaceSet } from "./workspaceSet"
@@ -67,7 +68,7 @@ async function fixture(corruption?: "missing" | "forged", ensureCurrent?: () => 
   const merge = vi.fn(async () => {})
   const validate = vi.fn(async (id: string, bytes: Uint8Array, proof: unknown) => {
     const result = importWorkspaceHistory({ workspaceId: id, remote: bytes,
-      authorization: proof as IncomingAuthorizationBundle, knownAuthority: null, now: Date.now() }, meshRustRuntime().state)
+      authorization: proof as IncomingAuthorizationBundle, knownAuthority: null, now: Date.now() }, WasmStateCore)
     if (result.quarantinedHashes.length || result.pendingHashes.length) throw new Error("Owner offer contains changes outside authorized projection")
     expect(result.admittedHashes).toHaveLength(100)
   })
