@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest"
-import { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import type { PeerHistoryObjectReader } from "./workspaceSetHistory"
 const mocks = vi.hoisted(() => ({ verify: vi.fn() }))
 vi.mock("./peerHistoryBaselineReceiver", () => ({ verifyPeerReceivedHistoryBaseline: mocks.verify }))

@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs"
-import { resolve } from "node:path"
 import { initializePolicyBrowserRuntime } from "./iroh"
 import { installPairingCodec } from "@meta-uber/mesh-pairing"
 import { installMeshRustRuntime } from "@meta-uber/mesh-replication/runtime"
@@ -19,8 +18,8 @@ import {
   WasmMeshAuthenticatedSessions,
   WasmPairingCodec,
   WasmStateCore,
-} from "@meta-uber/mesh-transport/wasm"
-const wasm = readFileSync(resolve(process.cwd(), "vendor/meta-mesh/packages/mesh-transport/wasm/policy/meta_mesh_policy_bg.wasm"))
+} from "./vendor/browser-policy/tincanban_browser_policy.js"
+const wasm = readFileSync(new URL("./vendor/browser-policy/tincanban_browser_policy_bg.wasm", import.meta.url))
 initSync({ module: wasm })
 
 installMeshRustRuntime({

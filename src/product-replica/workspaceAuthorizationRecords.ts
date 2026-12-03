@@ -1,5 +1,5 @@
 import type { WorkspaceAuthority, WorkspaceMemberGrant } from "@meta-uber/mesh-workspace"
-import type { WasmIdentityCrypto } from "@meta-uber/mesh-transport/wasm"
+import type { WasmIdentityCrypto } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { canonicalizeJson, type SignedEnvelope } from "../domain/identityCrypto"
 import type { DeviceCertificate } from "../domain/model"
 import type { RustyAutomationOperationEvidence } from "@meta-uber/mesh-replication/rusty-automation-credentials"

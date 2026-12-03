@@ -1,4 +1,4 @@
-import type { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import type { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 
 /** Shared bounded accounting before fetching the next predecessor; no whole-chain allocation first. */
 export class HistoryAncestorBudget {

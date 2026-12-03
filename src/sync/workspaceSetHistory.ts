@@ -3,7 +3,7 @@ import { readPeerHistoryBaseline, readPeerHistoryDocument, readPeerHistoryObject
   parsePeerHistoryDocumentRead, parsePeerHistoryObjectRead, respondToPeerHistoryBaselineRead,
   respondToPeerHistoryDocumentRead, respondToPeerHistoryObjectRead, type PeerHistoryDocumentRequest,
   type PeerHistoryObjectBinding, retryPeerHistoryStream } from "./peerHistoryTransport"
-import type { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import type { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 
 export type PeerHistoryBaselineDescriptor = { version: 1; sourceKind: "authenticated-peer-plaintext"; signedJson: string;
   baselineId: string; documentDigest: string; documentLength: number }

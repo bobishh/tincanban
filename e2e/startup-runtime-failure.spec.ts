@@ -1,7 +1,7 @@
 import { expect, test } from "./support/coverage"
 
 test("Given the Rust policy runtime request fails, when tincanban opens, then it identifies the runtime rather than local data", async ({ page }) => {
-  await page.route(/\/meta_mesh_policy_bg(?:-[\w-]+)?\.wasm(?:\?.*)?$/, route => route.abort("failed"))
+  await page.route(/\/tincanban_browser_policy_bg(?:-[\w-]+)?\.wasm(?:\?.*)?$/, route => route.abort("failed"))
 
   await page.goto("/")
 

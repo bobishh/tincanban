@@ -1,4 +1,4 @@
-import { WasmStateCore } from "@meta-uber/mesh-transport/wasm"
+import { WasmStateCore } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { afterEach, expect, it, vi } from "vitest"
 import type { AccessWorkerRequest } from "./workspaceAccess"
 const stages = vi.hoisted(() => [] as string[])

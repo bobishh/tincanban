@@ -26,6 +26,7 @@ if (component === 'frontend') {
   config = JSON.parse(readFileSync('workers/automation/wrangler.jsonc', 'utf8'));
   config.main = 'bundle/index.js'; config.no_bundle = true;
   config.base_dir = 'bundle'; config.find_additional_modules = true;
+  delete config.alias;
 }
 delete config.$schema;
 writeFileSync(join(destination, 'wrangler.json'), JSON.stringify(config));

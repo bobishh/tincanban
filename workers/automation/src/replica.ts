@@ -5,8 +5,8 @@ import { workspaceChatRoomId } from "../../../src/domain/workspaceChatRoom";
 import * as Automerge from "@automerge/automerge/slim";
 import type { Context } from "@opentelemetry/api";
 import automergeWasm from "@automerge/automerge/automerge.wasm";
-import wasmModule from "../../../vendor/meta-mesh/packages/mesh-transport/wasm/policy/meta_mesh_policy_bg.wasm";
-import { initSync, WasmStateCore, type WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm";
+import wasmModule from "../../../src/vendor/browser-policy/tincanban_browser_policy_bg.wasm";
+import { initSync, WasmStateCore, WasmTincanbanAdmission, type WasmVerifiedReceivedHistoryBaseline } from "../../../src/vendor/browser-policy/tincanban_browser_policy.js";
 import { computeWorkspaceAdmission, type IncomingAuthorizationBundle, type WorkspaceAdmissionResult, type WorkspaceWriteAuthorityEvidence,
   mergeAttachmentLocators, parseAttachmentLocators, readWorkspaceReplicaSnapshot, prepareWorkspaceReplicaDelta, type WorkspaceDeltaBase,
   type WorkspaceAdmissionSource,
@@ -1757,7 +1757,7 @@ export class AutomationReplica {
     const candidateRaw = encodeBlindBytes(Automerge.save(document));
     const result = extendAutomationAdmission({ base: previousDocument, document,
       authorization: nextAuthorizations.find(record => record.signed.signature === signed.signature)!,
-      authority: this.authority, previous: this.admission() }, WasmStateCore);
+      authority: this.authority, previous: this.admission() }, WasmTincanbanAdmission);
     if (result.quarantinedHashes.includes(changeHash) || result.pendingHashes.includes(changeHash) || !result.admittedHashes.includes(changeHash)) {
       const decision = result.decisions.find(value => value.hash === changeHash);
       throw new Error(`Rust rejected the scoped automation change: ${JSON.stringify(decision?.status ?? "missing-admission")}`);
@@ -1956,7 +1956,7 @@ export class AutomationReplica {
 
   private async refreshAdmissionCheckpoint(): Promise<void> {
     const cached = this.cachedAdmission();
-    this.sealedAdmission = cached && await sealReplicaAdmission(WasmStateCore.causalAdmissionPolicyId(),
+    this.sealedAdmission = cached && await sealReplicaAdmission(WasmTincanbanAdmission.causalAdmissionPolicyId(),
       this.profile, this.admissionEvidence(), cached.result);
   }
 
@@ -1979,7 +1979,7 @@ function replicaAdmissionEvidence(value: Pick<SerializedReplica, "workspaceId" |
 type StoredReplicaAdmission = WorkspaceAdmissionResult & { retainedUsage?: ActiveHistoryUsage };
 
 async function openStoredReplicaAdmission(value: SerializedReplica, profile: LocalProfile): Promise<StoredReplicaAdmission | undefined> {
-  const classification = await openReplicaAdmission(WasmStateCore.causalAdmissionPolicyId(), profile,
+  const classification = await openReplicaAdmission(WasmTincanbanAdmission.causalAdmissionPolicyId(), profile,
     replicaAdmissionEvidence(value, profile, value.admissionCache?.payload.version === 1), value.admissionCache);
   if (!classification) return;
   const bytes = decodeBlindBytes(value.rawDocument);

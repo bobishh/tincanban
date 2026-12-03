@@ -1,15 +1,23 @@
 import { defineConfig } from "vitest/config"
 import vue from "@vitejs/plugin-vue"
+import { browserPolicyAlias } from "./scripts/browser-policy-alias.mjs"
 
 export default defineConfig({
-  plugins: [vue()],
   test: {
-    // Workspace packages are tested from vendor/meta-mesh/packages. Their npm
-    // workspace symlinks under nested node_modules point at the same files and
-    // otherwise make Vitest execute the vendored suite twice.
-    exclude: [".codex-artifacts/**", "e2e/**", "tmp/**", "workers/**", "services/**", "scripts/**/*.test.mjs", "**/*.native.test.ts",
-      "vendor/meta-mesh/packages/mesh-identity/src/serviceLoginCli.integration.test.ts", "**/node_modules/**"],
-    setupFiles: ["./src/testSetup.ts"],
+    projects: [
+      {
+        plugins: [vue()],
+        resolve: { alias: [browserPolicyAlias] },
+        test: { name: "tincanban", include: ["{src,verification}/**/*.test.ts"],
+          exclude: ["**/*.native.test.ts"], setupFiles: ["./src/testSetup.ts"] },
+      },
+      {
+        extends: "./vendor/meta-mesh/vitest.config.ts",
+        root: "./vendor/meta-mesh",
+        test: { name: "meta-mesh", include: ["packages/**/*.test.ts"],
+          exclude: ["**/*.native.test.ts", "**/serviceLoginCli.integration.test.ts", "**/node_modules/**"] },
+      },
+    ],
     coverage: {
       provider: "v8",
       reportsDirectory: "coverage/unit",

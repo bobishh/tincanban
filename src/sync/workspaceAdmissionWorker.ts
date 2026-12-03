@@ -1,4 +1,4 @@
-import policyInit, { WasmStateCore } from "@meta-uber/mesh-transport/wasm"
+import policyInit, { WasmStateCore } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { initializeAutomerge } from "../crdt"
 import { computeWorkspaceAdmission } from "../product-replica"
 import { importWorkspaceHistory } from "../product-replica/workspaceHistoryImport"

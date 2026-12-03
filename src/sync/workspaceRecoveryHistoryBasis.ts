@@ -1,6 +1,6 @@
 import type { StoredReceivedHistoryBaseline, StoredWorkspaceSnapshot } from "../storageJournal"
 import type { WorkspaceRecoveryJournal } from "./workspaceHistoryRecoveryDecode"
-import type { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import type { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 
 function retainedBasis(journal: WorkspaceRecoveryJournal, workspaceId: string, baselineId: string): StoredReceivedHistoryBaseline | undefined {
   const matches = journal.receivedBaselines.filter(row => row.value && typeof row.value === "object" &&

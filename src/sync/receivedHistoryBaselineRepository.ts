@@ -1,5 +1,5 @@
 import * as Automerge from "@automerge/automerge/slim"
-import type { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import type { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { canonicalizeJson } from "@meta-uber/mesh-identity"
 import { toBase64Url } from "../domain/identity"
 import type { WireHistoryBaseline } from "../product-replica"

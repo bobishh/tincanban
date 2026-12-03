@@ -1,4 +1,4 @@
-import { WasmStateCore } from "@meta-uber/mesh-transport/wasm"
+import { WasmStateCore } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import type { AccessWorkerRequest } from "./workspaceAccessInput"
 import { diagnoseStartupStep } from "./startupDiagnostics"
 import type { WorkspaceRole } from "../domain/permissions"

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 const verifyBaseline = vi.hoisted(() => vi.fn())
-vi.mock("@meta-uber/mesh-transport/wasm", () => ({
+vi.mock("../vendor/browser-policy/tincanban_browser_policy.js", () => ({
   WasmStateCore: { verifyOwnerAttestedHistoryBaseline: verifyBaseline },
   WasmVerifiedReceivedHistoryBaseline: class WasmVerifiedReceivedHistoryBaseline {},
 }))

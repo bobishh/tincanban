@@ -46,6 +46,9 @@
     "enabled": true,
     "head_sampling_rate": 1
   },
+  "alias": {
+    "@meta-uber/mesh-transport/wasm": "../../src/vendor/browser-policy/tincanban_browser_policy.js"
+  },
   "rules": [
     {
       "type": "CompiledWasm",

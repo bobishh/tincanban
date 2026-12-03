@@ -1,4 +1,4 @@
-import type { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import type { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { fromBase64Url } from "../domain/identity"
 import { capturePeerHistoryBaselineDescriptor, type PeerHistoryBaselineDescriptor } from "./workspaceSetHistory"
 import { verifyPeerReceivedHistoryBaseline } from "./peerHistoryBaselineReceiver"

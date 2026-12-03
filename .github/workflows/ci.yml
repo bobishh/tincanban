@@ -60,7 +60,7 @@ jobs:
       - name: Verify Ubuntu mirror rewrite fixtures
         run: bash scripts/use-primary-ubuntu-mirror.test.sh
       - name: Verify Match receive mutation contract
-        run: MATCH_ROOT="$GITHUB_WORKSPACE" python3 vendor/meta-mesh/formal/check_match_mutations.py
+        run: python3 scripts/check-receive-mutation.py
       - run: npm run verify:policy
       - run: npm run quality
       - name: Verify independent replica import boundaries

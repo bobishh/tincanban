@@ -1,4 +1,4 @@
-import type { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import type { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { decodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
 
 /** A repeated identical attestation is an active-tail merge, never a new child baseline or coverage assertion. */

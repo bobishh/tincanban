@@ -1,4 +1,4 @@
-import init, { WasmMeshScopeRuntime } from "@meta-uber/mesh-transport/wasm"
+import init, { WasmMeshScopeRuntime } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { initializeAutomerge } from "../crdt"
 import { assertScopeDocument } from "./meshScopeDocument"
 import { scopeMethods, type ScopeRequest, type ScopeResponse } from "./meshScopeProtocol"

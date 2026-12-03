@@ -1,6 +1,6 @@
 import type { HistoryStorageBinding } from "../storageJournalRecords"
 import * as Automerge from "@automerge/automerge/slim"
-import { WasmStateCore, type WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import { WasmStateCore, type WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { captureEncryptedArchiveObject, type EncryptedArchiveObject } from "@meta-uber/mesh-replication/history-archive-crypto"
 import { canonicalizeJson, fromBase64Url, sha256Base64Url, toBase64Url } from "../domain/identity"
 import type { WorkspaceDocumentV2 } from "../domain/model"

@@ -5,7 +5,7 @@ import worker, { type WorkerEnv } from "../src/index";
 import { receiptAi } from "./receiptFixture";
 import * as Automerge from "@automerge/automerge/slim";
 import automergeWasm from "@automerge/automerge/automerge.wasm";
-import { initSync, WasmStateCore } from "@meta-uber/mesh-transport/wasm";
+import { initSync, WasmTincanbanAdmission } from "../../../src/vendor/browser-policy/tincanban_browser_policy.js";
 import { canonicalizeJson, createLocalRootIdentityAuthorityView, emptyIdentityProfileState, profileFromIdentitySeedForDevice, signEnvelope } from "../../../vendor/meta-mesh/packages/mesh-identity/src/index";
 import { createWorkspaceDoc } from "../../../src/test/boardFixture";
 import { createAutomationWorkspaceGrant } from "../../../src/domain/proofs";
@@ -1701,7 +1701,7 @@ it("Given an expired participant, when standing access replaces its contract, th
     });
     await expect(AutomationReplica.restore(stored, actor, async () => {})).rejects.toThrow(/expired/i);
     const transport = capturedRuntimeTransport();
-    const fullAdmission = vi.spyOn(WasmStateCore, "evaluateCausalAdmission");
+    const fullAdmission = vi.spyOn(WasmTincanbanAdmission, "evaluateCausalAdmission");
     const upgraded = await AutomationReplica.renew(stored, { ...data.packet, blind, grant, definition, initial, transport }, actor,
       "https://automation.example.test").finally(() => {
       const calls = fullAdmission.mock.calls.length;
@@ -1899,7 +1899,7 @@ it("Given an admission seal from an older deployment, when the owner explicitly 
     classification: { decisions: legacy.admissionCache.payload.classification.decisions },
   }, automation.device.deviceId);
   const persisted = vi.fn<(state: string) => Promise<void>>(async () => {});
-  const fullAdmission = vi.spyOn(WasmStateCore, "evaluateCausalAdmission");
+  const fullAdmission = vi.spyOn(WasmTincanbanAdmission, "evaluateCausalAdmission");
   try {
     await expect(AutomationReplica.inspectForManagement(JSON.stringify(legacy), automation, persisted)).rejects.toThrow(/checkpoint requires recovery/);
     expect(fullAdmission).not.toHaveBeenCalled();
@@ -1939,7 +1939,7 @@ it("Given intact expired management history, When inspecting it, Then authorize 
   try {
     await expect(AutomationReplica.restore(serialized, data.automation, persist, transport)).rejects.toThrow(/expired/i);
     expect(captured.admissionCache).toBeDefined();
-    const fullAdmission = vi.spyOn(WasmStateCore, "evaluateCausalAdmission");
+    const fullAdmission = vi.spyOn(WasmTincanbanAdmission, "evaluateCausalAdmission");
     const inspector = await AutomationReplica.inspectForManagement(serialized, data.automation, persist, transport)
       .finally(() => {
         const calls = fullAdmission.mock.calls.length;
@@ -2272,7 +2272,7 @@ it("Given a newly authored and admitted Lead, when its controls and candidates a
   const data = await typedFixture();
   const replica = await AutomationReplica.activate(data.packet, data.automation);
   const created = await replica.createLead("admitted-lead", { company: "Example GmbH", role: "Senior Engineer" }, {});
-  const admission = vi.spyOn(WasmStateCore, "evaluateCausalAdmission").mockImplementation(() => { throw new Error("Duplicate admission exhausted CPU budget"); });
+  const admission = vi.spyOn(WasmTincanbanAdmission, "evaluateCausalAdmission").mockImplementation(() => { throw new Error("Duplicate admission exhausted CPU budget"); });
   try {
     expect(replica.controlForRuntime().state).toBe("active");
     expect(replica.candidates().find(card => card.cardId === created.cardId)?.columnId).toBe(data.packet.bindings.columns.lead);
@@ -2285,7 +2285,7 @@ it("Given a newly authored and admitted Lead, when its controls and candidates a
 it("Given durably admitted evidence, when a fresh request restores the same replica, then reuse verification without replay and still enforce grant expiry", async () => {
   const data = await typedFixture();
   const replica = await AutomationReplica.activate(data.packet, data.automation);
-  const admission = vi.spyOn(WasmStateCore, "evaluateCausalAdmission").mockImplementation(() => {
+  const admission = vi.spyOn(WasmTincanbanAdmission, "evaluateCausalAdmission").mockImplementation(() => {
     throw new Error("Unchanged durable evidence was replayed");
   });
   const persisted: string[] = [];
@@ -2314,10 +2314,10 @@ it.each(["document", "authority", "proof", "classification", "device key", "poli
   if (field === "proof") state.authorizations[0].signed.signature = "A".repeat(86);
   if (field === "classification") state.admissionCache.payload.classification.decisions[0].status.role = "visitor";
   if (field === "malformed classification") state.admissionCache.payload.classification.decisions[0] = null;
-  const policy = field === "policy" ? vi.spyOn(WasmStateCore, "causalAdmissionPolicyId").mockReturnValue("changed-policy") : undefined;
+  const policy = field === "policy" ? vi.spyOn(WasmTincanbanAdmission, "causalAdmissionPolicyId").mockReturnValue("changed-policy") : undefined;
   const profile = field === "device key" ? { ...data.automation,
     device: { ...data.automation.device, publicKey: "A".repeat(43) } } : data.automation;
-  const admission = vi.spyOn(WasmStateCore, "evaluateCausalAdmission").mockImplementation(() => { throw new Error("Full verification required"); });
+  const admission = vi.spyOn(WasmTincanbanAdmission, "evaluateCausalAdmission").mockImplementation(() => { throw new Error("Full verification required"); });
   try {
     await expect(AutomationReplica.restore(JSON.stringify(state), profile, async () => {})).rejects.toThrow(/checkpoint requires recovery/i);
     expect(admission).not.toHaveBeenCalled();
@@ -2327,7 +2327,7 @@ it.each(["document", "authority", "proof", "classification", "device key", "poli
 it("Given admitted automation history, when one local command creates and moves a card, then verify each new change without replaying earlier history", async () => {
   const data = await typedFixture();
   const replica = await AutomationReplica.activate(data.packet, data.automation);
-  const admission = vi.spyOn(WasmStateCore, "evaluateCausalAdmission").mockImplementation(() => {
+  const admission = vi.spyOn(WasmTincanbanAdmission, "evaluateCausalAdmission").mockImplementation(() => {
     throw new Error("Local command replayed admitted history");
   });
   try {
@@ -2349,7 +2349,7 @@ it("Given admitted automation history, when one local command creates and moves 
 it("Given already verified workspace evidence, when controls are checked repeatedly, then reuse the admitted control and still reject expired grants", async () => {
   const data = await typedFixture();
   const replica = await AutomationReplica.activate(data.packet, data.automation);
-  const admission = vi.spyOn(WasmStateCore, "evaluateCausalAdmission").mockImplementation(() => { throw new Error("Admission CPU budget exhausted"); });
+  const admission = vi.spyOn(WasmTincanbanAdmission, "evaluateCausalAdmission").mockImplementation(() => { throw new Error("Admission CPU budget exhausted"); });
   const open = vi.spyOn(replica as unknown as { admittedDocument(): Automerge.Doc<WorkspaceDocumentV2> }, "admittedDocument");
   try {
     const control = replica.controlForRuntime();
@@ -2854,7 +2854,7 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
       };
       const saved: string[] = [];
       const receiver = await AutomationReplica.restore(active.serialize(), data.automation, async value => { saved.push(value); }, transport);
-      const admit = vi.spyOn(WasmStateCore, "evaluateCausalAdmission");
+      const admit = vi.spyOn(WasmTincanbanAdmission, "evaluateCausalAdmission");
       try {
         await receiver.sync();
         expect(receiver.candidates()).toContainEqual(expect.objectContaining({ company: "Delta owner", role: "Engineer" }));

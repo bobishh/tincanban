@@ -30,7 +30,7 @@ beforeAll(async () => {
 
 import { receivePeerBrowserHistoryBaseline } from "./browserPeerHistoryBaselineReceive"
 import type { PeerHistoryObjectReader } from "./workspaceSet"
-import { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 
 function opaque(id: string, sourceHeads: string[], archive?: HistoryCatalogue) {
   const value = Object.create(WasmVerifiedReceivedHistoryBaseline.prototype) as WasmVerifiedReceivedHistoryBaseline

@@ -2,7 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest"
 import { sha256Base64Url, toBase64Url } from "../domain/identity"
 import type { WorkspaceSetStore } from "./workspaceSet"
 import { createEnrollmentHistoryReader } from "./enrollmentHistoryReader"
-import { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 
 const workspaceId = "board-1"
 const remoteDeviceId = "host-device"

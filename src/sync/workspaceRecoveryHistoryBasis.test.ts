@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest"
 import type { StoredReceivedHistoryBaseline, StoredWorkspaceSnapshot } from "../storageJournal"
 import type { WorkspaceRecoveryJournal } from "./workspaceHistoryRecoveryDecode"
 import { recoverySnapshotHistoryBasis, verifyRecoveryHistoryLineage } from "./workspaceRecoveryHistoryBasis"
-import type { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import type { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 
 const firstId = "A".repeat(43), secondId = "B".repeat(43), siblingId = "C".repeat(43)
 function source(baselineId: string, state: StoredReceivedHistoryBaseline["state"] = "active") {

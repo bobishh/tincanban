@@ -6,7 +6,7 @@ import { workspaceProofTransfer, exportWorkspaceProofs } from "./workspaceProofT
 import { safeDiagnostic } from "./safeDiagnostic"
 import type { BlobDescriptor } from "@meta-uber/mesh-blob"
 import type { DuplexStream, SyncConnection } from "./transport"
-import { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import type { PeerHistoryDocumentRequest, PeerHistoryObjectBinding } from "./peerHistoryTransport"
 import { capturePeerHistoryBaselineDescriptor, createPeerHistoryHandlers,
   type PeerHistoryBaselineDescriptor, type PeerHistoryObjectReader } from "./workspaceSetHistory"

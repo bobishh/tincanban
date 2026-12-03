@@ -1,6 +1,6 @@
 import { load, free, getChangesMetaSince, getHeads } from "@automerge/automerge/slim"
-import { WasmStateCore, type WasmVerifiedHistoryArchiveCapture, type WasmVerifiedHistoryRebase,
-  type WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import { WasmTincanbanAdmission, type WasmVerifiedHistoryArchiveCapture, type WasmVerifiedHistoryRebase,
+  type WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { captureIdentityProfile, canonicalizeJson } from "../domain/identity"
 import { signingEvidence } from "../domain/signingContext"
 import { workspaceEntityMap } from "../domain/model"
@@ -69,7 +69,9 @@ export function prepareNativeCapture(source: NativeHistorySource, signer: Histor
   const previousPayload = nativeBaselinePayload(previous), previousBaselineId = previousPayload?.baselineId ?? null
   if (previous && (typeof previousBaselineId !== "string" || !Number.isSafeInteger(previousPayload?.historyEpoch))) throw new Error("Previous history baseline does not match its Native-verified basis")
   const historyEpoch = previous ? (previousPayload!.historyEpoch as number) + 1 : 1
-  const preparation = previous ? WasmStateCore.prepareWorkspaceHistoryFromBasis(source, signer, previous) : WasmStateCore.prepareWorkspaceHistory(source, signer)
+  const preparation = previous
+    ? WasmTincanbanAdmission.prepareWorkspaceHistoryFromBasis(source, signer, previous)
+    : WasmTincanbanAdmission.prepareWorkspaceHistory(source, signer)
   let capture: WasmVerifiedHistoryArchiveCapture | undefined
   try {
     capture = preparation.captureOriginals(historyEpoch, controlJson, authorizationJson, workspaceEntityMap) as WasmVerifiedHistoryArchiveCapture

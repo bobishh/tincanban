@@ -1,4 +1,4 @@
-import { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { canonicalizeJson } from "@meta-uber/mesh-identity"
 import { decodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
 import { parseWireHistoryBaseline, type WireHistoryBaseline } from "../product-replica"

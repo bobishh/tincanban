@@ -1,6 +1,8 @@
 import { expect, test, type Page } from "./support/coverage"
 
 const transportAsset = /\/meta_mesh_bg(?:-[\w-]+)?\.wasm(?:\?|$)/
+const policyAsset = /\/tincanban_browser_policy_bg(?:-[\w-]+)?\.wasm(?:\?|$)/
+const sdkPolicyAsset = /\/meta_mesh_policy_bg(?:-[\w-]+)?\.wasm(?:\?|$)/
 
 async function createBoard(page: Page) {
   await page.getByRole("button", { name: "Open workspaces" }).click()
@@ -23,7 +25,11 @@ async function createItem(page: Page, title: string) {
 
 test("Given persisted authorized local data, when transport assets are unavailable, then the board opens and local edits survive reload without transport requests", async ({ page }) => {
   const transportRequests: string[] = []
-  page.on("request", request => { if (transportAsset.test(request.url())) transportRequests.push(request.url()) })
+  const policyRequests = new Set<string>()
+  page.on("request", request => {
+    if (transportAsset.test(request.url())) transportRequests.push(request.url())
+    if (policyAsset.test(request.url()) || sdkPolicyAsset.test(request.url())) policyRequests.add(request.url())
+  })
   await page.route(transportAsset, route => route.abort("failed"))
   await page.goto("/")
   await createBoard(page)
@@ -38,6 +44,8 @@ test("Given persisted authorized local data, when transport assets are unavailab
   await page.reload()
   await expect(page.getByRole("button", { name: "Open After reload", exact: true })).toBeVisible()
   expect(transportRequests).toEqual([])
+  expect([...policyRequests]).toHaveLength(1)
+  expect([...policyRequests][0]).toMatch(policyAsset)
 })
 
 test("Given unavailable transport, when invitation creation fails, then local edits remain usable and retry can create an invitation", async ({ page }) => {
@@ -60,7 +68,7 @@ test("Given unavailable transport, when invitation creation fails, then local ed
 })
 
 test("Given unavailable policy WASM, when startup runs, then local access stays blocked with an explicit runtime error", async ({ page }) => {
-  await page.route(/\/meta_mesh_policy_bg(?:-[\w-]+)?\.wasm(?:\?|$)/, route => route.abort("failed"))
+  await page.route(policyAsset, route => route.abort("failed"))
   await page.goto("/")
   await expect(page.getByRole("alert")).toContainText("Could not load tincanban’s local runtime.")
   await expect(page.getByRole("button", { name: /Add item to/ })).toHaveCount(0)

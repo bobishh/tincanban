@@ -4,6 +4,7 @@ import globals from "globals";
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
+  { ignores: ["src/vendor/browser-policy/**"] },
   {
     linterOptions: { reportUnusedDisableDirectives: "error" },
     ignores: [

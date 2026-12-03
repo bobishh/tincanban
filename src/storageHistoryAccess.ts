@@ -1,4 +1,4 @@
-import type { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import type { WasmVerifiedReceivedHistoryBaseline } from "./vendor/browser-policy/tincanban_browser_policy.js"
 import { StorageDeltaAccess } from "./storageDeltaAccess"
 import { openWorkspaceJournal, readWorkspaceBasisSnapshot, requestResult, transactionDone,
   type StoredHistoryProgress, type StoredWorkspaceSnapshot } from "./storageJournal"
@@ -14,7 +14,7 @@ function sameBytes(left: Uint8Array | undefined, right: Uint8Array) {
 }
 
 async function captureNativeHistory(value: unknown): Promise<CapturedHistory> {
-  const { WasmVerifiedReceivedHistoryBaseline } = await import("@meta-uber/mesh-transport/wasm")
+  const { WasmVerifiedReceivedHistoryBaseline } = await import("./vendor/browser-policy/tincanban_browser_policy.js")
   if (!(value instanceof WasmVerifiedReceivedHistoryBaseline)) throw new Error("Received history requires a Native-verified baseline")
   const signedJson = value.originalJson(), bytes = value.document()
   const envelope = value.envelope() as { payload?: { workspaceId?: unknown; baselineId?: unknown } }

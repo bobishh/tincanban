@@ -3,6 +3,7 @@ import vue from "@vitejs/plugin-vue"
 import { execFileSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { deploymentBrowserClient } from "./scripts/deployment-browser-client.mjs"
+import { browserPolicyAlias } from "./scripts/browser-policy-alias.mjs"
 
 // Co-locate the existing eager workspace graph without pulling in lazy dependencies.
 const workspaceCoreModules = new Set([
@@ -88,7 +89,7 @@ export default defineConfig(({ command }) => ({
   },
   worker: { format: "es" },
   resolve: {
-    alias: [{
+    alias: [browserPolicyAlias, {
       find: /^@automerge\/automerge$/,
       replacement: fileURLToPath(new URL("./node_modules/@automerge/automerge/dist/mjs/entrypoints/fullfat_base64.js", import.meta.url)),
     }],

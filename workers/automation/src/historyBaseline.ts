@@ -1,4 +1,4 @@
-import { WasmStateCore, type WasmVerifiedReceivedHistoryBaseline } from '@meta-uber/mesh-transport/wasm';
+import { WasmStateCore, type WasmVerifiedReceivedHistoryBaseline } from '../../../src/vendor/browser-policy/tincanban_browser_policy.js';
 import { decodeBlindBytes, encodeBlindBytes } from '@meta-uber/mesh-replication/rusty-replica';
 import { legacyHistoryReader, parseWorkspaceHistorySnapshot, verifyOwnerHistorySnapshot,
   type BlindReplicaConfig, type HistoryBaselineFetchPort, type OwnerHistorySnapshot, type WireHistoryBaseline } from '../../../src/product-replica';

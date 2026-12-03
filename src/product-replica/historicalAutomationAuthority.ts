@@ -1,5 +1,5 @@
 import * as Automerge from "@automerge/automerge/slim"
-import { WasmStateCore, type WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import { WasmStateCore, type WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import type { WorkspaceDocumentV2 } from "../domain/model"
 import { importWorkspaceHistory } from "./workspaceHistoryImport"
 import type { IncomingAuthorizationBundle, WorkspaceWriteAuthorityEvidence } from "./workspaceAdmission"

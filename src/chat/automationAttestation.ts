@@ -1,4 +1,4 @@
-import { WasmStateCore } from "@meta-uber/mesh-transport/wasm"
+import { WasmStateCore } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import type { WorkspaceAuthority } from "../sync/meshRecords"
 import type { ChatAuthority, ChatRecord } from "./records"
 

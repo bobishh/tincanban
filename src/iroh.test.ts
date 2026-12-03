@@ -6,6 +6,10 @@ import { BrowserNode, WasmBlobEngine, WasmGossipEngine, browserTransportDebugLog
 import { startIrohBrowserNode, WasmPairingCodec } from "./iroh"
 import { fileReferenceSchema } from "./domain/entitySchemas"
 
+// Node identity tests need no reachable relay.
+const loopbackRelays = ["http://127.0.0.1:1"]
+vi.mock("./browserRelaySettings", () => ({ browserRelayUrls: () => loopbackRelays }))
+
 // Ensure WASM is initialized for Node environment
 const wasmPath = resolve(__dirname, "../vendor/meta-mesh/packages/mesh-transport/transport-wasm/meta_mesh_bg.wasm")
 const wasmBytes = readFileSync(wasmPath)
@@ -91,8 +95,8 @@ describe("Iroh persistent node secret support", () => {
     await expect(BrowserNode.start(undefined, [])).rejects.toThrow(/allowlist cannot be empty/)
   })
 
-  it("BrowserNode.start directly accepts a 32-byte secret and retains no-arg compatibility", async () => {
-    const defaultNode = await BrowserNode.start()
+  it("Given a loopback relay, when starting a browser node, then generate an identity or use the supplied 32-byte secret", async () => {
+    const defaultNode = await BrowserNode.start(undefined, loopbackRelays)
     try {
       expect(defaultNode.endpointId.length).toBe(64)
     } finally {
@@ -101,7 +105,7 @@ describe("Iroh persistent node secret support", () => {
 
     const secret = new Uint8Array(32)
     secret[0] = 7
-    const customNode = await BrowserNode.start(secret)
+    const customNode = await BrowserNode.start(secret, loopbackRelays)
     try {
       expect(customNode.endpointId.length).toBe(64)
     } finally {
@@ -222,8 +226,8 @@ describe("policy initialization recovery", () => {
     } finally { vi.unstubAllGlobals() }
 
     // Node preloads the same policy binary that the browser downloads.
-    const policy = await import("@meta-uber/mesh-transport/wasm")
-    policy.initSync({ module: readFileSync(resolve(__dirname, "../vendor/meta-mesh/packages/mesh-transport/wasm/policy/meta_mesh_policy_bg.wasm")) })
+    const policy = await import("./vendor/browser-policy/tincanban_browser_policy.js")
+    policy.initSync({ module: readFileSync(resolve(__dirname, "./vendor/browser-policy/tincanban_browser_policy_bg.wasm")) })
     await expect(runtime.initializePolicyBrowserRuntime()).resolves.toBeUndefined()
     const { meshRustRuntime } = await import("@meta-uber/mesh-replication/runtime")
     const installed = meshRustRuntime()

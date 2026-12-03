@@ -12,8 +12,10 @@ Match address.
 
 ## Run locally
 
-Requires Git and Node.js 22.12 or newer on the Node 22, 24, or 26+ lines. The
-pinned MetaMesh submodule includes browser JavaScript and WebAssembly.
+Requires Git and Node.js 22.12 or newer on the Node 22, 24, or 26+ lines.
+Tincanban includes a browser policy built from its content rules and the pinned
+MetaMesh verification code. To regenerate it, run `sh scripts/build-browser-policy.sh`
+with Rust 1.98.0, the `wasm32-unknown-unknown` target, and `wasm-bindgen-cli` 0.2.118.
 
 ```sh
 git clone --recurse-submodules https://github.com/bobishh/tincanban.git

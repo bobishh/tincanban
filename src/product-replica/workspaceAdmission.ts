@@ -1,7 +1,7 @@
 import * as Automerge from "@automerge/automerge/slim"
 import { canonicalizeJson } from "../domain/identityCrypto"
 import { receivedHistoryBasisIdentity } from "./receivedHistoryBasisIdentity"
-import { WasmIdentityCrypto, type WasmStateCore, WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import { WasmIdentityCrypto, WasmTincanbanAdmission, WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import type { RustStateCore } from "@meta-uber/mesh-replication/runtime"
 import type { WorkspaceDocumentV2 } from "../domain/model"
 import { assertWorkspaceEntityTransitions, assertWorkspaceRootTransition, assertWorkspaceTransition } from "../domain/permissions"
@@ -75,7 +75,7 @@ type CausalAdmissionStatus =
   | { type: "quarantined" | "pending"; reason: string }
 
 type AdmissionPolicy = Pick<RustStateCore, "authorizationRecordPages" | "prepareWriteEvidence"> &
-  Partial<Pick<RustStateCore, "admitWorkspaceChangeAuthorizations"> & Pick<typeof WasmStateCore, "evaluateCausalAdmissionFromFrontier">>
+  Partial<Pick<RustStateCore, "admitWorkspaceChangeAuthorizations"> & Pick<typeof WasmTincanbanAdmission, "evaluateCausalAdmissionFromFrontier">>
 export type AdmissionPlan = {
   decisions: Array<{ hash: string; status: CausalAdmissionStatus }>
   verifiedAuthorizations: WorkspaceChangeAuthorization[]
@@ -131,7 +131,7 @@ function admitWorkspaceDocument(input: Omit<WorkspaceAdmissionSource, "local" | 
 export function extendAutomationAdmission(input: {
   base: Automerge.Doc<WorkspaceDocumentV2>; document: Automerge.Doc<WorkspaceDocumentV2>
   authorization: WorkspaceChangeAuthorization; authority: WorkspaceWriteAuthorityEvidence; previous: WorkspaceAdmissionResult
-}, policy: Pick<typeof WasmStateCore, "validateAuthoredAutomationChange">): WorkspaceAdmissionResult {
+}, policy: Pick<typeof WasmTincanbanAdmission, "validateAuthoredAutomationChange">): WorkspaceAdmissionResult {
   const { base, document, authorization, authority, previous } = input
   if (base.id !== document.id || previous.pendingHashes.length || previous.quarantinedHashes.length ||
     canonicalizeJson([...previous.authorizedHeads].sort()) !== canonicalizeJson(Automerge.getHeads(base).sort())) {
@@ -242,7 +242,6 @@ function containsAdmittedFrontier(raw: Automerge.Doc<WorkspaceDocumentV2>, bound
 function extendAdmission(base: WorkspaceAdmissionBase, authority: WorkspaceWriteAuthorityEvidence,
   input: { records: unknown[]; snapshot: ReturnType<typeof admissionSnapshot>; nowMs: number }, policy: AdmissionPolicy,
   document: Automerge.Doc<WorkspaceDocumentV2>) {
-  if (!policy.evaluateCausalAdmissionFromFrontier) throw new Error("Workspace tail admission is unavailable")
   const retained = frontierForAuthority(base, authority, document)
   if (!retained) return { fallback: "authority" as const }
   const previousHashes = new Set(retained.decisions.map(decision => decision.hash))
@@ -282,7 +281,8 @@ function extendAdmission(base: WorkspaceAdmissionBase, authority: WorkspaceWrite
   try {
     const frontier = { heads: retained.heads, changeCount: retained.decisions.length,
       containsAutomation: retained.decisions.some(decision => decision.status.type === "admitted" && decision.status.role === "automation") }
-    const result = policy.evaluateCausalAdmissionFromFrontier(frontier, { ...input, records }) as { plan: AdmissionPlan; reusedChanges: number; evaluatedChanges: number }
+    const result = (policy.evaluateCausalAdmissionFromFrontier ?? WasmTincanbanAdmission.evaluateCausalAdmissionFromFrontier)(
+      frontier, { ...input, records }) as { plan: AdmissionPlan; reusedChanges: number; evaluatedChanges: number }
     const tail = result.plan
     const accepted = new Map(tail.verifiedAuthorizations.map(record => [admissionProofIdentity(record), record]))
     const verifiedAuthorizations = (input.records as WorkspaceChangeAuthorization[]).flatMap(record => {
@@ -304,7 +304,7 @@ function extendAdmission(base: WorkspaceAdmissionBase, authority: WorkspaceWrite
 
 function evaluateTail(history: WorkspaceAdmissionInput["history"], policy: AdmissionPolicy,
   authority: WorkspaceWriteAuthorityEvidence, rawAdmission: Parameters<typeof extendAdmission>[2], document: Automerge.Doc<WorkspaceDocumentV2>) {
-  if (history.kind === "basis") return { plan: history.basis.admitTail(rawAdmission) as AdmissionPlan }
+  if (history.kind === "basis") return { plan: WasmTincanbanAdmission.admitTail(history.basis, rawAdmission) as AdmissionPlan }
   const extension = extendAdmission(history.base, authority, rawAdmission, policy, document)
   if ("fallback" in extension) {
     const detail = "detail" in extension ? `: ${extension.detail}` : ""

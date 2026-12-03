@@ -3,7 +3,7 @@ import { readArchiveIndex, type ArchiveObjectStore, type ArchiveIndexRoot, type 
 import { sha256Base64Url } from "../domain/identity"
 import { defaultStorage } from "../storage"
 import { readPeerHistoryRecoveryObject } from "./workspacePeerHistoryRecoveryObjects"
-import type { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import type { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 
 export type HistoryCatalogue = { context: ArchiveTreeContext; root: ArchiveIndexRoot }
 type Checkpoint = { workspaceId: string; baselineId: string; genesisHash: string; sourceHeads: string[]; archive: HistoryCatalogue;

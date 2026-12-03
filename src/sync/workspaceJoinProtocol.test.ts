@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { isMeshNetworkFailure, MeshNetworkError } from "@meta-uber/mesh-transport"
 import { BrowserWorkspaceJoinGuest, BrowserWorkspaceJoinHandoffGuest, BrowserWorkspaceJoinHandoffHost, BrowserWorkspaceJoinHost, WorkspaceJoinRejectedError } from "@meta-uber/mesh-runtime"
-import { WasmWorkspaceJoinHandshake, WasmWorkspaceJoinHandoff } from "@meta-uber/mesh-transport/wasm"
+import { WasmWorkspaceJoinHandshake, WasmWorkspaceJoinHandoff } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { sha256Base64Url } from "../domain/identity"
 import { keeperCommitReceiptVerifier } from "./keeperCommitReceipt"
 

@@ -10,7 +10,7 @@ import { captureProfile, encodeHistorySource, equalBytes, HistoryCaptureSourceCh
 import { verifyPeerReceivedHistoryBaseline } from "./peerHistoryBaselineReceiver"
 import { createReceivedHistoryBaselineRepository } from "./receivedHistoryBaselineRepository"
 import { readPeerHistoryRecoveryObject, retainLocalPeerHistoryArchive } from "./workspacePeerHistoryRecoveryObjects"
-import type { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import type { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()

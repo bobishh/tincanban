@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import * as Automerge from "@automerge/automerge/slim"
-import { WasmStateCore } from "@meta-uber/mesh-transport/wasm"
+import { WasmTincanbanAdmission } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { signEnvelope } from "../domain/identityCrypto"
 import { readFile } from "node:fs/promises"
 import { bootstrapIdentity, canonicalizeJson, resetIdentityStorageForTest, verifyEnvelope } from "../domain/identity"
@@ -151,7 +151,7 @@ it("Given an expired paused approval, when owner explicitly renews, then keep ty
     kind: "workspace-changes", version: 1, workspaceId: doc.id, hashes: Automerge.getHeads(saved),
     personId: owner.identity.personId, deviceId: owner.device.deviceId,
   }, owner.device.deviceId)
-  const fullAdmission = vi.spyOn(WasmStateCore, "evaluateCausalAdmission")
+  const fullAdmission = vi.spyOn(WasmTincanbanAdmission, "evaluateCausalAdmission")
   const standing = await prepareAutomationActivation({ ...input, bytes: Automerge.save(saved), serviceIssuerKeyId,
     authorization: { version: 1, records: [{ signed, publicKey: owner.identity.publicKey, certificates: [owner.certificate],
       ownerPublicKey: owner.identity.publicKey, ownerCertificates: [owner.certificate] }],

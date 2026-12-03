@@ -1,5 +1,5 @@
 import * as Automerge from "@automerge/automerge/slim"
-import { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import type { StoredWorkspaceSnapshot } from "../storageJournal"
 import { readWorkspaceBasisSnapshot, readWorkspaceSnapshot } from "../storageJournal"
 import { WorkspaceUnavailableError } from "../workspaceAvailability"

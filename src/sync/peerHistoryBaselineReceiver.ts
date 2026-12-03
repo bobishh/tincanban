@@ -1,4 +1,4 @@
-import { WasmStateCore, type WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import { WasmStateCore, type WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { readArchiveIndex, type ArchiveIndexRoot, type ArchiveObjectReadBinding, type ArchiveObjectStore,
   type ArchiveTreeContext } from "@meta-uber/mesh-replication/history-archive"
 import { canonicalizeJson, sha256Base64Url } from "../domain/identity"

@@ -1,5 +1,5 @@
 import { canonicalizeJson } from "@meta-uber/mesh-identity"
-import type { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import type { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { openWorkspaceJournal, requestResult, transactionDone, type StoredReceivedHistoryBaseline,
   type StoredWorkspaceSnapshot } from "../storageJournal"
 import { captureReceivedHistoryCandidate, type ReceivedHistoryCandidate } from "./receivedHistoryCandidate"

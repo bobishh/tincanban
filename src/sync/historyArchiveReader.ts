@@ -1,5 +1,5 @@
 import * as Automerge from "@automerge/automerge/slim"
-import { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { createLocatedArchiveStore } from "@meta-uber/mesh-replication/history-archive-locators"
 import { captureArchiveEncryptionScope, type ArchiveEncryptionScope, type EncryptedArchiveObject } from "@meta-uber/mesh-replication/history-archive-crypto"
 import { readArchiveIndex, readArchiveBytes, captureArchiveBytesReference,

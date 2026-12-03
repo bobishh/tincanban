@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto"
 import { readFile } from "node:fs/promises"
 import * as Automerge from "@automerge/automerge/slim"
-import { WasmStateCore } from "@meta-uber/mesh-transport/wasm"
+import { WasmTincanbanAdmission } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { afterAll, beforeAll, expect, it, vi } from "vitest"
 import { profileFromIdentitySeedForDevice } from "@meta-uber/mesh-identity"
 import { bootstrapIdentity } from "../domain/identity"
@@ -58,10 +58,10 @@ it("Given saved checkpoints for 200 and 200,000 changes, when the same two edits
       document = Automerge.change(document, message, draft => { draft.title = "Second tail edit" })
       const tail = await proof(Automerge.getChangesMetaSince(document, prefixHeads).map(change => change.hash))
       const reopened = new WorkspaceStorage()
-      const fullAdmission = vi.spyOn(WasmStateCore, "evaluateCausalAdmission").mockImplementation(() => {
+      const fullAdmission = vi.spyOn(WasmTincanbanAdmission, "evaluateCausalAdmission").mockImplementation(() => {
         throw new Error("Full admission ran with a saved checkpoint")
       })
-      const append = vi.spyOn(WasmStateCore, "evaluateCausalAdmissionFromFrontier")
+      const append = vi.spyOn(WasmTincanbanAdmission, "evaluateCausalAdmissionFromFrontier")
       try {
         const started = performance.now()
         const loaded = (await reopened.loadWorkspaceDoc(workspaceId))!
@@ -126,7 +126,7 @@ it("Given a signed revocation on an earlier saved frontier, when authority chang
     const accepted = await runWorkspaceInitialImport(source)
     const revoked = await createWorkspaceDeviceRevocation(profile, workspaceId, personId, deviceId, boundary, certificates)
     const nextAuthority = { ...authority, deviceRevocations: [{ record: revoked.record, signer: revoked.authority }] }
-    const full = vi.spyOn(WasmStateCore, "evaluateCausalAdmission")
+    const full = vi.spyOn(WasmTincanbanAdmission, "evaluateCausalAdmission")
     try {
       const result = await runWorkspaceAdmission({ ...source, authorization: { ...source.authorization, authority: nextAuthority },
         history: { kind: "admitted", base: { document: accepted.authorizedDocument, heads: accepted.authorizedHeads,
@@ -168,7 +168,7 @@ it.each(["added", "omitted", "forged"])("Given an admitted board, when an owner 
     const certificate = forged ? { ...newDevice.certificate, signature: "A".repeat(86) } : newDevice.certificate
     const combined = scenario === "omitted" ? anchor : { ...anchor, certificates: [...anchor.certificates, certificate] }
     const nextAuthority = { ...authority, genesisOwner: combined, currentOwner: combined }
-    const full = vi.spyOn(WasmStateCore, "evaluateCausalAdmission")
+    const full = vi.spyOn(WasmTincanbanAdmission, "evaluateCausalAdmission")
     try {
       const result = runWorkspaceAdmission({ workspaceId, knownAuthority: nextAuthority, remote: Automerge.save(document), now: 0,
         authorization: { version: 1, authority: nextAuthority, records: [first, await proof(document, author)] },

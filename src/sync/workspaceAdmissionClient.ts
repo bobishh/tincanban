@@ -162,7 +162,7 @@ export async function runWorkspaceAdmission(input: WorkspaceAdmissionInput): Pro
   // Starting from the compact basis still needs the handle on this side.
   if (history.kind === "basis" || typeof window === "undefined") {
     const [{ computeWorkspaceAdmission }, { WasmStateCore }] = await Promise.all([
-      import("../product-replica"), import("@meta-uber/mesh-transport/wasm"),
+      import("../product-replica"), import("../vendor/browser-policy/tincanban_browser_policy.js"),
     ])
     return computeWorkspaceAdmission({ ...source, history, receivedBasis }, WasmStateCore)
   }
@@ -175,7 +175,7 @@ export async function runWorkspaceAdmission(input: WorkspaceAdmissionInput): Pro
 export async function runWorkspaceInitialImport(input: WorkspaceAdmissionSource): Promise<WorkspaceAdmissionResult> {
   if (input.receivedBasis || typeof window === "undefined") {
     const [{ importWorkspaceHistory }, { WasmStateCore }] = await Promise.all([
-      import("../product-replica/workspaceHistoryImport"), import("@meta-uber/mesh-transport/wasm"),
+      import("../product-replica/workspaceHistoryImport"), import("../vendor/browser-policy/tincanban_browser_policy.js"),
     ])
     return importWorkspaceHistory(input, WasmStateCore)
   }

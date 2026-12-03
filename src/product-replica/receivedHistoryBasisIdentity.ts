@@ -1,4 +1,4 @@
-import type { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import type { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 
 /** Cache coordinates come from the opaque Native handle, never a peer-supplied marker. */
 export function receivedHistoryBasisIdentity(basis?: WasmVerifiedReceivedHistoryBaseline) {

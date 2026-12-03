@@ -21,7 +21,7 @@ import policyInit, {
   WasmWorkspaceJoinHandshake,
   WasmWorkspaceJoinHandoff,
   WasmStateCore,
-} from "@meta-uber/mesh-transport/wasm"
+} from "./vendor/browser-policy/tincanban_browser_policy.js"
 export { WasmPairingCodec, WasmWorkspaceJoinHandshake, WasmWorkspaceJoinHandoff }
 export { WasmIngressBudgetProfile }
 

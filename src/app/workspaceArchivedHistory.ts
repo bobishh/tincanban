@@ -13,7 +13,7 @@ import { reverifyStoredPeerHistoryBaseline } from "../sync/peerHistoryBaselineRe
 import { verifyPeerReceivedHistoryBaseline } from "../sync/peerHistoryBaselineReceiver"
 import { createHistoryArchiveReader } from "../sync/historyArchiveReader"
 import { capturePeerHistoryBaselineDescriptor } from "../sync/workspaceSetHistory"
-import type { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import type { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import type { ArchiveObjectReadBinding } from "@meta-uber/mesh-replication/history-archive"
 import { selectActiveHistoryRoute } from "./workspaceActiveHistoryRoute"
 import { archiveScopeFetch } from "../sync/workspaceHistoryReadAccess"

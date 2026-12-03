@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb"
 import * as Automerge from "@automerge/automerge/slim"
-import { WasmStateCore, type WasmVerifiedHistoryArchiveCoverage } from "@meta-uber/mesh-transport/wasm"
+import { WasmStateCore, type WasmVerifiedHistoryArchiveCoverage, WasmTincanbanAdmission } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { adoptEnrolledIdentity, bootstrapIdentity as bootstrapRawIdentity, canonicalizeJson, createIdentityRecovery,
   resetIdentityStorageForTest, signEnvelope, toBase64Url } from "../domain/identity"
 import { createPersonalRoot, registerWorkspaceInRoot } from "../domain/personalRoot"
@@ -620,10 +620,10 @@ function deriveCurrentNativeCatalogue(scope: { scopeId: string; keyEpoch: number
     certificates: records[0].certificates }
   const source = { snapshot: { ...control, document: decodeBlindBytes(fixture.originals.document) }, records,
     pendingChangeBytes: fixture.originals.pending.map(decodeBlindBytes), nowMs: 0 }
-  expect(() => WasmStateCore.prepareWorkspaceHistory({ ...source, claimedOwner: true }, signer)).toThrow(/unknown field/i)
-  expect(() => WasmStateCore.prepareWorkspaceHistory({ ...source, snapshot: { ...source.snapshot, claimedOwner: true } }, signer)).toThrow(/unknown field/i)
-  expect(() => WasmStateCore.prepareWorkspaceHistory({ ...source, snapshot: { ...source.snapshot, document: [256] } }, signer)).toThrow()
-  const preparation = WasmStateCore.prepareWorkspaceHistory(source, signer)
+  expect(() => WasmTincanbanAdmission.prepareWorkspaceHistory({ ...source, claimedOwner: true }, signer)).toThrow(/unknown field/i)
+  expect(() => WasmTincanbanAdmission.prepareWorkspaceHistory({ ...source, snapshot: { ...source.snapshot, claimedOwner: true } }, signer)).toThrow(/unknown field/i)
+  expect(() => WasmTincanbanAdmission.prepareWorkspaceHistory({ ...source, snapshot: { ...source.snapshot, document: [256] } }, signer)).toThrow()
+  const preparation = WasmTincanbanAdmission.prepareWorkspaceHistory(source, signer)
   type Capture = ReturnType<typeof preparation.captureOriginals>
   let capture: Capture | undefined
   let rebase: ReturnType<Capture["rebase"]> | undefined

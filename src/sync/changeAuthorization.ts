@@ -19,7 +19,7 @@ import { admissionInputHash, hasOnlyStoredAdmissionProofs, matchesAdmissionCheck
 import type { WorkspaceRole } from "../domain/permissions"
 import { authorityValidationFingerprint, canonicalAuthorityJson, normalizeAuthorityDepartures, normalizeCertificateSets } from "./authorityFingerprint"
 import type { WorkspaceSigningContextFactory } from "./workspaceSigning"
-import type { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import type { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 export type { WorkspaceSigningContextFactory } from "./workspaceSigning"
 export class WorkspaceChangeRejected extends Error {
   constructor(message: string) { super(message); this.name = "WorkspaceChangeRejected" }

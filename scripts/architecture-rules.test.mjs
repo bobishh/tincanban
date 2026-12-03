@@ -126,7 +126,7 @@ function assertFullAdmissionEntrances(path, source) {
       : ts.isBindingElement(node) || ts.isImportSpecifier(node) || ts.isExportSpecifier(node) ? node.propertyName ?? node.name
       : ts.isIdentifier(node) ? node : undefined
     if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier) &&
-        /(?:workspaceHistoryImport|workspaceAdmissionClient|workspaceAdmissionReuse|changeAuthorization|historicalAutomationAuthority|mesh-transport\/wasm)(?:\.\w+)?$/.test(node.moduleSpecifier.text)) {
+        /(?:workspaceHistoryImport|workspaceAdmissionClient|workspaceAdmissionReuse|changeAuthorization|historicalAutomationAuthority|tincanban_browser_policy|mesh-transport\/wasm)(?:\.\w+)?$/.test(node.moduleSpecifier.text)) {
       assert.ok(node.exportClause && ts.isNamedExports(node.exportClause), `${path} re-exports a full admission module`)
     }
     if (name && (ts.isIdentifier(name) || ts.isStringLiteral(name)) && Object.hasOwn(fullAdmissionEntrances, name.text)) {
@@ -139,13 +139,16 @@ function assertFullAdmissionEntrances(path, source) {
          (ts.isBindingElement(parent) || ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent)) &&
          (parent.name === node || parent.propertyName === node))
       const directCall = parent && ts.isCallExpression(parent) && parent.expression === node && allowed.includes(enclosing)
-      const checksAvailability = parent && ts.isPrefixUnaryExpression(parent) && parent.operator === ts.SyntaxKind.ExclamationToken &&
+      const fallbackCall = parent && ts.isBinaryExpression(parent) &&
+        parent.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken &&
+        ts.isParenthesizedExpression(parent.parent) && ts.isCallExpression(parent.parent.parent) &&
+        parent.parent.parent.expression === parent.parent &&
         name.text === "evaluateCausalAdmissionFromFrontier" && allowed.includes(enclosing)
       const importReference = ts.isImportSpecifier(node) && !node.propertyName && allowed.length > 0
       const importBinding = ts.isBindingElement(node) && !node.propertyName && allowed.includes(enclosing) &&
         (path === "src/sync/workspaceAdmissionClient.ts" && name.text === "importWorkspaceHistory" ||
          path === "src/sync/changeAuthorization.ts" && name.text === "importReceivedWorkspace")
-      assert.ok(declaration || nameOfProperty || directCall || checksAvailability || importReference || importBinding,
+      assert.ok(declaration || nameOfProperty || directCall || fallbackCall || importReference || importBinding,
         `${path}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1} can access full admission through ${name.text}`)
     }
     ts.forEachChild(node, child => visit(child, enclosing))
@@ -171,6 +174,7 @@ test("Full causal admission stays inside the import boundary", async () => {
 test("Full causal admission rejects aliases, re-exports and wrappers outside its import boundary", () => {
   for (const code of [
     'const replay = native.evaluateCausalAdmission',
+    'const replay = policy.evaluateCausalAdmissionFromFrontier ?? native.evaluateCausalAdmissionFromFrontier',
     'const { evaluateCausalAdmission: replay } = native',
     'export { importWorkspaceHistory as sync } from "./workspaceHistoryImport"',
     'export * from "./workspaceHistoryImport"',
@@ -180,6 +184,7 @@ test("Full causal admission rejects aliases, re-exports and wrappers outside its
     'function sync(input) { return importIncomingWorkspaceHistory(input) }',
     'const replay = recoverStoredWorkspaceAdmission',
     'export * from "@meta-uber/mesh-transport/wasm"',
+    'export * from "../vendor/browser-policy/tincanban_browser_policy.js"',
   ]) {
     const path = "src/sync/ordinaryWorkspaceSync.ts"
     assert.throws(() => assertFullAdmissionEntrances(path, ts.createSourceFile(path, code, ts.ScriptTarget.Latest, true)))
@@ -189,5 +194,11 @@ test("Full causal admission rejects aliases, re-exports and wrappers outside its
 test("Owner reconnect supplies admission from the application import boundary", () => {
   const path = "src/app/useAppCore.ts"
   const code = 'const adapter = { async admitHistory(input) { return (await import("./workspaceHistoryImport")).admitOwnerReconnectHistory(input) } }'
+  assertFullAdmissionEntrances(path, ts.createSourceFile(path, code, ts.ScriptTarget.Latest, true))
+})
+
+test("Retained frontier admission can call its application policy default in place", () => {
+  const path = "src/product-replica/workspaceAdmission.ts"
+  const code = 'function extendAdmission() { return (policy.evaluateCausalAdmissionFromFrontier ?? app.evaluateCausalAdmissionFromFrontier)(frontier, input) }'
   assertFullAdmissionEntrances(path, ts.createSourceFile(path, code, ts.ScriptTarget.Latest, true))
 })

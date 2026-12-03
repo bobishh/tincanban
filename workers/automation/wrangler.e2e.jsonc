@@ -23,6 +23,9 @@
     "HUMAN_CHECK_SECRET": "automation-e2e-human-check-secret-with-at-least-32-bytes"
   },
   "observability": { "enabled": false },
+  "alias": {
+    "@meta-uber/mesh-transport/wasm": "../../src/vendor/browser-policy/tincanban_browser_policy.js"
+  },
   "rules": [{ "type": "CompiledWasm", "globs": ["**/*.wasm"], "fallthrough": true }],
   "limits": { "cpu_ms": 30000 }
 }

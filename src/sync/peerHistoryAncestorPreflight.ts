@@ -1,4 +1,4 @@
-import type { WasmVerifiedReceivedHistoryBaseline } from "@meta-uber/mesh-transport/wasm"
+import type { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { HistoryAncestorBudget } from "./historyAncestorBudget"
 import { decodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
 import { verifyPeerReceivedHistoryBaseline } from "./peerHistoryBaselineReceiver"
