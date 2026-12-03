@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, str::FromStr};
 
 use automerge::{AutoCommit, AutoSerde, ChangeHash};
 use meta_mesh_core::causal_admission::{
-    CausalAdmissionDecision, CausalAdmissionInput, CausalAdmissionStatus, evaluate_causal_admission,
+    CausalAdmissionDecision, CausalAdmissionInput, CausalAdmissionStatus,
 };
 use meta_mesh_core::{
     AuthorizedWorkspaceChange, ChangeAdmissionChange, ChangeAdmissionFlowInput, WorkspaceRole,
@@ -11,6 +11,7 @@ use meta_mesh_core::{
 };
 use serde_json::{Value, json};
 
+mod causal_policy;
 pub mod public_projection;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -177,7 +178,7 @@ pub fn admit_tincanban_candidate(
     )?;
     let mut verified_authority = authority;
     verified_authority.document = candidate.to_vec();
-    let causal = evaluate_causal_admission(CausalAdmissionInput {
+    let causal = causal_policy::evaluate(CausalAdmissionInput {
         records: plan
             .verified_authorizations
             .iter()
@@ -657,7 +658,7 @@ mod tests {
     }
 
     #[test]
-    fn retains_unsigned_history_but_returns_only_the_verified_projection() {
+    fn retains_unsigned_and_invalid_signed_history_but_returns_only_the_admitted_projection() {
         let person_key = public_key_from_seed(&[1; 32]).unwrap();
         let person_id = public_key_id(&person_key).unwrap();
         let device_key = public_key_from_seed(&[2; 32]).unwrap();
@@ -698,6 +699,9 @@ mod tests {
         doc.put(ROOT, "id", "board").unwrap();
         doc.put(ROOT, "ownerPersonId", person_id.clone()).unwrap();
         doc.put(ROOT, "title", "Trusted title").unwrap();
+        let entities = doc
+            .put_object(ROOT, "entities", automerge::ObjType::Map)
+            .unwrap();
         let baseline_hash = doc.get_heads()[0].to_string();
         evidence["revocations"] = json!([sign_json_envelope(
             &[1; 32],
@@ -710,6 +714,22 @@ mod tests {
             DEFAULT_SIGNATURE_DOMAIN,
         )
         .unwrap()]);
+        // A valid owner signature does not make an incomplete source entity valid.
+        let source_id = "application-source:incomplete";
+        let source = doc
+            .put_object(&entities, source_id, automerge::ObjType::Map)
+            .unwrap();
+        doc.put(source, "kind", "application_source").unwrap();
+        doc.commit_with(
+            automerge::transaction::CommitOptions::default().with_message(
+                json!({
+                    "kind": "workspace-change-metadata", "version": 1,
+                    "personId": person_id, "deviceId": device_id,
+                })
+                .to_string(),
+            ),
+        );
+        let invalid_source_hash = doc.get_heads()[0].to_string();
         doc.put(ROOT, "title", "Unsigned title").unwrap();
         let candidate = doc.save();
         let accepted_hashes = doc
@@ -723,7 +743,7 @@ mod tests {
                 kind: "workspace-changes".into(),
                 version: 1,
                 workspace_id: "board".into(),
-                hashes: vec![baseline_hash],
+                hashes: vec![baseline_hash, invalid_source_hash.clone()],
                 person_id,
                 device_id: device_id.clone(),
             })
@@ -762,6 +782,19 @@ mod tests {
         .unwrap();
         let raw = AutoCommit::load(&candidate).unwrap();
         let admitted = AutoCommit::load(&admission.authorized_document).unwrap();
+        let (_, entities) = admitted.get(ROOT, "entities").unwrap().unwrap();
+        assert!(admitted.get(&entities, source_id).unwrap().is_none());
+        let invalid_source = admission
+            .decisions
+            .iter()
+            .find(|decision| decision.hash == invalid_source_hash)
+            .unwrap();
+        assert_eq!(
+            invalid_source.status,
+            CausalAdmissionStatus::Quarantined {
+                reason: "Application source entity fields are malformed".into(),
+            },
+        );
         assert_eq!(
             raw.get(ROOT, "title")
                 .unwrap()

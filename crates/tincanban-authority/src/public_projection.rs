@@ -340,7 +340,11 @@ pub fn validate_automation_publication_delta(
     }
     let before_entities = automation_board_entities(before)?;
     let after_entities = automation_board_entities(after)?;
-    meta_mesh_core::validate_automation_board_transitions(&before_entities, &after_entities, scope)
+    crate::causal_policy::validate_automation_board_transitions(
+        &before_entities,
+        &after_entities,
+        scope,
+    )
 }
 
 /// Check the exact visitor projection, its references and its size limits.

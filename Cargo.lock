@@ -600,7 +600,7 @@ dependencies = [
 [[package]]
 name = "meta-mesh-core"
 version = "0.1.0"
-source = "git+https://github.com/bobishh/meta-mesh.git?rev=0e66ccbbcad1d31d05d78f69aba0ee86b1c4daef#0e66ccbbcad1d31d05d78f69aba0ee86b1c4daef"
+source = "git+https://github.com/bobishh/meta-mesh.git?rev=ea3237b473dd4a1358a6d1bdcd5abe9138d81cb9#ea3237b473dd4a1358a6d1bdcd5abe9138d81cb9"
 dependencies = [
  "aes-gcm",
  "automerge",
@@ -943,8 +943,11 @@ dependencies = [
  "automerge",
  "base64",
  "meta-mesh-core 0.1.0",
- "meta-mesh-core 0.1.0 (git+https://github.com/bobishh/meta-mesh.git?rev=0e66ccbbcad1d31d05d78f69aba0ee86b1c4daef)",
+ "meta-mesh-core 0.1.0 (git+https://github.com/bobishh/meta-mesh.git?rev=ea3237b473dd4a1358a6d1bdcd5abe9138d81cb9)",
  "serde_json",
+ "sha2 0.10.9",
+ "time",
+ "url",
 ]
 
 [[package]]

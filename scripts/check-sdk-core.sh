@@ -59,4 +59,5 @@ done
 MESH_TLC_ADMISSION_FRONTIER_GRAPH="$work/AdmissionFrontier.json" \
 MESH_TLC_SESSION_IMPLEMENTATION_GRAPH="$work/SessionImplementationStates.json" \
 MESH_TLC_DELIVERY_IMPLEMENTATION_GRAPH="$work/DeliveryImplementationStates.json" \
-  cargo test --locked --release --manifest-path "$sdk/Cargo.toml" -p meta-mesh-core --lib -- --include-ignored --nocapture
+  cargo test --locked --release --manifest-path "$sdk/Cargo.toml" -p meta-mesh-core \
+    --features tincanban-policy --lib -- --include-ignored --nocapture
