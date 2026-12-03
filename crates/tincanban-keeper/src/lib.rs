@@ -12,6 +12,7 @@ use automerge::{
 use meta_mesh_core::{
     DEFAULT_SIGNATURE_DOMAIN, MeshHandshake, MeshPeerAdmission, VerifyWorkspaceMemberOptions,
     WorkspaceChangeAuthorizationPayload, WorkspaceWriteAuthorizationSnapshot,
+    authorization_admission_bundle, authorization_records, causal_admission::CausalAdmissionStatus,
     merge_verified_peer_catalog, sign_json_envelope, validate_mesh_catalog,
     verify_workspace_member_bundle,
 };
@@ -82,20 +83,20 @@ impl TincanbanScopeStore {
                 .map(|change| change.hash().to_string())
                 .collect::<Vec<_>>();
             let (snapshot, _) = store.authority_for(&guard.state)?;
+            let proof = authorization_admission_bundle(&guard.state.authorization)?;
             let admission = admit_tincanban_candidate(
                 None,
                 &guard.state.document,
                 &hashes,
-                Some(&guard.state.authorization),
+                Some(&proof),
                 snapshot,
                 now_ms()?,
             )?;
-            if admission.decisions.iter().any(|decision| {
-                !matches!(
-                    decision.status,
-                    meta_mesh_core::causal_admission::CausalAdmissionStatus::Admitted { .. }
-                )
-            }) {
+            if admission
+                .decisions
+                .iter()
+                .any(|decision| !matches!(decision.status, CausalAdmissionStatus::Admitted { .. }))
+            {
                 return Err("Persisted keeper history contains unadmitted changes".into());
             }
             if guard.file.read()?.is_none() {
@@ -360,38 +361,49 @@ impl NativeScopeHost for TincanbanScopeStore {
             .inner
             .lock()
             .map_err(|_| "Keeper state lock poisoned")?;
+        let proof = proof.ok_or("Missing incoming Tincanban authority")?;
         let incoming = proof
-            .and_then(|value| value.get("authority"))
+            .get("authority")
             .ok_or("Missing incoming Tincanban authority")?;
-        let incoming_records = proof
-            .and_then(|value| value.get("records"))
-            .and_then(Value::as_array)
-            .ok_or("Missing incoming Tincanban write authorizations")?;
+        let incoming_records = authorization_records(proof)?;
         let known = guard.state.authorization.get("authority");
         let (snapshot, merged) = prepare_tincanban_write_authority(
             candidate,
             incoming,
             known,
-            incoming_records,
+            &incoming_records,
             &self.genesis_person_id,
             now_ms()?,
         )?;
+        let retained_records = guard
+            .state
+            .authorization
+            .get("records")
+            .and_then(Value::as_array);
+        let admission_bundle =
+            candidate_admission_bundle(retained_records, &incoming_records, &merged)?;
         let verified = admit_tincanban_candidate(
             Some(&guard.state.document),
             candidate,
             accepted_hashes,
-            proof,
+            Some(&admission_bundle),
             snapshot,
             now_ms()?,
         )?;
-        let records = merge_records(
-            guard
-                .state
-                .authorization
-                .get("records")
-                .and_then(Value::as_array),
-            &verified.verified_authorizations,
-        );
+        // A successful receive acknowledges every incoming change in this batch.
+        let admitted = verified
+            .decisions
+            .iter()
+            .filter(|decision| matches!(decision.status, CausalAdmissionStatus::Admitted { .. }))
+            .map(|decision| decision.hash.as_str())
+            .collect::<BTreeSet<_>>();
+        if accepted_hashes
+            .iter()
+            .any(|hash| !admitted.contains(hash.as_str()))
+        {
+            return Err("Incoming keeper document contains unadmitted changes".into());
+        }
+        let records = merge_records(retained_records, &verified.verified_authorizations);
         let mut next = guard.state.clone();
         next.document = verified.authorized_document;
         next.authorization = json!({"version": 1, "records": records, "authority": merged});
@@ -406,34 +418,31 @@ impl NativeScopeHost for TincanbanScopeStore {
         let incoming_evidence = incoming
             .get("authority")
             .ok_or("Missing Tincanban authority")?;
-        let incoming_records = incoming
-            .get("records")
-            .and_then(Value::as_array)
-            .ok_or("Missing Tincanban write authorizations")?;
+        let incoming_records = authorization_records(incoming)?;
         let (snapshot, merged) = prepare_tincanban_write_authority(
             &guard.state.document,
             incoming_evidence,
             guard.state.authorization.get("authority"),
-            incoming_records,
+            &incoming_records,
             &self.genesis_person_id,
             now_ms()?,
         )?;
+        let retained_records = guard
+            .state
+            .authorization
+            .get("records")
+            .and_then(Value::as_array);
+        let admission_bundle =
+            candidate_admission_bundle(retained_records, &incoming_records, &merged)?;
         let verified = admit_tincanban_candidate(
             Some(&guard.state.document),
             &guard.state.document,
             &[],
-            Some(incoming),
+            Some(&admission_bundle),
             snapshot,
             now_ms()?,
         )?;
-        let records = merge_records(
-            guard
-                .state
-                .authorization
-                .get("records")
-                .and_then(Value::as_array),
-            &verified.verified_authorizations,
-        );
+        let records = merge_records(retained_records, &verified.verified_authorizations);
         let mut next = guard.state.clone();
         next.document = verified.authorized_document;
         next.authorization = json!({"version": 1, "records": records, "authority": merged});
@@ -584,6 +593,18 @@ impl NativeScopeServiceHost for TincanbanKeeperHost {
 fn write_state(file: &FileScopeStore, state: &TincanbanKeeperState) -> Result<(), String> {
     let bytes = serde_json::to_vec(state).map_err(|error| error.to_string())?;
     file.write_validated(&bytes, None, |_, _| Ok(()))
+}
+
+fn candidate_admission_bundle(
+    retained: Option<&Vec<Value>>,
+    incoming: &[Value],
+    authority: &Value,
+) -> Result<Value, String> {
+    authorization_admission_bundle(&json!({
+        "version": 1,
+        "records": merge_records(retained, incoming),
+        "authority": authority,
+    }))
 }
 
 fn merge_records(existing: Option<&Vec<Value>>, incoming: &[Value]) -> Vec<Value> {
@@ -779,6 +800,10 @@ mod tests {
                 .persist_document(&baseline, Some(&initial.authorization), &[])
                 .is_err()
         );
+        assert_eq!(store.snapshot().unwrap().document, candidate);
+        store
+            .merge_authorization(&json!({"version": 1, "records": [], "authority": evidence}))
+            .unwrap();
         assert_eq!(store.snapshot().unwrap().document, candidate);
         let issued_at = time::OffsetDateTime::now_utc()
             .format(&time::format_description::well_known::Rfc3339)
