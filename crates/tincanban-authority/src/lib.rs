@@ -11,7 +11,7 @@ use meta_mesh_core::{
 };
 use serde_json::{Value, json};
 
-mod causal_policy;
+pub mod causal_policy;
 pub mod public_projection;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

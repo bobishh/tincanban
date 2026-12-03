@@ -1,4 +1,7 @@
 [workspace]
-members = ["crates/tincanban-authority"]
+members = ["crates/tincanban-authority", "crates/tincanban-browser-policy"]
 exclude = ["crates/tincanban-keeper"]
 resolver = "3"
+
+[patch."https://github.com/bobishh/meta-mesh.git"]
+meta-mesh-core = { path = "vendor/meta-mesh/crates/meta-mesh-core" }

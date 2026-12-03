@@ -16,13 +16,85 @@ use base64::{
 use sha2::{Digest, Sha256};
 
 use meta_mesh_core::causal_admission::{
-    AdmissionContent, CausalAdmissionInput, CausalAdmissionPlan, CausalContentChange,
-    CausalQuarantine, ChangeNode, evaluate_causal_history, extension_not_applicable,
+    AdmissionContent, CausalAdmissionExtension, CausalAdmissionInput, CausalAdmissionPlan,
+    CausalContentChange, CausalQuarantine, ChangeNode, VerifiedAdmissionFrontier,
+    evaluate_authored_automation_change, evaluate_causal_history, evaluate_from_frontier,
+    extension_not_applicable,
 };
-use meta_mesh_core::{AutomationGrantScope, IncomingWorkspaceChangeAuthorization, WorkspaceRole};
+use meta_mesh_core::history_baseline::VerifiedReceivedHistoryBaseline;
+use meta_mesh_core::history_preparation::{
+    HistoryPolicyVersions, HistoryPreparationSigner, VerifiedHistoryPreparation,
+    prepare_workspace_history_with_content,
+};
+use meta_mesh_core::{
+    AuthorizedWorkspaceChange, AutomationGrantScope, IncomingWorkspaceChangeAuthorization,
+    WorkspaceRole,
+};
 
-pub(crate) fn evaluate(input: CausalAdmissionInput) -> Result<CausalAdmissionPlan, String> {
+/// Identifiers used by existing Tincanban archive attestations.
+pub const HISTORY_POLICY: HistoryPolicyVersions<'static> = HistoryPolicyVersions {
+    current: "mesh-causal-admission@4",
+    compatible: &[
+        "mesh-causal-admission@1",
+        "mesh-causal-admission@2",
+        "mesh-causal-admission@3",
+    ],
+};
+
+pub fn evaluate(input: CausalAdmissionInput) -> Result<CausalAdmissionPlan, String> {
     evaluate_causal_history(input, &mut TincanbanContentPolicy::default())
+}
+
+pub fn evaluate_frontier(
+    frontier: VerifiedAdmissionFrontier,
+    input: CausalAdmissionInput,
+) -> Result<CausalAdmissionExtension, String> {
+    evaluate_from_frontier(frontier, input, &mut TincanbanContentPolicy::default())
+}
+
+pub fn validate_authored_automation(
+    base_document: &[u8],
+    input: CausalAdmissionInput,
+) -> Result<AuthorizedWorkspaceChange, String> {
+    evaluate_authored_automation_change(base_document, input, |mut change, record| {
+        let scope = automation_scope(record)?;
+        let (before, after) = change.roots()?;
+        application_source_change_allowed(
+            &before,
+            &after,
+            WorkspaceRole::Automation,
+            change.workspace_id,
+            Some(scope),
+        )
+        .map_err(str::to_string)?;
+        automation_transition_allowed(&before, &after, scope).map_err(str::to_string)?;
+        Ok(())
+    })
+}
+
+pub fn prepare_history(
+    source: CausalAdmissionInput,
+    signer: HistoryPreparationSigner,
+    basis: Option<&VerifiedReceivedHistoryBaseline>,
+) -> Result<VerifiedHistoryPreparation, String> {
+    prepare_workspace_history_with_content(
+        source,
+        signer,
+        basis,
+        HISTORY_POLICY,
+        &mut TincanbanContentPolicy::default(),
+    )
+}
+
+pub fn admit_tail(
+    basis: &VerifiedReceivedHistoryBaseline,
+    input: CausalAdmissionInput,
+) -> Result<CausalAdmissionPlan, String> {
+    basis.admit_tail_with_content(
+        input,
+        HISTORY_POLICY,
+        &mut TincanbanContentPolicy::default(),
+    )
 }
 
 #[derive(Debug, Clone)]

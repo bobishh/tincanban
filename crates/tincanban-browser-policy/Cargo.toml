@@ -1,0 +1,13 @@
+[package]
+name = "tincanban-browser-policy"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+meta-mesh-policy = { path = "../../vendor/meta-mesh/crates/meta-mesh-policy", default-features = false }
+tincanban-authority = { path = "../tincanban-authority" }
+wasm-bindgen = "=0.2.118"

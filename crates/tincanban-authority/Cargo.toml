@@ -7,11 +7,8 @@ publish = false
 [dependencies]
 automerge = "0.12"
 base64 = "0.22"
-meta-mesh-core = { git = "https://github.com/bobishh/meta-mesh.git", rev = "ea3237b473dd4a1358a6d1bdcd5abe9138d81cb9" }
+meta-mesh-core = { git = "https://github.com/bobishh/meta-mesh.git", rev = "c5f1633e68a0b6d766e9da29124ad44e09a32b71" }
 serde_json = "1"
 sha2 = "0.10"
 time = { version = "0.3", features = ["parsing"] }
 url = "2"
-
-[dev-dependencies]
-checkpoint-policy = { package = "meta-mesh-core", path = "../../vendor/meta-mesh/crates/meta-mesh-core" }

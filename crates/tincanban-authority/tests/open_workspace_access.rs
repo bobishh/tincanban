@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use automerge::{AutoCommit, ROOT, transaction::Transactable};
-use checkpoint_policy::{
+use meta_mesh_core::{
     DEFAULT_SIGNATURE_DOMAIN, DeviceCertificatePayload, WorkspaceAccessDecisionInput,
     WorkspaceAuthority, WorkspaceGrant, WorkspaceGrantPayload, WorkspaceOwnershipTransfer,
     WorkspaceOwnershipTransferPayload, WorkspaceRevocation, WorkspaceRevocationPayload,
