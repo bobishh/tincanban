@@ -68,7 +68,6 @@ test("Given a local app device and saved board, when Identity approves browser s
 
   await failedSignIn.getByRole("button", { name: "Sign in", exact: true }).click()
   await page.getByRole("heading", { name: "Authorize app device" }).waitFor()
-  await page.getByLabel("Allow this app to use the Identity shown above.").check()
   await page.getByRole("button", { name: "Approve app device", exact: true }).click()
 
   await page.waitForURL(new RegExp(`^${appUrl.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}/identity/return`), { timeout: 30000 })

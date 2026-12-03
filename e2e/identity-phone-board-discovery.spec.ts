@@ -64,7 +64,6 @@ async function approveApplicationDevice(page: Page, appOrigin: string, personId:
   await page.getByRole("button", { name: "Sign in", exact: true }).click()
   await expect(page).toHaveURL(new RegExp(`^${identityOrigin!.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}/authorize#`), { timeout: 30_000 })
   await expect(page.getByRole("heading", { name: "Authorize app device", exact: true })).toBeVisible()
-  await page.getByLabel("Allow this app to use the Identity shown above.", { exact: true }).check()
   await page.getByRole("button", { name: "Approve app device", exact: true }).click()
   await afterApproval?.()
   if (localBoardChoice) {
@@ -184,7 +183,6 @@ async function connectRusty(page: Page, rustyOrigin: string): Promise<void> {
   await rusty.getByLabel("Address", { exact: true }).fill(rustyOrigin)
   await rusty.getByRole("button", { name: "Add Rusty", exact: true }).click()
   await expect(page.getByRole("heading", { name: "Authorize app device", exact: true })).toBeVisible({ timeout: 30_000 })
-  await page.getByLabel("Allow this app device and add the listed verified Rusty service keys to the shared Identity catalog.").check()
   await page.getByRole("button", { name: "Approve device and link services", exact: true }).click()
   await page.waitForURL(url => url.origin === appOrigin && url.pathname !== "/identity/return", { timeout: 30_000 })
   const visibleOutcome = await page.evaluate(() => [...document.querySelectorAll('[role="alert"], [role="status"]')]
@@ -784,7 +782,6 @@ test("Given an Identity with only an editor board and an approved Rusty service,
     const personId = await createOwnerIdentity(editorPortal)
     await editorPortal.getByRole("tab", { name: "Storage", exact: true }).click()
     await editorPortal.getByLabel("Rusty service origin", { exact: true }).fill(rusty.origin)
-    await editorPortal.getByLabel("Connect this Identity to Rusty. Share its encrypted document and scoped access with approved Identity devices. Do not send my recovery key or board data.", { exact: true }).check()
     await editorPortal.getByRole("button", { name: "Connect to Rusty", exact: true }).click()
     await expect(editorPortal.getByRole("tabpanel").getByText(rusty.origin, { exact: true })).toBeVisible({ timeout: 30_000 })
     await editor.goto(baseURL!)

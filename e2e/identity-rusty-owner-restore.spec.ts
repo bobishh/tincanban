@@ -25,7 +25,6 @@ async function connectRustyThroughIdentity(page: Page, rustyOrigin: string): Pro
   await rusty.getByLabel("Address", { exact: true }).fill(rustyOrigin)
   await rusty.getByRole("button", { name: "Add Rusty", exact: true }).click()
   await expect(page.getByRole("heading", { name: "Authorize app device", exact: true })).toBeVisible({ timeout: 30_000 })
-  await page.getByLabel("Allow this app device and add the listed verified Rusty service keys to the shared Identity catalog.").check()
   await page.getByRole("button", { name: "Approve device and link services", exact: true }).click()
   await page.waitForURL(url => url.origin === appOrigin && url.pathname !== "/identity/return", { timeout: 30_000 })
   await expect(page.getByRole("dialog", { name: "Identity profile", exact: true })).toBeHidden({ timeout: 30_000 })
@@ -103,7 +102,6 @@ async function approveBoAppDevice(page: Page, appOrigin: string, personId: strin
   await page.getByRole("button", { name: "Sign in", exact: true }).click()
   await page.waitForURL(url => url.origin === identityOrigin && url.pathname.includes("/authorize"), { timeout: 30_000 })
   await page.getByRole("heading", { name: "Authorize app device", exact: true }).waitFor()
-  await page.getByLabel("Allow this app to use the Identity shown above.", { exact: true }).check()
   await page.getByRole("button", { name: "Approve app device", exact: true }).click()
   await page.waitForURL(url => url.origin === appOrigin && url.pathname === "/identity/return", { timeout: 30_000 })
   await expect.poll(() => page.evaluate(async () =>
@@ -150,7 +148,6 @@ test("Given the old owner device is closed, when a newly approved owner device r
     await page.getByRole("button", { name: "Sign in", exact: true }).click()
     await page.waitForURL(url => url.origin === identityOrigin && url.pathname.includes("/authorize"), { timeout: 30_000 })
     await page.getByRole("heading", { name: "Authorize app device", exact: true }).waitFor()
-    await page.getByLabel("Allow this app to use the Identity shown above.", { exact: true }).check()
     await page.getByRole("button", { name: "Approve app device", exact: true }).click()
     await page.waitForURL(url => url.origin === appOrigin && url.pathname === "/identity/return", { timeout: 30_000 })
     await expect.poll(() => page.evaluate(async () =>

@@ -26,7 +26,6 @@ async function createSignedInIdentity(context: BrowserContext, page: Page, displ
   const appOrigin = new URL(page.url()).origin
   await page.getByRole("button", { name: "Sign in", exact: true }).click()
   await page.getByRole("heading", { name: "Authorize app device" }).waitFor()
-  await page.getByLabel("Allow this app to use the Identity shown above.").check()
   await page.getByRole("button", { name: "Approve app device", exact: true }).click()
   await page.waitForURL(url => url.origin === appOrigin && url.pathname === "/identity/return", { timeout: 30_000 })
   const replacement = page.getByRole("dialog", { name: "Identity profile", exact: true })
@@ -92,7 +91,6 @@ test("Given three distinct identities and owner-configured Rusty, when owner clo
     await storage.getByLabel("Address", { exact: true }).fill(rusty.origin)
     await storage.getByRole("button", { name: "Add Rusty", exact: true }).click()
     await page.getByRole("heading", { name: "Authorize app device" }).waitFor()
-    await page.getByLabel("Allow this app device and add the listed verified Rusty service keys to the shared Identity catalog.").check()
     await page.getByRole("button", { name: "Approve device and link services", exact: true }).click()
     await page.waitForURL(url => url.origin === appOrigin && url.pathname !== "/identity/return", { timeout: 30_000 })
     await expect.poll(() => page.evaluate(async () => (await import("/src/domain/identity.ts")).bootstrapIdentity().then(profile => profile.identity.personId)),

@@ -48,7 +48,6 @@ test("Given an enabled local diagnostic collector, when Identity approves browse
   await expect(page.getByRole("button", { name: "Open workspaces", exact: true })).toBeEnabled({ timeout: 30_000 })
   await page.getByRole("button", { name: "Sign in", exact: true }).click()
   await page.getByRole("heading", { name: "Authorize app device" }).waitFor()
-  await page.getByLabel("Allow this app to use the Identity shown above.").check()
   await page.getByRole("button", { name: "Approve app device", exact: true }).click()
 
   const decision = page.getByRole("dialog", { name: "Identity profile", exact: true })

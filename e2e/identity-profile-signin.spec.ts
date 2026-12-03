@@ -38,7 +38,6 @@ test("Given an Identity with a photo, when signing in from the narrow menu and r
   await page.getByRole("button", { name: "Menu", exact: true }).click()
   await page.getByRole("dialog", { name: "Navigation menu" }).getByRole("button", { name: "Sign in", exact: true }).click()
   await page.getByRole("heading", { name: "Authorize app device" }).waitFor()
-  await page.getByLabel("Allow this app to use the Identity shown above.").check()
   await page.getByRole("button", { name: "Approve app device", exact: true }).click()
   await page.waitForURL(url => url.origin === new URL(baseURL!).origin)
   const approval = page.getByRole("dialog", { name: "Identity profile", exact: true })
@@ -97,7 +96,6 @@ test("Given a substituted Identity approval, when returning to the app, then rej
   await page.getByRole("button", { name: "Sign in", exact: true }).click()
   await page.getByRole("heading", { name: "Authorize app device" }).waitFor()
   const firstRequest = new URL(page.url()).hash
-  await page.getByLabel("Allow this app to use the Identity shown above.").check()
   await page.getByRole("button", { name: "Approve app device", exact: true }).click()
   const dialog = page.getByRole("dialog", { name: "Identity profile", exact: true })
   await expect(dialog.getByRole("alert")).toContainText("signed profile")

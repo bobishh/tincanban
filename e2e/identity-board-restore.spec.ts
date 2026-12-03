@@ -8,7 +8,6 @@ if (!identityOrigin) throw new Error("Run Identity acceptance with an isolated p
 
 async function approve(page: Page) {
   await page.getByRole("heading", { name: "Authorize app device", exact: true }).waitFor()
-  await page.getByLabel(/Allow this app/).check()
   await page.getByRole("button", { name: /^(Approve app device|Approve device and link services)$/ }).click()
   await page.waitForURL(url => url.origin !== identityOrigin)
 }
