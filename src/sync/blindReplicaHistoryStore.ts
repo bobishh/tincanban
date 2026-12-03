@@ -15,7 +15,7 @@ export function createBlindHistoryStoreHooks(context: ReceiveContext, publishSna
   let historyBackup: Promise<ReturnType<typeof createPeerHistoryBackupPublisher>> | undefined
   const loadHistoryBackup = () => historyBackup ??= import("./peerHistoryBackupPublisher").then(module => module.createPeerHistoryBackupPublisher({
     personId: owner, config, app: tincanban, ensureCurrent: guardIdentity,
-    guard: async () => { await readReplicaProgress() }, publishSnapshot,
+    guard: async () => { await readReplicaProgress() }, publishSnapshot, scopeFetch: context.scopeFetch,
   }))
   const openLegacyArchiveReader: OpenLegacyArchiveReader = async () => {
     const { createLegacyArchiveSourceReader } = await import("./peerHistoryStorage")
@@ -29,7 +29,7 @@ export function createBlindHistoryStoreHooks(context: ReceiveContext, publishSna
   }
   const receiverContext = { ...context, openLegacyArchiveReader }
   return {
-    readHistoryBaseline: createHistorySnapshotReader(config, guardIdentity),
+    readHistoryBaseline: createHistorySnapshotReader(config, guardIdentity, loadHistoryBackup),
     readHistoryArchive: async (_id, history) => (await loadHistoryBackup()).read(history),
     readHistoryRevision: async id => {
       const baselineId = await defaultStorage.readWorkspaceBaselineId(id)
@@ -55,7 +55,8 @@ export function createBlindHistoryStoreHooks(context: ReceiveContext, publishSna
   }
 }
 
-function createHistorySnapshotReader(config: BlindReplicaConfig, guardIdentity: () => void) {
+function createHistorySnapshotReader(config: BlindReplicaConfig, guardIdentity: () => void,
+  loadHistoryBackup: () => Promise<ReturnType<typeof createPeerHistoryBackupPublisher>>) {
   let historySnapshot: { id: string; wire: WorkspaceHistorySnapshot } | undefined
   return async (id: string) => {
     guardIdentity()
@@ -66,12 +67,14 @@ function createHistorySnapshotReader(config: BlindReplicaConfig, guardIdentity: 
     if (historySnapshot?.id === baselineId) return historySnapshot.wire
     const { readOwnerHistorySnapshot } = await import("./receivedHistoryBaselineRepository")
     guardIdentity()
-    const wire = await readOwnerHistorySnapshot(id, guardIdentity, baselineId)
+    let wire = await readOwnerHistorySnapshot(id, guardIdentity, baselineId)
     if (!wire) throw new Error("Local history proof is unavailable for storage backup")
     if ("basis" in wire) {
-      const { legacyHistoryReader } = await import("../product-replica")
-      legacyHistoryReader(wire, config)
+      const { legacyHistoryReader, legacyHistoryUsesReplica } = await import("../product-replica")
+      if (legacyHistoryUsesReplica(wire, config)) legacyHistoryReader(wire, config)
+      else wire = await (await loadHistoryBackup()).readPortableLegacySnapshot(wire)
     }
+    guardIdentity()
     historySnapshot = { id: baselineId, wire }
     return wire
   }

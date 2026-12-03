@@ -46,13 +46,22 @@ export type WireHistoryBaseline = {
   basis: { context: ArchiveTreeContext; reference: ArchiveBytesReference; locatorRoot: ArchiveLocatorRoot; coverage: unknown }
 }
 
+function legacyHistoryStorage(signedJson: Uint8Array) {
+  return (JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(signedJson)) as {
+    payload?: { workspaceId?: unknown; storage?: { keyEpoch: number; authority: ArchiveCoverageAuthority } }
+  }).payload
+}
+
+export function legacyHistoryUsesReplica(wire: WireHistoryBaseline, config: BlindReplicaConfig): boolean {
+  const { storage, workspaceId } = legacyHistoryStorage(decodeBlindBytes(wire.signedJson)) ?? {}
+  return workspaceId === config.workspaceId && storage?.authority?.scopeId === config.scopeId &&
+    storage.authority.servicePublicKey === config.servicePublicKey
+}
+
 /** Route a pre-local checkpoint through its existing encrypted basis and verified storage pin. */
 export function legacyHistoryReader(wire: WireHistoryBaseline, config: BlindReplicaConfig) {
   const signedJson = decodeBlindBytes(wire.signedJson)
-  const signed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(signedJson)) as {
-    payload?: { workspaceId?: unknown; storage?: { keyEpoch: number; authority: ArchiveCoverageAuthority } }
-  }
-  const { storage, workspaceId } = signed.payload ?? {}
+  const { storage, workspaceId } = legacyHistoryStorage(signedJson) ?? {}
   const pin = storage?.authority
   if (workspaceId !== config.workspaceId || wire.basis.context.workspaceId !== workspaceId || !storage || !pin ||
     !Number.isSafeInteger(storage.keyEpoch) || storage.keyEpoch < 1 ||

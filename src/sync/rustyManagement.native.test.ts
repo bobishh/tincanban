@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb"
+import { forceCloseDatabase, IDBFactory, IDBKeyRange } from "fake-indexeddb"
 import * as Automerge from "@automerge/automerge/slim"
 import { WasmStateCore, type WasmVerifiedHistoryArchiveCoverage, WasmTincanbanAdmission } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { adoptEnrolledIdentity, bootstrapIdentity as bootstrapRawIdentity, canonicalizeJson, createIdentityRecovery,
@@ -16,6 +16,7 @@ import { workspaceEntityMap, type WorkspaceDocumentV2 } from "../domain/model"
 import { certHashDefault, createDelegatedCertificate, defaultProofStore } from "../domain/proofs"
 import { receiveWorkerHistoryBasis, restoreWorkerHistoryBasis, validateWorkerHistoryAuthority } from "../../workers/automation/src/historyBaseline"
 import { defaultStorage } from "../storage"
+import { openWorkspaceJournal } from "../storageJournal"
 import { deleteLocal, listLocalKeys } from "../localDb"
 import { exportPrivateReplicaState, getIdentityReplicaConfigurations, getPrivateReplicaProgress, getReplicaConfigurations,
   persistPrivateReplicaState, receivePrivateReplicaState, setReplicaPreference } from "./privateReplicaRepository"
@@ -49,8 +50,11 @@ import { blindHash, canonicalBlindJson, encodeBlindBytes } from "./blindClient"
 import { ensureWorkspaceReplicaWriter } from "./workspaceReplicaWriter"
 import { confirmRustyAttachmentCoverage } from "./attachmentCoverage"
 import { createBlindReplica } from "./blindReplicaStore"
+import { BlindReplica } from "./blindReplication"
 import { receiveBlindReplicaHistory } from "./blindReplicaHistoryReceive"
 import { createBlindHistoryStoreHooks } from "./blindReplicaHistoryStore"
+import { createPeerHistoryBackupRepository } from "./peerHistoryBackupRepository"
+import { createPeerHistoryBackupReader } from "./peerHistoryBackupReader"
 import { createReceivedHistoryBaselineRepository } from "./receivedHistoryBaselineRepository"
 import { reverifyActiveHistoryForWorkspace } from "./historyBaselineStartup"
 import { readPeerHistoryBackupBasis, storePeerHistoryArchive, storeWorkspaceHistoryLineage } from "./peerHistoryStorage"
@@ -691,6 +695,7 @@ test("Given a Native-derived original-history catalogue, when data and locator c
   expect(productHistory.originals.authorizations.slice(0, 2)).toEqual(capturedHistory.originals.authorizations)
   const profile = await bootstrapIdentity("Native catalogue storage owner")
   let service = await startRusty(profile)
+  let destinationService: Awaited<ReturnType<typeof startRusty>> | undefined
   let releaseCurrent = () => {}
   try {
     const discovery = await discoverBlindKeeper(service.origin)
@@ -859,7 +864,11 @@ test("Given a Native-derived original-history catalogue, when data and locator c
     await expect.soft(coversArchivedDelta!(context.workspaceId, [historyFixture.expected.admittedPrefixHash])).resolves.toBe(true)
     await expect.soft(coversArchivedDelta!(context.workspaceId, [historyFixture.expected.quarantinedHash])).resolves.toBe(false)
 
-    const newAccess = { ...access, scopeId: `migrated-${crypto.randomUUID()}` }
+    destinationService = await startRusty(profile)
+    const destinationDiscovery = await discoverBlindKeeper(destinationService.origin)
+    const newAccess = { origin: destinationService.origin, servicePublicKey: destinationDiscovery.servicePublicKey,
+      scopeId: `migrated-${crypto.randomUUID()}`, policyRevision: 0,
+      readToken: toBase64Url(crypto.getRandomValues(new Uint8Array(32))), writeToken: toBase64Url(crypto.getRandomValues(new Uint8Array(32))) }
     newAccess.policyRevision = await approveRustyScope(newAccess, profile, false, { minimumWriterVersion: 2 })
     const newKey = crypto.getRandomValues(new Uint8Array(32))
     const freshConfig = { ...receiveConfig, ...newAccess, contentKey: toBase64Url(newKey) }
@@ -963,8 +972,68 @@ test("Given a Native-derived original-history catalogue, when data and locator c
     expect(await verifyEnvelope(proof.signed, authorKey)).toBe(true)
     expect(proof.signed.payload.hashes).toEqual([decoded.hash])
     for (const source of [journal, directory]) for (const method of ["read", "readSource", "objects", "locators"] as const) expect(source[method]).not.toHaveBeenCalled()
+
+    // The target must publish and restore the signed archive after the original server shuts down.
+    await stopRusty(service.child)
+    await setReplicaPreference(profile.identity.personId, freshConfig)
+    const target = (await getReplicaConfigurations(profile.identity.personId)).find(config => config.scopeId === freshConfig.scopeId)!
+    const targetFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const request = new Request(input, init)
+      const url = new URL(request.url)
+      expect(url.origin).toBe(destinationService!.origin)
+      expect(url.pathname).toContain(`/scopes/${target.scopeId}/`)
+      return fetch(request)
+    })
+    const targetContext = { ...receiveContext, config: target, scopeFetch: targetFetch,
+      readReplicaProgress: () => getPrivateReplicaProgress(profile.identity.personId, target) }
+    const destination = createBlindHistoryStoreHooks(targetContext, async () => {})
+    await expect(destination.readHistoryBaseline!(context.workspaceId)).rejects.toThrow("Confirm the archived history on this Rusty")
+    await createPeerHistoryBackupRepository(profile.identity.personId, target, () => {}).write(ownerProposal.baselineId, portable)
+    const portableHistory = await destination.readHistoryBaseline!(context.workspaceId)
+    expect(portableHistory?.signedJson).toBe(wire.signedJson)
+    const portableRoute = await destination.readHistoryArchive!(context.workspaceId, portableHistory!)
+    expect(portableRoute).toEqual(portable)
+
+    const { expectedCurrentOwner, ...originalAuthority } = control
+    const authorization = { version: 1, records: [], authority: { ...originalAuthority,
+      currentOwner: expectedCurrentOwner, currentEpoch: 1 } }
+    const makeTargetReplica = () => new BlindReplica({ ...target }, {
+      ...createBlindHistoryStoreHooks(targetContext, async () => {}), read: async () => current.document,
+      authorization: async () => authorization, readChat: async () => null,
+      mergeChat: async () => {}, persist: async () => {},
+    }, {
+      inventory: (access, after) => inventoryBlindObjects(access, after, targetFetch),
+      download: (access, id) => downloadBlindObject(access, id, targetFetch),
+      upload: (access, object, id, after) => uploadBlindObject(access, object, id, after, targetFetch),
+    })
+    await makeTargetReplica().push()
+    const journalBeforeColdRestore = await openWorkspaceJournal()
+    const closed = new Promise<void>(resolve => journalBeforeColdRestore.addEventListener("close", () => resolve(), { once: true }))
+    // @ts-expect-error fake-indexeddb declares a constructor for an instance method.
+    forceCloseDatabase(journalBeforeColdRestore)
+    await closed
+    vi.stubGlobal("indexedDB", new IDBFactory())
+    await peerStore.putWorkspaceAuthority({ version: 1, workspaceId: context.workspaceId,
+      ownerPersonId: historyFixture.expected.personId, ownerPublicKey: historyFixture.expected.publicKey,
+      ownerCertificates: originalSigner.certificates, epoch: 1, updatedAt: new Date().toISOString(), scopeAuthoritySnapshot })
+    await setReplicaPreference(profile.identity.personId, target)
+    expect(await defaultStorage.readWorkspaceBaselineId(context.workspaceId)).toBeNull()
+    expect(await makeTargetReplica().pull()).toBe(true)
+    const restoredFromTarget = await reverifyActiveHistoryForWorkspace(context.workspaceId, profile.identity.personId, () => {})
+    try { expect(restoredFromTarget?.originalJson()).toEqual(signedBaselineBytes) }
+    finally { restoredFromTarget?.free() }
+    expect(await createPeerHistoryBackupRepository(profile.identity.personId, target, () => {}).read(ownerProposal.baselineId)).toEqual(portable)
+    const coldReader = createPeerHistoryBackupReader({ workspaceId: context.workspaceId, personId: profile.identity.personId,
+      activeId: Promise.resolve(ownerProposal.baselineId), ensureCurrent: () => {}, guard: async () => {}, fetchFor: () => targetFetch })
+    const coldArchive = await coldReader.readBaseline(ownerProposal.baselineId)
+    expect(coldArchive?.signedJson).toEqual(signedBaselineBytes)
+    expect(await coldArchive?.read(current.catalogue.root.objectId, rootBinding)).toEqual(await portableReader.read(current.catalogue.root.objectId, 64 * 1024, rootBinding))
   } finally {
     releaseCurrent()
+    if (destinationService) {
+      await stopRusty(destinationService.child)
+      await rm(destinationService.stateDirectory, { recursive: true, force: true })
+    }
     await stopRusty(service.child); await rm(service.stateDirectory, { recursive: true, force: true }); vi.unstubAllGlobals()
   }
 }, 45_000)

@@ -17,14 +17,16 @@ export type PeerHistoryBackupReader = {
 }
 
 export function createPeerHistoryBackupReader(input: { workspaceId: string; personId: string; activeId: Promise<string | undefined>;
-  ensureCurrent: () => void; guard: () => Promise<void>; fetchFor(config: BlindReplicaConfig): RustyFetch }): PeerHistoryBackupReader {
-  const { workspaceId, personId, activeId, ensureCurrent, guard, fetchFor } = input
+  ensureCurrent: () => void; guard: () => Promise<void>; fetchFor(config: BlindReplicaConfig): RustyFetch;
+  destination?: BlindReplicaConfig }): PeerHistoryBackupReader {
+  const { workspaceId, personId, activeId, ensureCurrent, guard, fetchFor, destination } = input
   let sources: Promise<ReadRoute[]> | undefined
   async function loadSources() {
     const id = await activeId
     if (!id) return []
     await guard()
-    const configs = (await getReplicaConfigurations(personId)).filter(config => config.workspaceId === workspaceId && !config.removalPending)
+    const configs = (destination ? [destination] : await getReplicaConfigurations(personId))
+      .filter(config => config.workspaceId === workspaceId && !config.removalPending)
     const available = await Promise.all(configs.map(async config => {
       const archive = await createPeerHistoryBackupRepository(personId, config, ensureCurrent).read(id)
       if (!archive) return []

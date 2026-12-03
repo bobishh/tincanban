@@ -8,7 +8,7 @@ export { parseAttachmentLocators, mergeAttachmentLocators } from "./attachmentIn
 export type { AttachmentLocator } from "./attachmentLocator"
 export type { BlindReplicaConfig, IdentityReplicaConfig, PrivateReplicaConfig } from "./config"
 export { prepareWorkspaceReplicaDelta, readWorkspaceReplicaSnapshot, type WorkspaceDeltaBase, type WorkspaceReplicaSnapshot } from "./workspaceReplicaPayload"
-export { legacyHistoryReader, parseWireHistoryBaseline, verifyReceivedWireHistoryBaseline, verifyReceivedHistoryBaseline,
+export { legacyHistoryReader, legacyHistoryUsesReplica, parseWireHistoryBaseline, verifyReceivedWireHistoryBaseline, verifyReceivedHistoryBaseline,
   reverifyStoredHistoryBaseline, type HistoryBaselineFetchPort, type StoredHistoryBaselineEvidence, type WireHistoryBaseline } from "./historyBaselineReceiver"
 export { captureOwnerHistorySnapshot, ownerHistorySnapshotRouting, parseOwnerHistorySnapshot, parseWorkspaceHistorySnapshot,
   verifyOwnerHistorySnapshot, type OwnerHistorySnapshot, type WorkspaceHistorySnapshot } from "./ownerHistorySnapshot"
