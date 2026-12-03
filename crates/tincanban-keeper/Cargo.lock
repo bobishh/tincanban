@@ -3737,6 +3737,7 @@ dependencies = [
  "automerge",
  "base64 0.22.1",
  "meta-mesh-core",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "time",

@@ -19,8 +19,7 @@ impl SourceFixture {
     fn new(version: u8) -> Self {
         let (owner, owner_seed, owner_device, owner_certs) = authority([211; 32], [212; 32]);
         let (worker, worker_seed, worker_device, worker_certs) = authority([213; 32], [214; 32]);
-        let mut scope = automation_scope();
-        scope.version = version;
+        let scope = automation_grant_scope(version);
         let payload = WorkspaceGrantPayload {
             kind: "workspace-grant".into(),
             version: 1,
@@ -546,7 +545,7 @@ fn v2_source_permission_cannot_launder_originals_or_expand_board_effects() {
 #[test]
 fn source_scope_version_is_signed_and_unknown_versions_are_not_authority() {
     for version in [1, 2, 3] {
-        let fixture = SourceFixture::new(version);
+        let mut fixture = SourceFixture::new(version);
         let result = meta_mesh_core::verify_workspace_grant(
             &fixture.grant,
             "workspace",
@@ -558,6 +557,8 @@ fn source_scope_version_is_signed_and_unknown_versions_are_not_authority() {
             },
             &fixture.owner.certificates,
         );
-        assert_eq!(result.is_ok(), version <= 2, "scope version {version}");
+        assert_eq!(result.unwrap(), WorkspaceRole::Automation);
+        fixture.card("lead");
+        assert_worker_admitted(fixture, version <= 2);
     }
 }

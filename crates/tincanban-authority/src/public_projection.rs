@@ -323,6 +323,19 @@ fn automation_board_entities(projection: &Value) -> Result<Value, String> {
     Ok(json!({"entities":entities}))
 }
 
+/// Verify that the signed scope can authorize public deliveries for this board.
+pub fn validate_automation_publication_scope(
+    scope: &meta_mesh_core::AutomationGrantScope,
+    board_id: &str,
+    now_ms: i128,
+) -> Result<(), String> {
+    let board_scope = crate::causal_policy::BoardAutomationScope::read(scope)?;
+    if scope.service.is_some() || scope.is_expired_at(now_ms) || board_scope.board_id() != board_id {
+        return Err("Invalid public Automation scope".into());
+    }
+    Ok(())
+}
+
 /// Verify that a delegated writer stays within its signed Automation grant.
 pub fn validate_automation_publication_delta(
     before: &Value,
@@ -338,12 +351,13 @@ pub fn validate_automation_publication_delta(
     if before["board"]["id"] != board_id || after["board"]["id"] != board_id {
         return Err("Automation board does not match delivery policy".into());
     }
+    let scope = crate::causal_policy::BoardAutomationScope::read(scope)?;
     let before_entities = automation_board_entities(before)?;
     let after_entities = automation_board_entities(after)?;
     crate::causal_policy::validate_automation_board_transitions(
         &before_entities,
         &after_entities,
-        scope,
+        &scope,
     )
 }
 

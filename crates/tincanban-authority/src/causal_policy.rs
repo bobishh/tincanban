@@ -27,9 +27,12 @@ use meta_mesh_core::history_preparation::{
     prepare_workspace_history_with_content,
 };
 use meta_mesh_core::{
-    AuthorizedWorkspaceChange, AutomationGrantScope, IncomingWorkspaceChangeAuthorization,
-    WorkspaceRole,
+    AuthorizedWorkspaceChange, AutomationGrantScope, AutomationMembershipBinding,
+    AutomationServiceBinding, IncomingWorkspaceChangeAuthorization, WorkspaceRole,
 };
+
+mod automation_scope;
+pub(crate) use automation_scope::BoardAutomationScope;
 
 /// Identifiers used by existing Tincanban archive attestations.
 pub const HISTORY_POLICY: HistoryPolicyVersions<'static> = HistoryPolicyVersions {
@@ -57,17 +60,17 @@ pub fn validate_authored_automation(
     input: CausalAdmissionInput,
 ) -> Result<AuthorizedWorkspaceChange, String> {
     evaluate_authored_automation_change(base_document, input, |mut change, record| {
-        let scope = automation_scope(record)?;
+        let scope = BoardAutomationScope::read(automation_scope(record)?)?;
         let (before, after) = change.roots()?;
         application_source_change_allowed(
             &before,
             &after,
             WorkspaceRole::Automation,
             change.workspace_id,
-            Some(scope),
+            Some(&scope),
         )
         .map_err(str::to_string)?;
-        automation_transition_allowed(&before, &after, scope).map_err(str::to_string)?;
+        automation_transition_allowed(&before, &after, &scope).map_err(str::to_string)?;
         Ok(())
     })
 }
@@ -103,13 +106,21 @@ struct AutomationEffect {
     moved: bool,
 }
 
+#[derive(PartialEq, Eq)]
+struct ReceivedAutomationScope {
+    board: BoardAutomationScope,
+    expires_at: Option<u64>,
+    service: Option<AutomationServiceBinding>,
+    membership: Option<AutomationMembershipBinding>,
+}
+
 #[derive(Default)]
 struct TincanbanContentPolicy {
     extending: bool,
     touched_application_sources: bool,
     application_source_creations: HashMap<String, (Vec<String>, Option<ObjId>)>,
     entities_map_rebindings: HashMap<String, ObjId>,
-    automation_scopes: HashMap<String, AutomationGrantScope>,
+    automation_scopes: HashMap<String, ReceivedAutomationScope>,
     automation_effects: HashMap<String, AutomationEffect>,
 }
 
@@ -117,7 +128,7 @@ impl TincanbanContentPolicy {
     fn content_rejection(
         &mut self,
         mut change: CausalContentChange<'_>,
-        automation_scope: Option<&AutomationGrantScope>,
+        automation_scope: Option<&BoardAutomationScope>,
     ) -> Result<Option<String>, String> {
         let role = change.role;
         let workspace_id = change.workspace_id;
@@ -301,17 +312,23 @@ impl AdmissionContent for TincanbanContentPolicy {
                 )?;
             }
             WorkspaceRole::Automation => {
-                let scope = automation_scope(record)?;
+                let grant = automation_scope(record)?;
+                let scope = ReceivedAutomationScope {
+                    board: BoardAutomationScope::read(grant)?,
+                    expires_at: grant.expires_at,
+                    service: grant.service.clone(),
+                    membership: grant.membership.clone(),
+                };
                 if self
                     .automation_scopes
                     .get(change.hash())
-                    .is_some_and(|existing| existing != scope)
+                    .is_some_and(|existing| existing != &scope)
                 {
                     return Err("Conflicting automation grant scopes".into());
                 }
                 self.automation_scopes
                     .entry(change.hash().to_owned())
-                    .or_insert_with(|| scope.clone());
+                    .or_insert(scope);
             }
             WorkspaceRole::Owner | WorkspaceRole::Editor => {}
         }
@@ -320,7 +337,7 @@ impl AdmissionContent for TincanbanContentPolicy {
 
     fn rejection(&mut self, change: CausalContentChange<'_>) -> Result<Option<String>, String> {
         let scope = self.automation_scopes.remove(change.hash());
-        self.content_rejection(change, scope.as_ref())
+        self.content_rejection(change, scope.as_ref().map(|scope| &scope.board))
     }
 
     fn reconcile_history(
@@ -411,7 +428,7 @@ fn application_source_change_allowed(
     after: &HydratedValue,
     role: WorkspaceRole,
     workspace_id: &str,
-    automation_scope: Option<&AutomationGrantScope>,
+    automation_scope: Option<&BoardAutomationScope>,
 ) -> Result<Vec<String>, &'static str> {
     let (HydratedValue::Map(before_root), HydratedValue::Map(after_root)) = (before, after) else {
         return Err("Application source workspace root is not a map");
@@ -1103,7 +1120,7 @@ fn visitor_profile_change_only(
 fn validate_automation_board_transition(
     before: &serde_json::Value,
     after: &serde_json::Value,
-    scope: &AutomationGrantScope,
+    scope: &BoardAutomationScope,
 ) -> Result<(), String> {
     let before = hydrated_json_value(before).map_err(str::to_string)?;
     let after = hydrated_json_value(after).map_err(str::to_string)?;
@@ -1118,7 +1135,7 @@ fn validate_automation_board_transition(
 pub(crate) fn validate_automation_board_transitions(
     before: &serde_json::Value,
     after: &serde_json::Value,
-    scope: &AutomationGrantScope,
+    scope: &BoardAutomationScope,
 ) -> Result<(), String> {
     let (before_root, before_entities) = board_projection_parts(before)?;
     let (after_root, after_entities) = board_projection_parts(after)?;
@@ -1364,7 +1381,7 @@ fn hydrated_json_value(value: &serde_json::Value) -> Result<HydratedValue, &'sta
 fn automation_transition_allowed(
     before_value: &HydratedValue,
     after_value: &HydratedValue,
-    scope: &AutomationGrantScope,
+    scope: &BoardAutomationScope,
 ) -> Result<AutomationEffect, &'static str> {
     let (Some(left_root), Some(right_root)) = (map_value(before_value), map_value(after_value))
     else {

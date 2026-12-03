@@ -751,7 +751,7 @@ fn scoped_automation_grant_does_not_authorize_application_source_creation() {
         person_id: automation.person_id.clone(),
         role: WorkspaceRole::Automation,
         access_epoch: Some(1),
-        automation: Some(automation_scope()),
+        automation: Some(automation_grant_scope(1)),
     };
     let signed = sign_json_envelope(
         &[201; 32],

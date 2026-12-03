@@ -306,20 +306,40 @@ fn write_automation_item_with_message(
     }
 }
 
-fn automation_scope() -> AutomationGrantScope {
-    AutomationGrantScope {
-        version: 1,
-        board_id: "board".into(),
-        columns: meta_mesh_core::AutomationGrantColumns {
-            applied: None,
-            lead: "lead".into(),
-            interview: "interview".into(),
-            rejected: "rejected".into(),
-        },
-        field_ids: vec!["source".into()],
-        expires_at: Some(1_900_000_000_000),
-        service: None,
-        membership: None,
+fn automation_scope() -> BoardAutomationScope {
+    BoardAutomationScope::read(&automation_grant_scope(1)).unwrap()
+}
+
+fn automation_grant_scope(version: u8) -> AutomationGrantScope {
+    serde_json::from_value(serde_json::json!({
+        "version": version,
+        "boardId": "board",
+        "columns": {"lead": "lead", "interview": "interview", "rejected": "rejected"},
+        "fieldIds": ["source"],
+        "expiresAt": 1_900_000_000_000_u64,
+    }))
+    .unwrap()
+}
+
+#[test]
+fn legacy_applied_column_is_distinct_and_its_wire_shape_survives() {
+    let mut raw = serde_json::to_value(automation_grant_scope(1)).unwrap();
+    raw["columns"]["applied"] = serde_json::json!("applied");
+    let scope: AutomationGrantScope = serde_json::from_value(raw.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&scope).unwrap(), raw);
+    assert_eq!(
+        BoardAutomationScope::read(&scope)
+            .unwrap()
+            .columns
+            .applied
+            .as_deref(),
+        Some("applied")
+    );
+
+    for invalid in [serde_json::json!("lead"), serde_json::Value::Null] {
+        raw["columns"]["applied"] = invalid;
+        let scope = serde_json::from_value(raw.clone()).unwrap();
+        assert!(BoardAutomationScope::read(&scope).is_err());
     }
 }
 
@@ -505,7 +525,7 @@ fn concurrent_human_move_wins_over_automation_move_in_causal_projection() {
         person_id: automation.person_id.clone(),
         role: WorkspaceRole::Automation,
         access_epoch: Some(1),
-        automation: Some(automation_scope()),
+        automation: Some(automation_grant_scope(1)),
     };
     let automation_grant = {
         let signed = sign_json_envelope(
