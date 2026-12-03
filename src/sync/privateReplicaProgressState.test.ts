@@ -49,6 +49,31 @@ it("Given a saved pending upload and a stale metadata revision, when the same ac
   expect((await getPrivateReplicaProgress(owner, selected)).pending).toEqual(outbox)
 })
 
+it("Given a large saved outbox, when reading current replica progress, then validate without recloning the encrypted payload", async () => {
+  const { owner, selected, outbox } = await staleProgress(true)
+  const stateKey = privateReplicaStateStorageKey(owner)
+  const state = JSON.parse((await local.readLocal(stateKey))!) as PrivateReplicaState
+  const record = state.progress[`${selected.origin}/${selected.scopeId}`]!
+  const saved = record.replication!
+  const payload = new Uint8Array(1024 * 1024 + 16)
+  const pending = { ...outbox, bytes: payload.length - 16,
+    object: { ...outbox.object, ciphertext: encodeBlindBytes(payload) } }
+  record.revision = selected.preferenceRevision!
+  record.replication = { ...saved, binding: privateReplicaBinding(owner, selected), pending }
+  await local.writeLocal(stateKey, JSON.stringify(state))
+
+  const clone = vi.spyOn(globalThis, "structuredClone")
+  try {
+    const first = await getPrivateReplicaProgress(owner, selected)
+    expect(first.pending).toEqual(pending)
+    first.pending!.object.ciphertext = "modified locally"
+    expect((await getPrivateReplicaProgress(owner, selected)).pending).toEqual(pending)
+    const outboxCopies = clone.mock.calls.filter(([value]) =>
+      (value as { pending?: { bytes?: number } } | undefined)?.pending?.bytes === pending.bytes).length
+    expect(outboxCopies).toBe(0)
+  } finally { clone.mockRestore() }
+})
+
 it("Given stale progress belongs to different access and has no outbox, when replay starts, then require fresh confirmation while retaining the physical CAS generation", async () => {
   const { owner, selected } = await staleProgress(false, true)
   const progress = await getPrivateReplicaProgress(owner, selected)

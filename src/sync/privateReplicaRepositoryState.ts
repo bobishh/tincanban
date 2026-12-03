@@ -3,7 +3,7 @@ import { compareAndSwapLocal,readLocal,type LocalStatePlan } from "../localDb"
 import { withLocalStateWriteLock } from "../localStateLock"
 import { parsePrivateReplicaConfig,parseReplicaConfig } from "./blindReplicaConfig"
 import type { BlindReplicaConfig,PrivateReplicaConfig } from "./blindReplication"
-import { parseReplicaState,type ReplicaState } from "@meta-uber/mesh-replication/replica-engine"
+import { assertReplicaState,type ReplicaState } from "@meta-uber/mesh-replication/replica-engine"
 import { blindBytesLength,type BlindObject } from "@meta-uber/mesh-replication/rusty-replica"
 import { privateReplicaBinding } from "./privateReplicaBinding"
 import { parseRustyScopePolicyReceipt } from "../product-replica"
@@ -80,7 +80,7 @@ function validateReplicaBindings(state: PrivateReplicaState, owner: string): voi
   for (const config of effectivePrivateReplicaConfigs(state)) {
     const progress = state.progress[scopeKey(config)]
     if (progress?.replication && progress.revision === config.preferenceRevision) {
-      parseReplicaState<BlindObject>(progress.replication, privateReplicaBinding(owner, config))
+      assertReplicaState(progress.replication, privateReplicaBinding(owner, config))
     }
   }
 }
@@ -116,7 +116,8 @@ function parseProgressRecord(value: unknown): PrivateReplicaState["progress"][st
 
 function parseStoredReplica(value: unknown, cursor: number, lastUploaded: string): ReplicaState<BlindObject> {
   if (!isPlainRecord(value) || typeof value.binding !== "string") throw new Error("Invalid local replica progress")
-  const state = parseReplicaState<BlindObject>(value, value.binding)
+  assertReplicaState<BlindObject>(value, value.binding)
+  const state = value
   if (state.cursor !== cursor || state.lastUploaded !== lastUploaded) throw new Error("Divergent local replica progress")
   const pending = state.pending
   if (pending) {
