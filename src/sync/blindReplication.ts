@@ -40,8 +40,8 @@ export type BlindReplicaStore = {
   /** Include a storage route only after every archived generation is covered. */
   readHistoryArchive?: (id: string, history: WorkspaceHistorySnapshot) => Promise<PeerHistoryBackup | undefined>
   prepareHistoryArchive?: () => void
-  /** Verify and atomically admit the compact basis before publishing its projection. */
-  receiveHistoryBaseline?: (id: string, document: Uint8Array, authorization: unknown, history: unknown, historyArchive?: unknown) => Promise<void>
+  /** Admit the compact basis and tail, or report that the document is already covered by the verified archive. */
+  receiveHistoryBaseline?: (id: string, document: Uint8Array, authorization: unknown, history: unknown, historyArchive?: unknown) => Promise<void | "archived">
   checkpointAllowed?: (request?: BlindCheckpointRequest) => Promise<boolean>
   prepareCheckpoint?: (bytes: Uint8Array, object: Awaited<ReturnType<typeof encryptBlindObject>>, expectedSequence: number) => Promise<BlindCheckpointRequest | undefined>
   diagnostic?: (event: string, detail: Record<string, unknown>) => void
@@ -255,10 +255,10 @@ export class BlindReplica {
       hashes => this.store.coversArchivedDelta?.(this.config.workspaceId, hashes) ?? Promise.resolve(false))
     const attachments = await readAttachmentLocators(snapshot.attachments)
     if (attachments.length && !this.store.mergeAttachments) throw new Error("Attachment index reader upgrade required")
-    if (!("archived" in snapshot)) await this.admitSnapshotDocument(snapshot)
+    const admission = "archived" in snapshot ? "archived" : await this.admitSnapshotDocument(snapshot)
     if (snapshot.chat != null) await this.phase("chat-merge", () => this.store.mergeChat(this.config.workspaceId, snapshot.chat))
     if (attachments.length) await this.store.mergeAttachments!(this.config.workspaceId, attachments)
-    if ("archived" in snapshot) return { hash: await blindHash(plaintext) }
+    if ("archived" in snapshot || admission === "archived") return { hash: await blindHash(plaintext) }
     this.receivedHash = await blindHash(new TextEncoder().encode(canonicalizeJson(snapshot)))
     this.receivedParts = await this.parts(snapshot)
     return { hash: this.receivedHash, identity: this.contentIdentity(this.receivedParts) }
@@ -301,18 +301,22 @@ export class BlindReplica {
   }
 
   private async snapshot(capturedHistory?: { value: WorkspaceHistorySnapshot | undefined }) {
-    const bytes = await this.store.read(this.config.workspaceId)
-    const snapshot: Snapshot = { version: 1, workspaceId: this.config.workspaceId, document: encodeBlindBytes(bytes),
-      authorization: await this.store.authorization(bytes, this.config.workspaceId), chat: await this.store.readChat(this.config.workspaceId) }
-    const history = capturedHistory ? capturedHistory.value : await this.store.readHistoryBaseline?.(this.config.workspaceId)
+    const { workspaceId } = this.config
+    const history = capturedHistory ? capturedHistory.value : await this.store.readHistoryBaseline?.(workspaceId)
+    const bytes = await this.store.read(workspaceId)
+    const snapshot: Snapshot = { version: 1, workspaceId, document: encodeBlindBytes(bytes),
+      authorization: await this.store.authorization(bytes, workspaceId), chat: await this.store.readChat(workspaceId) }
     if (history !== undefined) {
       snapshot.history = history
       snapshot.version = 2
-      const archive = await this.store.readHistoryArchive?.(this.config.workspaceId, history)
+      const archive = await this.store.readHistoryArchive?.(workspaceId, history)
       if (archive) snapshot.historyArchive = archive
     }
-    const attachments = await readAttachmentLocators(await this.store.readAttachments?.(this.config.workspaceId))
+    const attachments = await readAttachmentLocators(await this.store.readAttachments?.(workspaceId))
     if (attachments.length) snapshot.attachments = attachments
+    if ((await this.store.readHistoryBaseline?.(workspaceId))?.signedJson !== history?.signedJson) {
+      throw new Error("History changed during storage backup")
+    }
     const plaintext = new TextEncoder().encode(canonicalizeJson(snapshot))
     if (plaintext.length > maximumPlaintextBytes) throw new Error("Workspace snapshot exceeds Rusty object limit")
     return { bytes, snapshot, plaintext, hash: await blindHash(plaintext) }

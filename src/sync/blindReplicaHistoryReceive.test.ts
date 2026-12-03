@@ -2,11 +2,12 @@ import { beforeEach, expect, it, vi } from "vitest"
 import { encodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
 import { receiveBlindReplicaHistory, type ReceiveContext } from "./blindReplicaHistoryReceive"
 
-const ports = vi.hoisted(() => ({ active: vi.fn(), recover: vi.fn(), authority: vi.fn(), verify: vi.fn(), adopt: vi.fn() }))
+const ports = vi.hoisted(() => ({ active: vi.fn(), recover: vi.fn(), authority: vi.fn(), verify: vi.fn(), adopt: vi.fn(), archived: vi.fn() }))
 vi.mock("../storage", () => ({ defaultStorage: { getVerifiedReceivedHistoryBaseline: ports.active } }))
 vi.mock("./historyBaselineStartup", () => ({ reverifyActiveHistoryForWorkspace: ports.recover }))
 vi.mock("./peerStore", () => ({ peerStore: { getWorkspaceAuthority: ports.authority, getWorkspaceCredential: vi.fn() } }))
 vi.mock("./browserPeerHistoryBaselineReceive", () => ({ activatePeerBrowserHistoryBaseline: ports.adopt }))
+vi.mock("./archivedSnapshotCoverage", () => ({ isArchivedStorageSnapshot: ports.archived }))
 vi.mock("../product-replica", async original => ({ ...await original<Record<string, unknown>>(), verifyOwnerHistorySnapshot: ports.verify }))
 beforeEach(() => {
   vi.resetAllMocks()
@@ -15,7 +16,7 @@ beforeEach(() => {
 
 function fixture() {
   const document = Uint8Array.of(7, 8)
-  const signed = Uint8Array.of(1, 2, 3)
+  const signed = new TextEncoder().encode(JSON.stringify({ payload: { workspaceId: "board", baselineId: "A".repeat(43), historyEpoch: 1 } }))
   const wire = { signedJson: encodeBlindBytes(signed), document: "AQ", proofs: [{ objectId: "A".repeat(43), bytes: "Ag" }] }
   const merge = vi.fn()
   const readReplicaProgress = vi.fn().mockResolvedValue({})
@@ -31,6 +32,36 @@ it("Given a repeated checkpoint received from storage, when a tail arrives, then
   await receiveBlindReplicaHistory(f.context, "board", f.document, {}, f.wire)
   expect(f.merge).toHaveBeenCalledWith("board", f.document, {}, undefined, cached)
   expect(ports.verify).not.toHaveBeenCalled()
+})
+
+it("Given an older storage checkpoint, when its document is fully archived, then allow cursor progress without using its authority or archive route", async () => {
+  const f = fixture()
+  ports.active.mockResolvedValue({ originalJson: () => Uint8Array.of(2), envelope: () => ({ payload: { historyEpoch: 2 } }) })
+  ports.archived.mockResolvedValue(true)
+  await expect(receiveBlindReplicaHistory(f.context, "board", f.document, {}, f.wire, "unused old archive route")).resolves.toBe("archived")
+  expect(ports.archived).toHaveBeenCalledWith("board", "owner", f.document, f.context.guardIdentity)
+  expect(f.merge).not.toHaveBeenCalled()
+  expect(ports.adopt).not.toHaveBeenCalled()
+  expect(ports.verify).not.toHaveBeenCalled()
+})
+
+it("Given an older storage checkpoint with a missing edit, when storage offers it, then reject it and preserve the active basis", async () => {
+  const f = fixture()
+  ports.active.mockResolvedValue({ originalJson: () => Uint8Array.of(2), envelope: () => ({ payload: { historyEpoch: 2 } }) })
+  ports.archived.mockRejectedValue(new Error("Storage contains an edit outside this board's archived history"))
+  await expect(receiveBlindReplicaHistory(f.context, "board", f.document, {}, f.wire)).rejects.toThrow("outside this board's archived history")
+  expect(f.merge).not.toHaveBeenCalled()
+  expect(ports.adopt).not.toHaveBeenCalled()
+})
+
+it("Given storage paired the active checkpoint with a pre-compaction document, when its changes are already archived, then allow cursor progress", async () => {
+  const f = fixture()
+  ports.active.mockResolvedValue({ originalJson: () => f.signed })
+  f.merge.mockRejectedValue(new Error("History tail does not descend from the verified compact basis"))
+  ports.archived.mockResolvedValue(true)
+  await expect(receiveBlindReplicaHistory(f.context, "board", f.document, {}, f.wire)).resolves.toBe("archived")
+  expect(ports.archived).toHaveBeenCalledWith("board", "owner", f.document, f.context.guardIdentity)
+  expect(ports.adopt).not.toHaveBeenCalled()
 })
 
 it("Given a saved upload, when storage offers a new checkpoint, then preserve the outbox and current basis", async () => {

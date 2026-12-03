@@ -659,6 +659,30 @@ async function openUploadedSnapshot(config: BlindReplicaConfig, key: Uint8Array,
   return JSON.parse(new TextDecoder().decode(plaintext)) as { version: number; kind?: string; document?: string; authorization?: unknown; history?: ReturnType<typeof storedHistoryBaseline>; changes?: string[] }
 }
 
+test("Given history advances during a board capture, when storage push retries, then only the coherent snapshot is uploaded", async () => {
+  const key = crypto.getRandomValues(new Uint8Array(32))
+  const config: BlindReplicaConfig = { origin: "http://localhost:8080", scopeId: "opaque", servicePublicKey: signer.publicKey, readToken: "read", writeToken: "write", policyRevision: 1, keyEpoch: 1, contentKey: encodeBlindBytes(key), workspaceId: "board", cursor: 0, lastUploaded: "" }
+  const next = { ...storedHistoryBaseline(), signedJson: "e30K" }
+  let bytes = Uint8Array.of(1), history = storedHistoryBaseline()
+  const uploads: BlindObject[] = []
+  const readChat = vi.fn(async () => null).mockImplementationOnce(async () => {
+    bytes = Uint8Array.of(2)
+    history = next
+    return null
+  })
+  const replica = new BlindReplica(config, {
+    read: async () => bytes, authorization: async () => ({}), readChat, readHistoryBaseline: async () => history,
+    mergeChat: async () => {}, merge: async () => {}, persist: async () => {},
+  }, { inventory: async (_access, cursor) => ({ objects: [], cursor, hasMore: false }), download: async () => { throw new Error("Unexpected download") },
+    upload: async (access, object, requestId) => { uploads.push(object); return signedReceipt(access, object, requestId) } })
+
+  await expect(replica.push()).rejects.toThrow("History changed during storage backup")
+  expect(uploads).toEqual([])
+  await replica.push()
+  expect(uploads).toHaveLength(1)
+  expect(await openUploadedSnapshot(config, key, uploads[0]!)).toMatchObject({ document: encodeBlindBytes(Uint8Array.of(2)), history: next })
+})
+
 test("Given durable history coverage for an unchanged board without attachments, when ordinary push runs, then upload the archive route", async () => {
   const key = crypto.getRandomValues(new Uint8Array(32))
   const config: BlindReplicaConfig = { origin: "http://localhost:8080", scopeId: "opaque", servicePublicKey: signer.publicKey, readToken: "read", writeToken: "write", policyRevision: 1, keyEpoch: 1, contentKey: encodeBlindBytes(key), workspaceId: "board", cursor: 0, lastUploaded: "" }
@@ -772,6 +796,26 @@ test("Given an ordinary snapshot without history, when it is pulled, then the do
   expect(merge).toHaveBeenCalledWith("board", new Uint8Array([4, 5]), payload.authorization)
   expect(receiveHistoryBaseline).not.toHaveBeenCalled()
   expect(config.cursor).toBe(1)
+})
+
+test("Given an already archived storage document, when it carries chat, then sync the chat without fingerprinting the old board", async () => {
+  const key = crypto.getRandomValues(new Uint8Array(32))
+  const config: BlindReplicaConfig = { origin: "http://localhost:8080", scopeId: "opaque", servicePublicKey: signer.publicKey, readToken: "read", writeToken: "write", policyRevision: 1, keyEpoch: 1, contentKey: encodeBlindBytes(key), workspaceId: "board", cursor: 0, lastUploaded: "" }
+  const payload = { version: 2, workspaceId: "board", document: "AQ", authorization: {}, chat: { messages: ["from storage"] }, history: storedHistoryBaseline() }
+  const object = await encryptBlindObject(config.scopeId, 1, key, new TextEncoder().encode(JSON.stringify(payload)))
+  const objectId = await blindObjectId(object)
+  const mergeChat = vi.fn(async () => {})
+  const documentRevision = vi.fn(async () => "archived")
+  const replica = new BlindReplica(config, {
+    read: async () => Uint8Array.of(2), authorization: async () => ({}), readChat: async () => null, mergeChat,
+    merge: async () => {}, persist: async () => {}, documentRevision, receiveHistoryBaseline: async () => "archived" as const,
+  }, { inventory: async (_access, cursor) => ({ objects: [{ objectId, sequence: cursor + 1 }], cursor: cursor + 1, hasMore: false }),
+    download: async () => object, upload: async () => { throw new Error("Unexpected upload") } })
+
+  await expect(replica.pull()).resolves.toBe(true)
+  expect(mergeChat).toHaveBeenCalledWith("board", payload.chat)
+  expect(config.cursor).toBe(1)
+  expect(documentRevision).not.toHaveBeenCalled()
 })
 
 beforeAll(async () => { await Automerge.initializeWasm(await readFile("node_modules/@automerge/automerge/dist/automerge.wasm")) })

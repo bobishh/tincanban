@@ -37,7 +37,8 @@ export function createBlindHistoryStoreHooks(context: ReceiveContext, publishSna
       await rememberAdmittedRustyWorkspaceAuthority(config, bytes, authorization, guardIdentity)
     },
     receiveHistoryBaseline: async (id, bytes, authorization, history, archive) => {
-      await receiveBlindReplicaHistory(context, id, bytes, authorization, history, archive)
+      const result = await receiveBlindReplicaHistory(context, id, bytes, authorization, history, archive)
+      if (result === "archived") return result
       await rememberAdmittedRustyWorkspaceAuthority(config, bytes, authorization, guardIdentity)
     },
   }

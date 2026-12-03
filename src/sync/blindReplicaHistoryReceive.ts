@@ -6,6 +6,7 @@ import type { RustyFetch } from "@meta-uber/mesh-replication/rusty-replica"
 import type { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { peerStore } from "./peerStore"
 import { mergeCurrentBlindHistory } from "./blindCurrentHistory"
+import { isArchivedStorageSnapshot } from "./archivedSnapshotCoverage"
 import { activatePeerBrowserHistoryBaseline } from "./browserPeerHistoryBaselineReceive"
 import type { BlindReplicaConfig } from "./blindReplication"
 import type { getPrivateReplicaProgress } from "./privateReplicaRepository"
@@ -28,12 +29,39 @@ export async function receiveBlindReplicaHistory(context: ReceiveContext, id: st
     const ensureCurrent = async () => { guardIdentity(); await readReplicaProgress(); guardIdentity() }
     const merge = (bytes: Uint8Array, evidence: unknown, basis: WasmVerifiedReceivedHistoryBaseline) =>
       tincanban.mergeAuthorizedWorkspace(id, bytes, evidence, undefined, basis)
-    const saveHistoryArchive = await prepareHistoryArchiveReceipt(context, wire, historyArchive)
-    if (!await mergeCurrentBlindHistory({ previous, signedJson: wire.signedJson, document, authorization, ensureCurrent, merge })) {
+    const coversArchived = () => isArchivedStorageSnapshot(id, owner, document, guardIdentity)
+    let saveHistoryArchive: Awaited<ReturnType<typeof prepareHistoryArchiveReceipt>>
+    let archived = false
+    const reused = await mergeCurrentBlindHistory({ previous, signedJson: wire.signedJson, document, authorization, ensureCurrent,
+      onSameBaseline: async () => { saveHistoryArchive = await prepareHistoryArchiveReceipt(context, wire, historyArchive) },
+      merge: async (...args) => {
+        try { await merge(...args) }
+        catch (error) {
+          if (!await coversArchived()) throw error
+          archived = true
+        }
+      },
+    })
+    if (archived) return "archived"
+    if (!reused && previous && isOlderHistory(wire, previous, id)) {
+      // The claimed epoch only selects the check. The verified local archive must cover the document.
+      if (!await coversArchived()) throw new Error("Older storage snapshot does not match the archived history")
+      await ensureCurrent()
+      return "archived"
+    }
+    if (!reused) {
+      saveHistoryArchive = await prepareHistoryArchiveReceipt(context, wire, historyArchive)
       await adoptBlindHistory(context, wire, previous, ensureCurrent, basis => merge(document, authorization, basis))
     }
     await saveHistoryArchive?.()
+    return "admitted"
   } finally { if (!cached) previous?.free() }
+}
+
+function isOlderHistory(wire: HistoryWire, previous: WasmVerifiedReceivedHistoryBaseline, id: string) {
+  const { workspaceId, historyEpoch } = ownerHistorySnapshotRouting(wire)
+  const active = previous.envelope() as { payload: { historyEpoch: number } }
+  return workspaceId === id && historyEpoch !== undefined && historyEpoch < active.payload.historyEpoch
 }
 
 async function adoptBlindHistory(context: ReceiveContext, wire: HistoryWire,

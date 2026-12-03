@@ -53,13 +53,15 @@ export function parseWorkspaceHistorySnapshot(value: unknown): WorkspaceHistoryS
 
 export function ownerHistorySnapshotRouting(wire: Pick<OwnerHistorySnapshot, "signedJson">) {
   const { payload } = JSON.parse(decoder.decode(decodeBlindBytes(wire.signedJson))) as {
-    payload?: { baselineId?: unknown; workspaceId?: unknown }
+    payload?: { baselineId?: unknown; workspaceId?: unknown; historyEpoch?: unknown }
   }
   if (typeof payload?.baselineId !== "string" || !objectIdPattern.test(payload.baselineId) ||
       typeof payload.workspaceId !== "string" || !payload.workspaceId || payload.workspaceId.length > 256) {
     throw new Error("Storage snapshot history does not identify a workspace and baseline")
   }
-  return { workspaceId: payload.workspaceId, baselineId: payload.baselineId }
+  const { baselineId, workspaceId, historyEpoch } = payload
+  const epoch = typeof historyEpoch === "number" && Number.isSafeInteger(historyEpoch) && historyEpoch > 0 ? historyEpoch : undefined
+  return { workspaceId, baselineId, historyEpoch: epoch }
 }
 
 export function captureOwnerHistorySnapshot(evidence: { signedJson: Uint8Array; document: Uint8Array;

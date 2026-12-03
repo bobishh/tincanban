@@ -83,7 +83,6 @@ test("Given a signed editor and native Rust peer, when they sync and revoke acce
     const result = await page.evaluate(async ({ remote, bytes, localDeviceId, snapshot, proof, relayUrl }) => {
       const { startIrohBrowserNode } = await import("/src/iroh.ts")
       const { meshRustRuntime } = await import("/vendor/meta-mesh/packages/mesh-replication/src/runtime.ts")
-      const { WasmMeshAuthenticatedSessions } = await import("/vendor/meta-mesh/packages/mesh-transport/wasm/policy/meta_mesh_policy.js")
       const signedHandshake = (globalThis as typeof globalThis & {
         signedHandshake: (endpoint: string, withGrant: boolean) => Promise<{ frame: number[]; payload: unknown }>
       }).signedHandshake
@@ -94,8 +93,9 @@ test("Given a signed editor and native Rust peer, when they sync and revoke acce
         syncFrameHasChanges: (message: number[]) => Promise<boolean>
       }).syncFrameHasChanges
       const node = await startIrohBrowserNode()
-      const sessions = new WasmMeshAuthenticatedSessions()
-      const engine = meshRustRuntime().createAutomergeSyncEngine(localDeviceId)
+      const runtime = meshRustRuntime()
+      const sessions = runtime.createMeshAuthenticatedSessions()
+      const engine = runtime.createAutomergeSyncEngine(localDeviceId)
       engine.loadDocument("browser-native-e2e", "document", Uint8Array.from(bytes))
       try {
         const connection = await node.dialRelay(remote, relayUrl)
