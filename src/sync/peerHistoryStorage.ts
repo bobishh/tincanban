@@ -4,8 +4,8 @@ import type { HistoryPreparationIdentity, HistoryPreparationRemote } from "@meta
 import { decodeBlindBytes, encodeBlindBytes, type RustyFetch } from "@meta-uber/mesh-replication/rusty-replica"
 import { createArchiveRemote } from "@meta-uber/mesh-replication/history-archive-remote"
 import type { EncryptedArchiveObject } from "@meta-uber/mesh-replication/history-archive-crypto"
-import { MAX_ARCHIVE_PART_BYTES, type ArchiveIndexRoot, type ArchiveObjectStore, type ArchiveTreeContext } from "@meta-uber/mesh-replication/history-archive"
-import { capturePeerHistoryBackup, legacyHistoryReader, parseWireHistoryBaseline, type PeerHistoryBackupBasis, type PeerHistoryBackupEntry } from "../product-replica"
+import { MAX_ARCHIVE_PART_BYTES, type ArchiveIndexRoot, type ArchiveTreeContext } from "@meta-uber/mesh-replication/history-archive"
+import { capturePeerHistoryBackup, legacyHistoryReader, parseWireHistoryBaseline, preparePeerHistoryBackupBasis, type PeerHistoryBackupEntry } from "../product-replica"
 import type { BlindReplicaConfig } from "../product-replica/config"
 import { createWorkspaceHistoryPreparation } from "./historyPreparationRepository"
 import { copyPeerHistoryObjects, type PeerHistoryRecoverySource } from "./peerHistoryRecovery"
@@ -13,53 +13,9 @@ import { privateReplicaBinding } from "./privateReplicaBinding"
 import { workspacePeerHistoryRecoveryLineage } from "./workspacePeerHistoryLineage"
 import { createReceivedHistoryBaselineRepository } from "./receivedHistoryBaselineRepository"
 import { getPrivateReplicaProgress, getReplicaConfigurations } from "./privateReplicaRepository"
+import { createPeerHistoryBackupReader } from "./peerHistoryBackupReader"
 
 const encode = (value: string) => new TextEncoder().encode(value)
-const maxDocumentBytes = 256 * 1024 * 1024
-const maxSignedBytes = MAX_ARCHIVE_PART_BYTES
-
-function signedBinding(context: ArchiveTreeContext) {
-  return { ...context, indexId: "retained-baseline-signature", objectKind: "part" as const, partIndex: 0, partCount: 1 }
-}
-
-function documentBinding(context: ArchiveTreeContext, partIndex: number, partCount: number) {
-  return { ...context, indexId: "retained-baseline-document", objectKind: "part" as const, partIndex, partCount }
-}
-
-async function prepareBackupBasis(source: { signedJson: Uint8Array; document: Uint8Array }, context: ArchiveTreeContext,
-  stage?: (id: string, binding: ReturnType<typeof signedBinding>, bytes: Uint8Array) => Promise<void>): Promise<PeerHistoryBackupBasis> {
-  const { signedJson, document } = source
-  if (!signedJson.length || signedJson.length > maxSignedBytes || !document.length || document.length > maxDocumentBytes) {
-    throw new Error("History backup basis exceeds its bounds")
-  }
-  const signedId = await sha256Base64Url(signedJson)
-  const documentParts: string[] = []
-  const partCount = Math.ceil(document.length / MAX_ARCHIVE_PART_BYTES)
-  await stage?.(signedId, signedBinding(context), signedJson)
-  for (let partIndex = 0; partIndex < partCount; partIndex++) {
-    const start = partIndex * MAX_ARCHIVE_PART_BYTES
-    const bytes = document.subarray(start, start + MAX_ARCHIVE_PART_BYTES)
-    const id = await sha256Base64Url(bytes)
-    documentParts.push(id)
-    await stage?.(id, documentBinding(context, partIndex, partCount), bytes)
-  }
-  return { signedId, documentLength: document.length, documentParts }
-}
-
-export async function readPeerHistoryBackupBasis(basis: PeerHistoryBackupBasis, context: ArchiveTreeContext, store: ArchiveObjectStore) {
-  const signedJson = await store.read(basis.signedId, maxSignedBytes, signedBinding(context))
-  if (!signedJson) throw new Error("Stored history signature is incomplete")
-  const document = new Uint8Array(basis.documentLength)
-  const partCount = basis.documentParts.length
-  for (let partIndex = 0; partIndex < partCount; partIndex++) {
-    const start = partIndex * MAX_ARCHIVE_PART_BYTES
-    const expected = Math.min(MAX_ARCHIVE_PART_BYTES, basis.documentLength - start)
-    const bytes = await store.read(basis.documentParts[partIndex]!, expected, documentBinding(context, partIndex, partCount))
-    if (!bytes || bytes.length !== expected) throw new Error("Stored history document is incomplete")
-    document.set(bytes, start)
-  }
-  return { signedJson, document }
-}
 
 /** Reuse the same journal and exact ciphertext after a lost reply or browser restart. */
 export async function storePeerHistoryArchive(personId: string, source: PeerHistoryRecoverySource & { document: Uint8Array }, config: BlindReplicaConfig,
@@ -90,7 +46,7 @@ export async function storePeerHistoryArchive(personId: string, source: PeerHist
     const directory = createWorkspaceHistoryPreparation({ ...identity, transitionId: directoryId }, ensureCurrent)
     const scope = { scopeId, keyEpoch, key }
     const saved = await data.capture([signedJson])
-    const baseline = await prepareBackupBasis({ signedJson, document }, payload.archive.context,
+    const baseline = await preparePeerHistoryBackupBasis({ signedJson, document }, payload.archive.context,
       saved.phase === "captured" ? async (id, binding, bytes) => {
         await data.stage(scope, { ...binding, objectId: id }, bytes)
       } : undefined)
@@ -112,9 +68,13 @@ export async function storeWorkspaceHistoryLineage(input: { personId: string; co
   trustedScopeAuthority: unknown; ensureCurrent: () => void; guard: () => Promise<void>; remote: HistoryPreparationRemote;
   fetchFor: (config: BlindReplicaConfig) => RustyFetch }) {
   const { personId, config, activeBaselineId, trustedScopeAuthority, ensureCurrent, guard, remote, fetchFor } = input
-  const { sources, missingParents } = await workspacePeerHistoryRecoveryLineage({ personId, workspaceId: config.workspaceId,
+  const { workspaceId } = config
+  const previous = createPeerHistoryBackupReader({ personId, workspaceId, activeId: Promise.resolve(activeBaselineId), ensureCurrent, guard, fetchFor })
+  const readLegacy = createLegacyArchiveSourceReader(personId, workspaceId, ensureCurrent, guard, fetchFor)
+  const { sources, missingParents } = await workspacePeerHistoryRecoveryLineage({ personId, workspaceId,
     trustedScopeAuthority, ensureCurrent, guard, activeBaselineId,
-    readSaved: createLegacyArchiveSourceReader(personId, config.workspaceId, ensureCurrent, guard, fetchFor) })
+    readObject: (_workspaceId, baselineId, objectId, binding) => previous.readObject(baselineId, objectId, binding),
+    readSaved: async baselineId => await previous.readBaseline(baselineId) ?? readLegacy(baselineId) })
   const byId = new Map(sources.map(source => [source.baselineId, source]))
   const chain: typeof sources = []
   let id: string | null = activeBaselineId

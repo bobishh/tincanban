@@ -57,7 +57,8 @@ import { createPeerHistoryBackupRepository } from "./peerHistoryBackupRepository
 import { createPeerHistoryBackupReader } from "./peerHistoryBackupReader"
 import { createReceivedHistoryBaselineRepository } from "./receivedHistoryBaselineRepository"
 import { reverifyActiveHistoryForWorkspace } from "./historyBaselineStartup"
-import { readPeerHistoryBackupBasis, storePeerHistoryArchive, storeWorkspaceHistoryLineage } from "./peerHistoryStorage"
+import { readPeerHistoryBackupBasis } from "../product-replica"
+import { storePeerHistoryArchive, storeWorkspaceHistoryLineage } from "./peerHistoryStorage"
 import { verifyPeerReceivedHistoryBaseline } from "./peerHistoryBaselineReceiver"
 import { WorkspaceUnavailableError } from "../workspaceAvailability"
 import { storeAttachment, blobDescriptor } from "../attachments"
@@ -1028,6 +1029,22 @@ test("Given a Native-derived original-history catalogue, when data and locator c
     const coldArchive = await coldReader.readBaseline(ownerProposal.baselineId)
     expect(coldArchive?.signedJson).toEqual(signedBaselineBytes)
     expect(await coldArchive?.read(current.catalogue.root.objectId, rootBinding)).toEqual(await portableReader.read(current.catalogue.root.objectId, 64 * 1024, rootBinding))
+
+    // A cold device can use the confirmed backup as a source for the next copy.
+    const replacementAccess = { ...newAccess, scopeId: `replacement-${crypto.randomUUID()}`, policyRevision: 0,
+      readToken: toBase64Url(crypto.getRandomValues(new Uint8Array(32))), writeToken: toBase64Url(crypto.getRandomValues(new Uint8Array(32))) }
+    replacementAccess.policyRevision = await approveRustyScope(replacementAccess, profile, false, { minimumWriterVersion: 2 })
+    const replacementKey = crypto.getRandomValues(new Uint8Array(32))
+    const replacement = { ...freshConfig, ...replacementAccess, contentKey: toBase64Url(replacementKey) }
+    const replacementRemote = createArchiveRemote(replacement, { fetch, ensureCurrent: () => {} })
+    const replacementArchive = await storeWorkspaceHistoryLineage({ personId: profile.identity.personId, config: replacement,
+      activeBaselineId: ownerProposal.baselineId, trustedScopeAuthority, ensureCurrent: () => {}, guard: async () => {},
+      remote: replacementRemote, fetchFor: () => targetFetch })
+    const entry = replacementArchive.entries[0]!
+    const replacementReader = createLocatedArchiveStore({ scopeId: replacement.scopeId, keyEpoch: 1, key: replacementKey }, entry.root,
+      { download: replacementRemote.download, ensureCurrent: () => {} })
+    expect(await readPeerHistoryBackupBasis(entry.baseline, context, replacementReader)).toEqual({ signedJson: signedBaselineBytes, document: current.document })
+    expect((await readArchiveIndex(context, current.catalogue.root, replacementReader, { prefix: "pending/" })).entries).toHaveLength(1)
   } finally {
     releaseCurrent()
     if (destinationService) {
