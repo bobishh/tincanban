@@ -2046,3 +2046,6 @@ fn jpeg_dimensions(bytes: &[u8]) -> bool {
     }
     false
 }
+
+#[cfg(test)]
+mod tests;

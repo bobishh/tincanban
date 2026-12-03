@@ -7,6 +7,7 @@ import type { AdmissionPlan } from "./workspaceAdmission"
 test("Given signed archive evidence, when Tincanban admits it, then use one WASM module and retain the original decisions", () => {
   expect(SdkStateCore).toBe(WasmStateCore)
   expect(Object.hasOwn(WasmStateCore, "evaluateCausalAdmission")).toBe(false)
+  expect(WasmTincanbanAdmission.causalAdmissionPolicyId()).toBe("mesh-causal-admission@4")
   const decode = (value: string) => new Uint8Array(Buffer.from(value, "base64url"))
   const parse = (value: string): unknown => JSON.parse(Buffer.from(decode(value)).toString("utf8"))
   const { originals, expected } = fixture

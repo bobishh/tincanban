@@ -59,8 +59,10 @@ and behavior tests. See [architecture guidance](AGENTS.md).
 The SDK core check generates fresh TLC graphs, compares saved-board access decisions
 with the Rust policy, and includes every SDK Rust library test, including the large
 signed-history regression. Native SDK/service interoperability
-runs in `npm run test:rusty-management`; build Rusty, `history_archive_verify` and
-`verify_service_login` first. Missing binaries fail setup. Identity browser scenarios
+runs in `npm run test:rusty-management`. Build Rusty, Tincanban's verifier with
+`cargo build --locked -p tincanban-authority --example history_archive_verify`,
+and the SDK's `verify_service_login` example first. Missing binaries fail setup.
+Identity browser scenarios
 run with `playwright.identity-bootstrap.config.ts` and an isolated Identity provider,
 rather than being silently skipped by the core browser suite.
 

@@ -344,7 +344,7 @@ async function unusedLoopbackPort(): Promise<number> {
 }
 
 function verifyNativeArchive(input: unknown): Promise<unknown> {
-  const binary = resolve(process.cwd(), process.env.TINCANBAN_HISTORY_VERIFY_BINARY ?? "vendor/meta-mesh/target/debug/examples/history_archive_verify")
+  const binary = resolve(process.cwd(), process.env.TINCANBAN_HISTORY_VERIFY_BINARY ?? "target/debug/examples/history_archive_verify")
   return new Promise((resolveVerified, reject) => {
     const child = execFile(binary, { timeout: 10_000, maxBuffer: 128 * 1024 }, (error, stdout, stderr) => {
       if (error) { reject(new Error(`Native archive verification failed: ${stderr.trim() || error.message}`)); return }

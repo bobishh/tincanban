@@ -320,7 +320,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: vendor/meta-mesh -> target
-      - name: Run every SDK library obligation, including conformance and large signed history
+      - name: Check Tincanban admission and SDK conformance
         run: sh scripts/check-sdk-core.sh
 
   native-management:
@@ -353,10 +353,11 @@ jobs:
           workspaces: |
             ${{ runner.temp }}/tincanban-rusty -> target
             vendor/meta-mesh -> target
+            . -> target
       - name: Build pinned Rusty and the Native archive verifier
         run: |
           cargo build --locked --manifest-path "$RUNNER_TEMP/tincanban-rusty/Cargo.toml" --bin mesh-lighthouse
-          cargo build --locked --manifest-path vendor/meta-mesh/Cargo.toml -p meta-mesh-core --features tincanban-policy --example history_archive_verify
+          cargo build --locked -p tincanban-authority --example history_archive_verify
           cargo build --locked --manifest-path vendor/meta-mesh/Cargo.toml -p meta-mesh-core --example verify_service_login
       - name: Verify public publication protocol and storage
         run: cargo test --locked --manifest-path "$RUNNER_TEMP/tincanban-rusty/Cargo.toml"
@@ -367,7 +368,7 @@ jobs:
       - name: Verify actual clients against restarted Native storage and policy
         env:
           TINCANBAN_RUSTY_BINARY: ${{ runner.temp }}/tincanban-rusty/target/debug/mesh-lighthouse
-          TINCANBAN_HISTORY_VERIFY_BINARY: ${{ github.workspace }}/vendor/meta-mesh/target/debug/examples/history_archive_verify
+          TINCANBAN_HISTORY_VERIFY_BINARY: ${{ github.workspace }}/target/debug/examples/history_archive_verify
           TINCANBAN_PRIOR_READER_PROBE: "1"
         run: npm run test:rusty-management
 
