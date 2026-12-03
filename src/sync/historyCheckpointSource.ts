@@ -10,6 +10,7 @@ import type { useTincanban } from "../state"
 import { stateRuntime } from "../stateContext"
 import { assertWorkspaceWritesAllowed } from "../stateWorkspaceWriteGuard"
 import { defaultStorage } from "../storage"
+import type { StoredCausalEvidence } from "../storageJournal"
 import { exportAuthorizationBundle, localWorkspaceAdmissionAuthority, workspaceRole } from "./changeAuthorization"
 
 export type HistoryCaptureSigner = { personId: string; deviceId: string; certificates: unknown[] }
@@ -167,20 +168,40 @@ function captureAuthorityGuard(tincanban: ReturnType<typeof useTincanban>, works
   }
 }
 
+const blockedCheckpointRevisions = new Map<string, string>()
+
 /** Fail closed: presentation/dismissal never turns quarantined raw history into safe retention deletion. */
 export async function checkpointAdmissionReady(tincanban: ReturnType<typeof useTincanban>, workspaceId: string, bytes?: Uint8Array): Promise<boolean> {
   if (!checkpointRuntimeReady(tincanban)) return false
   const profile = tincanban.getCurrentProfile()
-  if (!profile || (await tincanban.readWorkspaceDoc(workspaceId)).ownerPersonId !== profile.identity.personId) return false
+  if (!profile) return false
+  const revision = await defaultStorage.readWorkspaceRevision(workspaceId)
+  if (revision && blockedCheckpointRevisions.get(workspaceId) === revision) return false
+  if ((await tincanban.readWorkspaceDoc(workspaceId)).ownerPersonId !== profile.identity.personId) return false
   try { await assertWorkspaceWritesAllowed(workspaceId) } catch { return false }
+  const evidence = await readCompleteCheckpointEvidence(workspaceId, revision)
+  return evidence ? checkpointCoversRawHistory(evidence, workspaceId, profile.identity.personId, bytes) : false
+}
+
+async function readCompleteCheckpointEvidence(workspaceId: string, revision?: string) {
   const evidence = await defaultStorage.loadCausalEvidence(workspaceId)
-  if (!evidence || !evidence.decisions.length || evidence.decisions.some(decision => decision.status.type !== "admitted")) return false
+  if (evidence?.decisions.length && evidence.decisions.every(decision => decision.status.type === "admitted")) return evidence
+  // Cache only a durable refusal. Transient write barriers and positive checks must run again.
+  if (revision && revision === await defaultStorage.readWorkspaceRevision(workspaceId)) {
+    blockedCheckpointRevisions.delete(workspaceId)
+    blockedCheckpointRevisions.set(workspaceId, revision)
+    if (blockedCheckpointRevisions.size > 8) blockedCheckpointRevisions.delete(blockedCheckpointRevisions.keys().next().value!)
+  }
+}
+
+function checkpointCoversRawHistory(evidence: StoredCausalEvidence, workspaceId: string, ownerPersonId: string, bytes?: Uint8Array) {
   const raw = load<{ id: string; ownerPersonId: string }>(evidence.bytes)
-  const snapshot = bytes ? load(bytes) : undefined
+  let snapshot: ReturnType<typeof load> | undefined
   try {
+    snapshot = bytes ? load(bytes) : undefined
     const admitted = new Set(evidence.decisions.map(decision => decision.hash))
     const history = getChangesMetaSince(raw, [])
-    return raw.id === workspaceId && raw.ownerPersonId === profile.identity.personId && history.length === admitted.size &&
+    return raw.id === workspaceId && raw.ownerPersonId === ownerPersonId && history.length === admitted.size &&
       history.every(change => admitted.has(change.hash)) && (!snapshot || getHeads(snapshot).sort().join() === getHeads(raw).sort().join())
   } finally { free(raw); if (snapshot) free(snapshot) }
 }

@@ -43,6 +43,25 @@ test("Dismissed or resolved quarantined history and pending history remain reten
   }
 })
 
+test("Given retained snapshots with unadmitted history, when Rusty polls again, then keep the archive without reopening the same durable journal", async () => {
+  const { evidence, app } = fixture()
+  const original = evidence.decisions[0]!
+  evidence.decisions[0] = { hash: original.hash, status: { type: "quarantined", reason: "Unadmitted branch" } }
+  const historyReads = vi.mocked(defaultStorage.loadCausalEvidence)
+  let revision = "blocked-checkpoint-before-admission"
+  vi.spyOn(defaultStorage, "readWorkspaceRevision").mockImplementation(async () => revision)
+  const { checkpointAllowed } = checkpointHooks(app, { workspaceId: "board" } as BlindReplicaConfig, () => {})
+
+  for (let poll = 0; poll < 6; poll++) expect(await checkpointAllowed!()).toBe(false)
+  expect(historyReads).toHaveBeenCalledOnce()
+
+  evidence.decisions[0] = original
+  revision = "blocked-checkpoint-after-admission"
+  expect(await checkpointAllowed!()).toBe(true)
+  expect(await checkpointAllowed!()).toBe(true)
+  expect(historyReads).toHaveBeenCalledTimes(3)
+})
+
 test("Local writes still in flight and changed ownership prevent checkpoint deletion", async () => {
   const { app } = fixture()
   stateRuntime.pendingWrites = 1
