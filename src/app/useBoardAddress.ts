@@ -51,7 +51,7 @@ export function createBoardAddressController(runtime: BoardAddressRuntime, histo
     return "available"
   }
 
-  /** Reveal an already-loaded exact local target while its startup history check runs. */
+  /** Resolve the exact active local board without scanning the catalog. */
   function resolveActivePreview(): BoardAddressStatus {
     const route = currentRoute()
     if (!route) return isBoardAddressPath(location().pathname) ? unavailable("") : "idle"
@@ -158,8 +158,9 @@ export function useBoardAddress(app: WorkspaceAddressApi) {
   async function resolveCurrentAddress() {
     const currentGeneration = ++generation
     unavailableBoardId.value = ""
-    status.value = isBoardAddressPath(window.location.pathname) ? "resolving" : "idle"
-    const result = app.ready.value ? await controller.resolveAddress() : controller.resolveActivePreview()
+    status.value = controller.resolveActivePreview()
+    if (status.value !== "resolving" || !app.ready.value) return
+    const result = await controller.resolveAddress()
     if (currentGeneration !== generation) return
     status.value = result
   }

@@ -64,4 +64,18 @@ test.describe("schema-driven lead editing", () => {
     await expect(form).toBeHidden()
     await expect(page.getByRole("dialog", { name: "Item overview" })).toContainText("Must Retry")
   })
+
+  test("Given an open card draft, when the current board address resolves again, then Save keeps the draft", async ({ page }) => {
+    await createLead(page, "Draft Labs")
+    await page.getByRole("dialog", { name: "Item overview" }).getByRole("button", { name: "Edit" }).click()
+    const form = page.getByRole("dialog", { name: "Edit item" })
+    const role = form.getByLabel("Role *")
+    await role.fill("Draft after address refresh")
+
+    await page.evaluate(() => window.dispatchEvent(new Event("popstate")))
+
+    await expect(role).toHaveValue("Draft after address refresh")
+    await form.getByRole("button", { name: "Save changes" }).click()
+    await expect(page.getByRole("button", { name: "Open Draft Labs — Draft after address refresh" })).toBeVisible()
+  })
 })
