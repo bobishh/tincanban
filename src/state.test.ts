@@ -487,6 +487,31 @@ describe("Repository-backed state and projections (Requirement 1.8)", () => {
     expect(app.activeWorkspace.title).toBe("After recovery")
   })
 
+  it.each([false, true])("Given a background history check, when saving with a workspace switch of %s, then commit only on the originally open board", async switchBoard => {
+    const app = useTincanban()
+    const original = app.activeWorkspace.id
+    const other = await app.createWorkspaceAsync("Another workspace", "blank")
+    await app.switchWorkspace(original)
+    const check = Promise.withResolvers<void>()
+    const checking = causalAdmission.trackWorkspaceAdmission(original, check.promise)
+    const saving = app.executeCommandAsync({ kind: "renameWorkspace", title: "Edit while checking" })
+    void saving.catch(() => {})
+    try {
+      expect(app.activeWorkspace.title).toBe("Job search")
+      if (switchBoard) await app.switchWorkspace(other.id)
+    } finally { check.resolve(); await checking }
+
+    if (switchBoard) {
+      await expect(saving).rejects.toThrow("Workspace or Identity changed")
+      expect(app.activeWorkspace.title).toBe("Another workspace")
+      await app.switchWorkspace(original)
+      expect(app.activeWorkspace.title).toBe("Job search")
+    } else {
+      await expect(saving).resolves.toBeUndefined()
+      expect(app.activeWorkspace.title).toBe("Edit while checking")
+    }
+  })
+
   it("rejects an invalid configured workspace before durable or active-state changes", async () => {
     const tincanban = useTincanban()
     const activeId = tincanban.activeWorkspace.id

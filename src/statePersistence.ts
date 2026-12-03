@@ -23,7 +23,7 @@ import { readLocal, writeLocal } from "./localDb";
 import { loadReviewAction, refreshCausalReview } from "./stateCausalReviewLoader";
 import type { CausalReviewCallbacks } from "./stateCausalReviewLoader";
 import { initialWorkspaceAdmission, reclassifyStoredWorkspace } from "./stateCausalAdmission";
-import { assertWorkspaceAdmissionReady, assertWorkspaceWritesAllowed } from "./stateWorkspaceWriteGuard";
+import { assertWorkspaceAdmissionReady, assertWorkspaceWritesAllowed, checkWorkspaceCommandAdmission } from "./stateWorkspaceWriteGuard";
 import { applyInjectedFixture } from "./stateInjectedFixture";
 import { clearPendingItemMoves } from "./pendingItemMoves";
 import { startPendingWrite } from "./statePendingWrites";
@@ -179,7 +179,8 @@ export async function commitAndPersist(
   const workspaceId = targetWorkspaceId ?? stateRuntime.activeDoc?.id;
   const profile = stateRuntime.currentProfile;
   if (!workspaceId || !profile) throw new Error("Workspace not hydrated");
-  assertWorkspaceAdmissionReady(workspaceId)
+  const admission = checkWorkspaceCommandAdmission(workspaceId, profile, targetWorkspaceId === undefined)
+  if (admission) await admission
   const finishWrite = startPendingWrite(stateRuntime.activeDoc?.id === workspaceId ? stateRuntime.activeDoc : null, command);
   try {
     await persistCommand(workspaceId, command, profile, storage);

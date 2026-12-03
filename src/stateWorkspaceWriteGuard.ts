@@ -1,3 +1,4 @@
+import type { LocalProfile } from "./domain/identity"
 import { stateRuntime } from "./stateContext"
 import { assertWorkspaceNotDeparting } from "./storageWorkspaceDeparture"
 import { workspaceWritesBlocked } from "./sync/changeAuthorization"
@@ -7,6 +8,19 @@ export function assertWorkspaceAdmissionReady(workspaceId: string): void {
   if (stateRuntime.workspaceAdmissionChecks.has(workspaceId)) {
     throw new Error("Saved board is still being checked. Try again when checks finish.")
   }
+}
+
+export function checkWorkspaceCommandAdmission(workspaceId: string, profile: LocalProfile, followsSelection: boolean): void | Promise<void> {
+  const admission = stateRuntime.workspaceAdmissionChecks.get(workspaceId)
+  if (!admission || stateRuntime.workspaceSelectionPending !== null) return assertWorkspaceAdmissionReady(workspaceId)
+  const selection = stateRuntime.workspaceSelectionVersion
+  return admission.then(() => {
+    if (!stateRuntime.ready.value || stateRuntime.currentProfile !== profile ||
+        (followsSelection && selection !== stateRuntime.workspaceSelectionVersion)) {
+      throw new Error("Workspace or Identity changed. Retry the edit.")
+    }
+    assertWorkspaceAdmissionReady(workspaceId)
+  })
 }
 
 export async function assertWorkspaceWritesAllowed(workspaceId?: string): Promise<void> {
