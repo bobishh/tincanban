@@ -4,9 +4,12 @@ import { sha256Base64Url } from "../domain/identity"
 import { defaultStorage } from "../storage"
 import { readPeerHistoryRecoveryObject } from "./workspacePeerHistoryRecoveryObjects"
 import type { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
+import type { createLegacyArchiveSourceReader } from "./peerHistoryStorage"
 
 export type HistoryCatalogue = { context: ArchiveTreeContext; root: ArchiveIndexRoot }
-type Checkpoint = { workspaceId: string; baselineId: string; genesisHash: string; sourceHeads: string[]; archive: HistoryCatalogue;
+type LegacyArchiveReader = ReturnType<typeof createLegacyArchiveSourceReader>
+export type OpenLegacyArchiveReader = () => Promise<LegacyArchiveReader>
+type Checkpoint = { workspaceId: string; baselineId: string; genesisHash: string; admittedHeads: string[]; archive: HistoryCatalogue;
   previousBaselineId: string | null; scopeAuthority?: { genesis: unknown } }
 
 async function findArchivedChange(catalogue: HistoryCatalogue, hash: string, read: ArchiveObjectStore["read"]) {
@@ -38,11 +41,12 @@ export async function archiveContainsAdmittedChange(catalogue: HistoryCatalogue,
 }
 
 /** A storage cursor can still contain snapshots of changes already in the current local archive. */
-export async function isArchivedStorageSnapshot(workspaceId: string, personId: string, bytes: Uint8Array, guard: () => void): Promise<boolean> {
+export async function isArchivedStorageSnapshot(workspaceId: string, personId: string, bytes: Uint8Array, guard: () => void,
+  openLegacyReader?: OpenLegacyArchiveReader): Promise<boolean> {
   return withLocalArchive(workspaceId, personId, guard, async (basis, checkpoint) => {
     const heads = archivedHeads(bytes, checkpoint)
     if (!heads) return false
-    if (!await archiveCoversHashes(basis, checkpoint, heads, personId, guard)) {
+    if (!await archiveCoversHashes(basis, checkpoint, heads, personId, guard, openLegacyReader)) {
       throw new Error("Storage contains an edit outside this board's archived history")
     }
     return true
@@ -50,9 +54,10 @@ export async function isArchivedStorageSnapshot(workspaceId: string, personId: s
 }
 
 /** Old transport deltas can advance the cursor only when every supplied change and head is retained. */
-export function isArchivedStorageDelta(workspaceId: string, personId: string, hashes: readonly string[], guard: () => void): Promise<boolean> {
+export function isArchivedStorageDelta(workspaceId: string, personId: string, hashes: readonly string[], guard: () => void,
+  openLegacyReader?: OpenLegacyArchiveReader): Promise<boolean> {
   return withLocalArchive(workspaceId, personId, guard,
-    (basis, checkpoint) => archiveCoversHashes(basis, checkpoint, hashes, personId, guard))
+    (basis, checkpoint) => archiveCoversHashes(basis, checkpoint, hashes, personId, guard, openLegacyReader))
 }
 
 async function withLocalArchive(workspaceId: string, personId: string, guard: () => void,
@@ -88,17 +93,23 @@ function archivedHeads(bytes: Uint8Array, payload: Checkpoint): string[] | undef
 }
 
 async function archiveCoversHashes(basis: WasmVerifiedReceivedHistoryBaseline, checkpoint: Checkpoint, hashes: readonly string[],
-  personId: string, guard: () => void) {
+  personId: string, guard: () => void, openLegacyReader?: OpenLegacyArchiveReader) {
   const missing = new Set(hashes)
   const retained = basis.plaintextObjects() as Map<string, Uint8Array>
-  await checkCatalogue(checkpoint, missing, async id => retained.get(id) ??
-    readPeerHistoryRecoveryObject(personId, checkpoint.workspaceId, checkpoint.baselineId, id, guard), guard)
+  let reader: ReturnType<OpenLegacyArchiveReader> | undefined
+  const readSaved = openLegacyReader && (async (id: string) => (await (reader ??= openLegacyReader()))(id))
+  let legacy: ReturnType<LegacyArchiveReader> | undefined
+  await checkCatalogue(checkpoint, missing, async (id, _limit, binding) => {
+    const local = retained.get(id) ?? await readPeerHistoryRecoveryObject(personId, checkpoint.workspaceId, checkpoint.baselineId, id, guard)
+    if (local || !binding || !readSaved) return local
+    return (await (legacy ??= readSaved(checkpoint.baselineId)))?.read(id, binding)
+  }, guard)
   if (!missing.size || !checkpoint.previousBaselineId || !checkpoint.scopeAuthority) return !missing.size
   const { workspacePeerHistoryRecoveryLineage } = await import("./workspacePeerHistoryLineage")
   const trustedScopeAuthority = { genesis: checkpoint.scopeAuthority.genesis, grants: [], grantIssuers: [], revocations: [],
     controlTransfers: [], successionTransfers: [] }
   const lineage = await workspacePeerHistoryRecoveryLineage({ workspaceId: checkpoint.workspaceId, personId,
-    trustedScopeAuthority, ensureCurrent: guard, guard })
+    trustedScopeAuthority, ensureCurrent: guard, guard, activeBaselineId: checkpoint.baselineId, readSaved })
   const sources = new Map(lineage.sources.map(source => [source.baselineId, source]))
   let parentId = checkpoint.previousBaselineId
   for (let depth = 1; parentId && missing.size && depth < 256; depth++) {
@@ -112,9 +123,9 @@ async function archiveCoversHashes(basis: WasmVerifiedReceivedHistoryBaseline, c
 }
 
 async function checkCatalogue(checkpoint: Checkpoint, missing: Set<string>, read: ArchiveObjectStore["read"], guard: () => void) {
-  const signedHeads = new Set(checkpoint.sourceHeads)
+  const admittedHeads = new Set(checkpoint.admittedHeads)
   for (const hash of missing) {
     guard()
-    if (signedHeads.has(hash) || await archiveContainsAdmittedChange(checkpoint.archive, hash, read)) missing.delete(hash)
+    if (admittedHeads.has(hash) || await archiveContainsAdmittedChange(checkpoint.archive, hash, read)) missing.delete(hash)
   }
 }

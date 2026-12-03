@@ -139,7 +139,7 @@ export async function storeWorkspaceHistoryLineage(input: { personId: string; co
   return capturePeerHistoryBackup({ version: 1, keyEpoch: config.keyEpoch, entries }, config.workspaceId, activeBaselineId)
 }
 
-function createLegacyArchiveSourceReader(personId: string, workspaceId: string, ensureCurrent: () => void,
+export function createLegacyArchiveSourceReader(personId: string, workspaceId: string, ensureCurrent: () => void,
   guard: () => Promise<void>, fetchFor: (config: BlindReplicaConfig) => RustyFetch) {
   const repository = createReceivedHistoryBaselineRepository(workspaceId, ensureCurrent)
   let rows: ReturnType<typeof repository.readArchiveRecords> | undefined

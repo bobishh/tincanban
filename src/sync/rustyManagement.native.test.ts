@@ -50,6 +50,7 @@ import { ensureWorkspaceReplicaWriter } from "./workspaceReplicaWriter"
 import { confirmRustyAttachmentCoverage } from "./attachmentCoverage"
 import { createBlindReplica } from "./blindReplicaStore"
 import { receiveBlindReplicaHistory } from "./blindReplicaHistoryReceive"
+import { createBlindHistoryStoreHooks } from "./blindReplicaHistoryStore"
 import { createReceivedHistoryBaselineRepository } from "./receivedHistoryBaselineRepository"
 import { reverifyActiveHistoryForWorkspace } from "./historyBaselineStartup"
 import { readPeerHistoryBackupBasis, storePeerHistoryArchive, storeWorkspaceHistoryLineage } from "./peerHistoryStorage"
@@ -576,9 +577,11 @@ async function appShapedNativeHistory(signer: CryptoKey) {
   const base = Automerge.from(seed)
   let fork: Automerge.Doc<WorkspaceDocumentV2> | undefined
   try {
-    const baseHashes = Automerge.getAllChanges(base).map(change => Automerge.decodeChange(change).hash)
+    const admitted = Automerge.change(base, draft => { draft.title = "Admitted title before compaction" })
+    const baseHashes = Automerge.getAllChanges(admitted).map(change => Automerge.decodeChange(change).hash)
     const admittedProof = await createProof(baseHashes)
-    const quarantined = Automerge.change(base, draft => { draft.title = "Unsigned overwrite remains quarantined" })
+    const quarantined = Automerge.change(admitted, draft => { draft.title = "Unsigned overwrite remains quarantined" })
+    const [quarantinedHash] = Automerge.getHeads(quarantined)
     fork = Automerge.clone(quarantined)
     const missing = Automerge.change(fork, draft => { Object.assign(draft, { missing: "This dependency is deliberately absent" }) })
     const pending = Automerge.change(missing, draft => { Object.assign(draft, { pending: "Keep compressed original unchanged. ".repeat(500) }) })
@@ -594,7 +597,7 @@ async function appShapedNativeHistory(signer: CryptoKey) {
           encodeBlindBytes(new TextEncoder().encode(canonicalizeJson(pendingProof)))],
         pending: [encodeBlindBytes(pendingBytes)],
       },
-      expected: { ...capturedHistory.expected, admittedHash: baseHashes.at(-1)!, pendingHash,
+      expected: { ...capturedHistory.expected, admittedHash: baseHashes.at(-1)!, admittedPrefixHash: baseHashes[0]!, quarantinedHash: quarantinedHash!, pendingHash,
         nodeCount: fixtureStateNodeCount(seed) },
     }
   } finally {
@@ -840,16 +843,21 @@ test("Given a Native-derived original-history catalogue, when data and locator c
     const [browserConfig] = await getReplicaConfigurations(profile.identity.personId)
     if (!browserConfig) throw new Error("Legacy browser restore fixture is missing its storage connection")
     const mergeAuthorizedWorkspace = vi.fn(async () => {})
-    await receiveBlindReplicaHistory({ config: browserConfig, owner: profile.identity.personId, guardIdentity: () => {},
+    const receiveContext = { config: browserConfig, owner: profile.identity.personId, guardIdentity: () => {},
       scopeFetch: fetch, readReplicaProgress: () => getPrivateReplicaProgress(profile.identity.personId, browserConfig),
-      tincanban: { mergeAuthorizedWorkspace, readWorkspaceBytes: async () => { throw new WorkspaceUnavailableError() } } as never },
-    context.workspaceId, current.document, historyFixture.originals.authorizations, wire)
+      tincanban: { mergeAuthorizedWorkspace, getCurrentProfile: () => profile,
+        readWorkspaceBytes: async () => { throw new WorkspaceUnavailableError() } } as never }
+    await receiveBlindReplicaHistory(receiveContext, context.workspaceId, current.document, historyFixture.originals.authorizations, wire)
     expect(mergeAuthorizedWorkspace).toHaveBeenCalledOnce()
     const browserRepository = createReceivedHistoryBaselineRepository(context.workspaceId, () => {})
     expect((await browserRepository.readActive())?.wire).toEqual(wire)
     const restartedBrowser = await reverifyActiveHistoryForWorkspace(context.workspaceId, profile.identity.personId, () => {})
     try { expect(restartedBrowser?.document()).toEqual(current.document) }
     finally { restartedBrowser?.free() }
+
+    const { coversArchivedDelta } = createBlindHistoryStoreHooks(receiveContext, async () => {})
+    await expect.soft(coversArchivedDelta!(context.workspaceId, [historyFixture.expected.admittedPrefixHash])).resolves.toBe(true)
+    await expect.soft(coversArchivedDelta!(context.workspaceId, [historyFixture.expected.quarantinedHash])).resolves.toBe(false)
 
     const newAccess = { ...access, scopeId: `migrated-${crypto.randomUUID()}` }
     newAccess.policyRevision = await approveRustyScope(newAccess, profile, false, { minimumWriterVersion: 2 })

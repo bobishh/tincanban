@@ -2,13 +2,13 @@ import { canonicalizeJson, type LocalProfile } from "../domain/identity"
 import type { useTincanban } from "../state"
 import type { BlindReplicaConfig } from "../product-replica/config"
 import { readWorkspaceSigningAuthority } from "./changeAuthorization"
-import { createRustyIdentityProfileScopeFetcher, ensureRustyWorkspaceScopeAuthority } from "./rustyIdentityTransport"
+import { createRustyIdentityProfileScopeFetcher, ensureRustyWorkspaceScopeAuthority, principalForBoardStorageAccess } from "./rustyIdentityTransport"
 import { assertParticipantStorageAccess } from "./workspaceRustyGuard"
 
 /** Reading archived objects uses the current registered authority and the exact saved scope. */
 export function archiveScopeFetch(app: ReturnType<typeof useTincanban>, profile: LocalProfile,
   config: BlindReplicaConfig, ensureCurrent: () => void, checkScope?: (scope: unknown) => void) {
-  return createRustyIdentityProfileScopeFetcher({ access: config, profile, ensureCurrent: async () => {
+  return createRustyIdentityProfileScopeFetcher({ access: config, profile, principal: principalForBoardStorageAccess(config.boardAccess), ensureCurrent: async () => {
     ensureCurrent()
     if (config.boardAccess) await assertParticipantStorageAccess(app, config)
     ensureCurrent()

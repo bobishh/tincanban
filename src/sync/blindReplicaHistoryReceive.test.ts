@@ -39,7 +39,7 @@ it("Given an older storage checkpoint, when its document is fully archived, then
   ports.active.mockResolvedValue({ originalJson: () => Uint8Array.of(2), envelope: () => ({ payload: { historyEpoch: 2 } }) })
   ports.archived.mockResolvedValue(true)
   await expect(receiveBlindReplicaHistory(f.context, "board", f.document, {}, f.wire, "unused old archive route")).resolves.toBe("archived")
-  expect(ports.archived).toHaveBeenCalledWith("board", "owner", f.document, f.context.guardIdentity)
+  expect(ports.archived).toHaveBeenCalledWith("board", "owner", f.document, f.context.guardIdentity, undefined)
   expect(f.merge).not.toHaveBeenCalled()
   expect(ports.adopt).not.toHaveBeenCalled()
   expect(ports.verify).not.toHaveBeenCalled()
@@ -60,7 +60,7 @@ it("Given storage paired the active checkpoint with a pre-compaction document, w
   f.merge.mockRejectedValue(new Error("History tail does not descend from the verified compact basis"))
   ports.archived.mockResolvedValue(true)
   await expect(receiveBlindReplicaHistory(f.context, "board", f.document, {}, f.wire)).resolves.toBe("archived")
-  expect(ports.archived).toHaveBeenCalledWith("board", "owner", f.document, f.context.guardIdentity)
+  expect(ports.archived).toHaveBeenCalledWith("board", "owner", f.document, f.context.guardIdentity, undefined)
   expect(ports.adopt).not.toHaveBeenCalled()
 })
 

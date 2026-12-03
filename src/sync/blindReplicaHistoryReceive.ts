@@ -6,13 +6,14 @@ import type { RustyFetch } from "@meta-uber/mesh-replication/rusty-replica"
 import type { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { peerStore } from "./peerStore"
 import { mergeCurrentBlindHistory } from "./blindCurrentHistory"
-import { isArchivedStorageSnapshot } from "./archivedSnapshotCoverage"
+import { isArchivedStorageSnapshot, type OpenLegacyArchiveReader } from "./archivedSnapshotCoverage"
 import { activatePeerBrowserHistoryBaseline } from "./browserPeerHistoryBaselineReceive"
 import type { BlindReplicaConfig } from "./blindReplication"
 import type { getPrivateReplicaProgress } from "./privateReplicaRepository"
 
 export type ReceiveContext = { config: BlindReplicaConfig; tincanban: ReturnType<typeof useTincanban>; owner: string
-  guardIdentity: () => void; readReplicaProgress: () => ReturnType<typeof getPrivateReplicaProgress>; scopeFetch: RustyFetch }
+  guardIdentity: () => void; readReplicaProgress: () => ReturnType<typeof getPrivateReplicaProgress>; scopeFetch: RustyFetch;
+  openLegacyArchiveReader?: OpenLegacyArchiveReader }
 type HistoryWire = ReturnType<typeof parseWorkspaceHistorySnapshot>
 
 /** A storage snapshot carries the same signed baseline a connected device would send. */
@@ -29,7 +30,7 @@ export async function receiveBlindReplicaHistory(context: ReceiveContext, id: st
     const ensureCurrent = async () => { guardIdentity(); await readReplicaProgress(); guardIdentity() }
     const merge = (bytes: Uint8Array, evidence: unknown, basis: WasmVerifiedReceivedHistoryBaseline) =>
       tincanban.mergeAuthorizedWorkspace(id, bytes, evidence, undefined, basis)
-    const coversArchived = () => isArchivedStorageSnapshot(id, owner, document, guardIdentity)
+    const coversArchived = () => isArchivedStorageSnapshot(id, owner, document, guardIdentity, context.openLegacyArchiveReader)
     let saveHistoryArchive: Awaited<ReturnType<typeof prepareHistoryArchiveReceipt>>
     let archived = false
     const reused = await mergeCurrentBlindHistory({ previous, signedJson: wire.signedJson, document, authorization, ensureCurrent,

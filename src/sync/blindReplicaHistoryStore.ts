@@ -2,7 +2,7 @@ import { defaultStorage } from "../storage"
 import type { WorkspaceHistorySnapshot } from "../product-replica"
 import { receiveBlindReplicaHistory, type ReceiveContext } from "./blindReplicaHistoryReceive"
 import { rememberAdmittedRustyWorkspaceAuthority } from "./rustyWorkspaceAuthority"
-import { isArchivedStorageDelta, isArchivedStorageSnapshot } from "./archivedSnapshotCoverage"
+import { isArchivedStorageDelta, isArchivedStorageSnapshot, type OpenLegacyArchiveReader } from "./archivedSnapshotCoverage"
 import type { BlindReplicaConfig, BlindReplicaStore } from "./blindReplication"
 import type { createPeerHistoryBackupPublisher } from "./peerHistoryBackupPublisher"
 import { meshTrace } from "./meshTrace"
@@ -17,6 +17,17 @@ export function createBlindHistoryStoreHooks(context: ReceiveContext, publishSna
     personId: owner, config, app: tincanban, ensureCurrent: guardIdentity,
     guard: async () => { await readReplicaProgress() }, publishSnapshot,
   }))
+  const openLegacyArchiveReader: OpenLegacyArchiveReader = async () => {
+    const { createLegacyArchiveSourceReader } = await import("./peerHistoryStorage")
+    const { archiveScopeFetch } = await import("./workspaceHistoryReadAccess")
+    guardIdentity()
+    const profile = tincanban.getCurrentProfile()
+    if (profile?.identity.personId !== owner) throw new Error("Identity is unavailable for archived storage admission")
+    return createLegacyArchiveSourceReader(owner, config.workspaceId, guardIdentity, async () => { await readReplicaProgress() }, source =>
+      source.origin === config.origin && source.scopeId === config.scopeId && source.servicePublicKey === config.servicePublicKey
+        ? context.scopeFetch : archiveScopeFetch(tincanban, profile, source, guardIdentity))
+  }
+  const receiverContext = { ...context, openLegacyArchiveReader }
   return {
     readHistoryBaseline: createHistorySnapshotReader(config, guardIdentity),
     readHistoryArchive: async (_id, history) => (await loadHistoryBackup()).read(history),
@@ -29,15 +40,15 @@ export function createBlindHistoryStoreHooks(context: ReceiveContext, publishSna
         if (id) (await loadHistoryBackup()).start()
       }).catch(error => meshTrace("mesh.rusty.history.backup.failed", { workspaceId: config.workspaceId, error }, "warn"))
     },
-    coversArchivedDelta: (id, hashes) => isArchivedStorageDelta(id, owner, hashes, guardIdentity),
+    coversArchivedDelta: (id, hashes) => isArchivedStorageDelta(id, owner, hashes, guardIdentity, openLegacyArchiveReader),
     merge: async (id, bytes, authorization) => {
       guardIdentity()
-      if (await isArchivedStorageSnapshot(id, owner, bytes, guardIdentity)) return
+      if (await isArchivedStorageSnapshot(id, owner, bytes, guardIdentity, openLegacyArchiveReader)) return
       await tincanban.mergeAuthorizedWorkspace(id, bytes, authorization)
       await rememberAdmittedRustyWorkspaceAuthority(config, bytes, authorization, guardIdentity)
     },
     receiveHistoryBaseline: async (id, bytes, authorization, history, archive) => {
-      const result = await receiveBlindReplicaHistory(context, id, bytes, authorization, history, archive)
+      const result = await receiveBlindReplicaHistory(receiverContext, id, bytes, authorization, history, archive)
       if (result === "archived") return result
       await rememberAdmittedRustyWorkspaceAuthority(config, bytes, authorization, guardIdentity)
     },
