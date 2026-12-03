@@ -107,6 +107,37 @@ it("Given an existing paused automation, when activation export retries, then it
   await expect(prepareAutomationActivation(input)).rejects.toThrow(/deleted/i)
 })
 
+it("keeps the original signed scope order when upgrading standing Automation to membership", async () => {
+  const owner = await bootstrapIdentity("Owner")
+  const doc = createWorkspaceDoc("standing-upgrade", "Applications", owner.identity.personId, "job-search")
+  resetIdentityStorageForTest()
+  const worker = await bootstrapIdentity("Automation")
+  const input = { profile: owner, doc, bytes: new Uint8Array([1]),
+    authorization: { version: 1 as const, records: [], authority: { currentOwner: { personId: owner.identity.personId }, currentEpoch: 1 } },
+    blind: { workspaceId: doc.id }, worker: { definitionId: "upgrade-intake", origin: "https://automation.example.test",
+      personId: worker.identity.personId, identityPublicKey: worker.identity.publicKey, deviceId: worker.device.deviceId,
+      devicePublicKey: worker.device.publicKey, deviceCertificate: worker.certificate }, expiresAt: Date.now() + 60_000 }
+  const standing = await prepareAutomationActivation({ ...input, serviceIssuerKeyId: "A".repeat(43) })
+  const { automation } = standing.grant.payload
+  const fieldIds = [...automation.fieldIds].reverse()
+  expect(fieldIds).not.toEqual(automation.fieldIds)
+  const grant = await signEnvelope(owner.privateKeys.devicePrivateKey, {
+    ...standing.grant.payload, automation: { ...automation, fieldIds },
+  }, owner.device.deviceId)
+  const id = `automation:${standing.definition.payload.id}`
+  doc.entities[id] = { id, kind: "automation", title: standing.definition.payload.name,
+    definition: JSON.stringify(standing.definition.payload), approval: JSON.stringify({ definition: standing.definition, grant }),
+    executor: { origin: input.worker.origin, personId: worker.identity.personId },
+    controls: { [crypto.randomUUID()]: JSON.stringify({ state: "paused", supersedes: [] }) },
+    placement: { parentId: standing.bindings.boardId, rank: "0/1" }, archivedAt: null,
+    createdAt: "2026-10-15T10:00:00.000Z", updatedAt: "2026-10-15T10:00:00.000Z" }
+
+  const membership = await prepareAutomationActivation({ ...input, membership: true })
+  const { service, ...claims } = grant.payload.automation
+  expect(membership.grant.payload.automation).toEqual({ ...claims,
+    membership: { version: 1, definitionId: service.definitionId } })
+})
+
 it("Given an expired paused approval, when owner explicitly renews, then keep typed definition identity and requested expiry", async () => {
   vi.useFakeTimers()
   vi.setSystemTime(new Date("2026-10-15T10:00:00.000Z"))

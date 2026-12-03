@@ -75,12 +75,14 @@ export async function prepareAutomationActivation<
   const membership = Boolean(mesh || input.membership)
   if (membership && serviceIssuerKeyId) throw new Error("Conflicting automation access modes")
   let configuration = input.configuration
+  let signedFieldOrder: readonly string[] | undefined
   const initial = { document: encodeBlindBytes(input.bytes), authorization, chat: null }
   if (existing) {
     const prior = await resolveExistingActivation({ existing, bindings, input })
     if (prior.approval) return { version: 2 as const, workspaceId: doc.id, blind, ...prior.approval, mesh, bindings: prior.bindings, initial }
     configuration = prior.configuration
     bindings = prior.bindings
+    signedFieldOrder = prior.signedFieldOrder
   }
   const { configured, type, parameters, typeVersion } = configuredActivation({ doc, configuration }, bindings)
   const contextFor = input.signingContext ?? ((purpose: string, binding: Record<string, string | number>) =>
@@ -90,7 +92,7 @@ export async function prepareAutomationActivation<
   const grantContext = await contextFor("workspace-grant", { workspaceId: doc.id, personId: worker.personId,
     accessEpoch: authorization.authority.currentEpoch })
   initial.authorization = carryActivationSignerEvidence(profile, authorization, grantContext)
-  const scope = { version: typeVersion, boardId: bindings.boardId, columns: bindings.columns, fieldIds: Object.values(bindings.fieldIds) }
+  const scope = automationBoardScope(typeVersion, bindings, signedFieldOrder)
   const issuer = signingEvidence(grantContext)
   const intent = { workspaceId: doc.id, personId: worker.personId, accessEpoch: authorization.authority.currentEpoch }
   const signer = { personId: grantContext.personId, deviceId: grantContext.deviceId, publicKey: issuer.identity.publicKey,
@@ -134,7 +136,14 @@ async function resolveExistingActivation({ existing, bindings, input }: {
   if (configuration && canonicalizeJson(configuration) !== canonicalizeJson(existingConfiguration)) {
     throw new Error("Automation access upgrade must preserve the existing configuration")
   }
-  return { bindings: priorBindings, configuration: existingConfiguration }
+  return { bindings: priorBindings, configuration: existingConfiguration,
+    signedFieldOrder: approval.grant.payload.automation.fieldIds }
+}
+
+function automationBoardScope(version: 1 | 2, bindings: ReturnType<typeof selectAutomationBindings>, signedFieldOrder?: readonly string[]) {
+  const fieldIds = Object.values(bindings.fieldIds)
+  return { version, boardId: bindings.boardId, columns: bindings.columns,
+    fieldIds: signedFieldOrder?.filter(id => fieldIds.includes(id)) ?? fieldIds }
 }
 
 function configuredActivation(
