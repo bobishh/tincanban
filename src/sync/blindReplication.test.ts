@@ -7,26 +7,28 @@ import * as Automerge from "@automerge/automerge/slim"
 import { blindHash, canonicalBlindJson, type BlindAccess, type BlindReceipt, blindObjectId } from "./blindClient"
 import type { BlindObject } from "@meta-uber/mesh-replication/rusty-replica"
 import { emptyReplicaState, type ReplicaState } from "@meta-uber/mesh-replication/replica-engine"
+import { PendingHistoryUpload } from "./rustyCheckpointRecovery"
 
 const signer = await createReceiptSigner()
 let receiptSequence = 0
 const receiptCache = new Map<string, BlindReceipt>()
 
-async function checkpointRefreshFixture() {
+async function checkpointRefreshFixture(options: { history?: boolean; rejectRetry?: boolean } = {}) {
   const oldKey = crypto.getRandomValues(new Uint8Array(32)), nextKey = crypto.getRandomValues(new Uint8Array(32))
   const config: BlindReplicaConfig = { origin: "https://rusty.example", scopeId: "checkpoint-refresh", workspaceId: "board",
     servicePublicKey: signer.publicKey, readToken: "read", writeToken: "write", policyRevision: 2, keyEpoch: 2,
     contentKey: encodeBlindBytes(nextKey), historicalContentKeys: { "1": encodeBlindBytes(oldKey) }, cursor: 0, lastUploaded: "" }
   let progress = emptyReplicaState<BlindObject>("checkpoint-browser"), revision = "local", document = new Uint8Array([1])
   const checkpoint = await encryptBlindObject(config.scopeId, 1, oldKey, new TextEncoder().encode(JSON.stringify({
-    version: 1, workspaceId: config.workspaceId, document: encodeBlindBytes(new Uint8Array([7])), authorization: { signed: true }, chat: null,
+    version: options.history ? 2 : 1, workspaceId: config.workspaceId, document: encodeBlindBytes(new Uint8Array([7])),
+    authorization: { signed: true }, chat: null, ...(options.history ? { history: { signedJson: "basis" } } : {}),
   })))
   const inventory = vi.fn(async (_access: BlindAccess, after: number) => after < 7
     ? { objects: [{ objectId: await blindObjectId(checkpoint), sequence: 7 }], cursor: 7, hasMore: false }
     : { objects: [], cursor: after, hasMore: false })
   const upload = vi.fn(async (access: BlindAccess, object: BlindObject, requestId: string, observedSequence = 0) => {
     if (upload.mock.calls.length === 1) throw new Error("Original reply lost")
-    if (observedSequence < 7) throw Object.assign(new Error("checkpoint generation required; refresh storage inventory before uploading new objects"),
+    if (options.rejectRetry !== false && observedSequence < 7) throw Object.assign(new Error("checkpoint generation required; refresh storage inventory before uploading new objects"),
       { code: "checkpoint_generation_required", status: 409 })
     receiptSequence = Math.max(receiptSequence, 7)
     return signedReceipt(access, object, requestId)
@@ -42,7 +44,14 @@ async function checkpointRefreshFixture() {
       expect(progress.generation).toBe(expected); progress = structuredClone(next); commits.push(structuredClone(next))
     },
   }
-  const open = () => new BlindReplica({ ...config }, store, { inventory, download: async () => checkpoint, upload })
+  const receiveHistoryBaseline = vi.fn(async (id: string, remote: Uint8Array, _authorization: unknown, _history: unknown,
+    _archive: unknown, rejectedRequestId?: string) => {
+    if (progress.pending && progress.pending.requestId !== rejectedRequestId) {
+      throw new PendingHistoryUpload("Confirm the saved storage upload before switching history")
+    }
+    await store.merge(id, remote)
+  })
+  const open = () => new BlindReplica({ ...config }, { ...store, receiveHistoryBaseline }, { inventory, download: async () => checkpoint, upload })
   return { open, inventory, upload, store, commits, progress: () => structuredClone(progress) }
 }
 
@@ -104,6 +113,29 @@ test("Given a stale outbox and a newer admitted checkpoint, when ordinary pollin
   expect(f.progress().pending).toBeUndefined()
   expect(f.progress().cursor).toBe(7)
   expect(f.upload.mock.calls.map(call => call[3])).toEqual([0, 0, 7])
+})
+
+test.each([false, true])("Given a saved upload competing with new history, when polling resumes with checkpoint rejection %s, then settle the exact request and continue", async rejectRetry => {
+  const f = await checkpointRefreshFixture({ history: true, rejectRetry })
+  await expect(f.open().push()).rejects.toThrow("Original reply lost")
+  const pending = f.progress().pending!
+  await expect(f.open().sync()).resolves.toBe(true)
+  expect(f.upload.mock.calls[1]).toEqual(f.upload.mock.calls[0])
+  expect(f.store.merge).toHaveBeenCalledOnce()
+  expect(f.progress()).toMatchObject({ cursor: 7, lastUploaded: expect.any(String) })
+  expect(f.progress().pending).toBeUndefined()
+  if (rejectRetry) expect(f.commits.find(value => value.cursor === 7)?.pending).toEqual(pending)
+})
+
+test("Given history needs an upload to settle, when its retry fails, then keep the request and report storage unavailable", async () => {
+  const f = await checkpointRefreshFixture({ history: true })
+  await expect(f.open().push()).rejects.toThrow("Original reply lost")
+  const before = f.progress()
+  f.upload.mockRejectedValueOnce(new Error("Retry failed"))
+  const observeRead = vi.fn()
+  await expect(f.open().sync(observeRead)).rejects.toThrow("Retry failed")
+  expect(f.progress()).toEqual(before)
+  expect(observeRead.mock.calls).toEqual([[{ phase: "catching-up" }], [{ phase: "unavailable" }]])
 })
 
 test("Given a rejected request but denied checkpoint admission, when refreshing, then preserve its exact ciphertext and never prepare another upload", async () => {

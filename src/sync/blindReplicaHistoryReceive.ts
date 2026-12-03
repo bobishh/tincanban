@@ -11,6 +11,7 @@ import { isArchivedStorageSnapshot, type OpenLegacyArchiveReader } from "./archi
 import { activatePeerBrowserHistoryBaseline } from "./browserPeerHistoryBaselineReceive"
 import type { BlindReplicaConfig } from "./blindReplication"
 import type { getPrivateReplicaProgress } from "./privateReplicaRepository"
+import { PendingHistoryUpload } from "./rustyCheckpointRecovery"
 
 export type ReceiveContext = { config: BlindReplicaConfig; tincanban: ReturnType<typeof useTincanban>; owner: string
   guardIdentity: () => void; readReplicaProgress: () => ReturnType<typeof getPrivateReplicaProgress>; scopeFetch: RustyFetch;
@@ -18,7 +19,7 @@ export type ReceiveContext = { config: BlindReplicaConfig; tincanban: ReturnType
 
 /** A storage snapshot carries the same signed baseline a connected device would send. */
 export async function receiveBlindReplicaHistory(context: ReceiveContext, id: string, document: Uint8Array, authorization: unknown,
-  history: unknown, historyArchive?: unknown) {
+  history: unknown, historyArchive?: unknown, rejectedRequestId?: string) {
   const { config, tincanban, owner, guardIdentity, readReplicaProgress } = context
   guardIdentity()
   if (id !== config.workspaceId) throw new Error("History baseline belongs to another workspace")
@@ -52,7 +53,7 @@ export async function receiveBlindReplicaHistory(context: ReceiveContext, id: st
     }
     if (!reused) {
       saveHistoryArchive = await prepareHistoryArchiveReceipt(context, wire, historyArchive)
-      await adoptBlindHistory(context, wire, historyArchive, previous, ensureCurrent, basis => merge(document, authorization, basis))
+      await adoptBlindHistory(context, wire, historyArchive, previous, ensureCurrent, basis => merge(document, authorization, basis), rejectedRequestId)
     }
     await saveHistoryArchive?.()
     return "admitted"
@@ -67,12 +68,14 @@ function isOlderHistory(wire: StorageHistorySnapshot, previous: WasmVerifiedRece
 
 async function adoptBlindHistory(context: ReceiveContext, wire: StorageHistorySnapshot, historyArchive: unknown,
   previous: WasmVerifiedReceivedHistoryBaseline | undefined, ensureCurrent: () => Promise<void>,
-  merge: (basis: WasmVerifiedReceivedHistoryBaseline) => Promise<void>) {
+  merge: (basis: WasmVerifiedReceivedHistoryBaseline) => Promise<void>, rejectedRequestId?: string) {
   const { config, tincanban, guardIdentity } = context
   const id = config.workspaceId
   const progress = await context.readReplicaProgress()
   guardIdentity()
-  if (progress.pending) throw new Error("Confirm the saved storage upload before switching history")
+  if (progress.pending && progress.pending.requestId !== rejectedRequestId) {
+    throw new PendingHistoryUpload("Confirm the saved storage upload before switching history")
+  }
   const record = await peerStore.getWorkspaceAuthority(id) ?? await peerStore.getWorkspaceCredential(id)
   guardIdentity()
   const trustedScopeAuthority = record?.scopeAuthoritySnapshot

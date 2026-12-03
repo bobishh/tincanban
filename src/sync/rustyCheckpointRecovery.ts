@@ -3,6 +3,8 @@ import type { ReplicaPending, ReplicaState } from "@meta-uber/mesh-replication/r
 import { record } from "./telemetry"
 
 type Attempt<Object> = { object: Object; requestId: string; observedSequence: number }
+export class PendingHistoryUpload extends Error {}
+
 class RejectedCheckpointUpload<Object> extends Error {
   constructor(readonly attempt: Attempt<Object>, cause: unknown) {
     super("Rusty history changed. Synchronization will refresh it automatically.", { cause })
@@ -25,7 +27,7 @@ type CheckpointRefreshPorts<Object> = {
   guard: () => Promise<void>
   read: () => Promise<ReplicaState<Object>>
   commit: (expected: number, next: ReplicaState<Object>) => Promise<void>
-  pull: () => Promise<boolean>
+  pull: (rejectedRequestId: string) => Promise<boolean>
   push: () => Promise<boolean>
   /** Forget in-memory observations only; persisted receipts and cursor remain intact. */
   restart: () => void
@@ -53,7 +55,7 @@ export async function pushWithCheckpointRefresh<Object>(ports: CheckpointRefresh
     const rejected = await ports.read()
     assertRejectedPending(rejected.pending, error.attempt)
     observe(ports, "started")
-    const caughtUp = await ports.pull()
+    const caughtUp = await ports.pull(error.attempt.requestId)
     await ports.guard()
     const current = await ports.read()
     if (canonicalizeJson(current.pending) !== canonicalizeJson(rejected.pending)) {

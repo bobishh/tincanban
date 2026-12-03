@@ -148,9 +148,12 @@ reader; neither Rusty nor a storage receipt grants editing authority. History
 baselines travel through owner checkpoints. Chat, access-policy and attachment
 changes still send a full snapshot. Missing change dependencies pause that object
 without advancing its cursor. Visible pages poll every two seconds; hidden pages
-use a fifteen-second fallback and sync when visibility changes. A browser open
-before the document-changes release needs a page reload. Rollback must retain
-workspace snapshot reader version 3.
+use a fifteen-second fallback and sync when visibility changes. If an inline
+history proof makes a snapshot exceed the storage object limit, the snapshot
+can reference a confirmed archive in the same Rusty scope. The reader verifies
+the original signed proof and retrieves it from the archive when needed. Browsers
+opened before the rollout need a reload to read this format. Rollback must
+retain workspace snapshot reader version 4 in the frontend and Automation.
 
 Identity delivery replaces redundant encrypted snapshots after eight retained
 copies, once every stored state has been verified and merged. The replacement

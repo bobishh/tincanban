@@ -64,10 +64,10 @@ it("Given storage paired the active checkpoint with a pre-compaction document, w
   expect(ports.adopt).not.toHaveBeenCalled()
 })
 
-it("Given a saved upload, when storage offers a new checkpoint, then preserve the outbox and current basis", async () => {
+it.each([undefined, "different-request"])("Given a saved upload, when storage offers a new checkpoint with rejection %s, then preserve the outbox and current basis", async rejectedRequestId => {
   const f = fixture()
   f.readReplicaProgress.mockResolvedValue({ pending: { requestId: "unconfirmed" } })
-  await expect(receiveBlindReplicaHistory(f.context, "board", f.document, {}, f.wire)).rejects.toThrow("saved storage upload")
+  await expect(receiveBlindReplicaHistory(f.context, "board", f.document, {}, f.wire, undefined, rejectedRequestId)).rejects.toThrow("saved storage upload")
   expect(ports.adopt).not.toHaveBeenCalled()
   expect(f.merge).not.toHaveBeenCalled()
 })
@@ -81,4 +81,16 @@ it("Given a new verified checkpoint, when storage offers its tail, then keep the
   expect(ports.adopt).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: "board", candidate: basis }))
   expect(f.merge).toHaveBeenCalledWith("board", f.document, {}, undefined, basis)
   expect(basis.free).not.toHaveBeenCalled()
+})
+
+it("Given Rusty rejected the saved request, when storage offers a verified checkpoint, then allow adoption while keeping the request durable", async () => {
+  const f = fixture()
+  const progress = { pending: { requestId: "rejected" } }
+  f.readReplicaProgress.mockResolvedValue(progress)
+  const basis = { free: vi.fn() }
+  ports.verify.mockReturnValue(basis)
+  await receiveBlindReplicaHistory(f.context, "board", f.document, {}, f.wire, undefined, "rejected")
+  expect(ports.adopt).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: "board", candidate: basis }))
+  expect(f.merge).toHaveBeenCalledWith("board", f.document, {}, undefined, basis)
+  expect(progress.pending.requestId).toBe("rejected")
 })

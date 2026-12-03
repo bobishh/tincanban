@@ -47,8 +47,8 @@ export function createBlindHistoryStoreHooks(context: ReceiveContext, publishSna
       await tincanban.mergeAuthorizedWorkspace(id, bytes, authorization)
       await rememberAdmittedRustyWorkspaceAuthority(config, bytes, authorization, guardIdentity)
     },
-    receiveHistoryBaseline: async (id, bytes, authorization, history, archive) => {
-      const result = await receiveBlindReplicaHistory(receiverContext, id, bytes, authorization, history, archive)
+    receiveHistoryBaseline: async (id, bytes, authorization, history, archive, rejectedRequestId) => {
+      const result = await receiveBlindReplicaHistory(receiverContext, id, bytes, authorization, history, archive, rejectedRequestId)
       if (result === "archived") return result
       await rememberAdmittedRustyWorkspaceAuthority(config, bytes, authorization, guardIdentity)
     },

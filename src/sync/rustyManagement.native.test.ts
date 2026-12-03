@@ -1006,20 +1006,28 @@ test("Given a Native-derived original-history catalogue, when data and locator c
       historyArchive: portableRoute })).length
     const chat = { backlog: "x".repeat(16 * 1024 * 1024 - 16 - snapshotSizeWithoutChat - 128) }
     let uploadedSnapshot: { version: number; history: unknown } | undefined
+    let loseUploadReply = true
+    const uploadRequests: string[] = []
     const makeTargetReplica = () => new BlindReplica({ ...target }, {
       ...createBlindHistoryStoreHooks(targetContext, async () => {}), read: async () => current.document,
       authorization: async () => authorization, readChat: async () => chat,
       mergeChat: async () => {}, persist: async () => {},
+      replicaBinding: privateReplicaBinding(profile.identity.personId, target), readReplicaProgress: targetContext.readReplicaProgress,
+      persistReplicaProgress: async (expected, progress) => { await persistPrivateReplicaState(profile.identity.personId, target, expected, progress) },
     }, {
       inventory: (access, after) => inventoryBlindObjects(access, after, targetFetch),
       download: (access, id) => downloadBlindObject(access, id, targetFetch),
       upload: async (access, object, id, after) => {
         const plaintext = await decryptBlindObject(object, access.scopeId, target.keyEpoch, newKey)
         uploadedSnapshot = JSON.parse(new TextDecoder().decode(plaintext))
-        return uploadBlindObject(access, object, id, after, targetFetch)
+        uploadRequests.push(id)
+        const receipt = await uploadBlindObject(access, object, id, after, targetFetch)
+        if (loseUploadReply) { loseUploadReply = false; throw new Error("Rusty backup reply lost") }
+        return receipt
       },
     })
-    await makeTargetReplica().push()
+    await expect(makeTargetReplica().push()).rejects.toThrow("Rusty backup reply lost")
+    const pending = (await targetContext.readReplicaProgress()).pending!
     expect(uploadedSnapshot).toMatchObject({ version: 4, history: { kind: "archive-reference", signedJson: wire.signedJson } })
     const ensureWorkerCurrent = () => {}
     const { download: downloadWorkerArchive } = createArchiveRemote(target, { fetch: targetFetch, ensureCurrent: ensureWorkerCurrent })
@@ -1047,11 +1055,15 @@ test("Given a Native-derived original-history catalogue, when data and locator c
     await setReplicaPreference(profile.identity.personId, target)
     expect(await defaultStorage.readWorkspaceBaselineId(context.workspaceId)).toBeNull()
     const receivingReplica = makeTargetReplica()
+    expect((await targetContext.readReplicaProgress()).pending).toEqual(pending)
     archiveAvailable = false
-    await expect(receivingReplica.pull()).rejects.toThrow("Rusty archive HTTP 503")
+    await expect(receivingReplica.sync()).rejects.toThrow("Rusty archive HTTP 503")
     expect(await defaultStorage.readWorkspaceBaselineId(context.workspaceId)).toBeNull()
+    expect(uploadRequests).toEqual([pending.requestId, pending.requestId])
+    expect((await targetContext.readReplicaProgress()).pending).toBeUndefined()
     archiveAvailable = true
-    expect(await receivingReplica.pull()).toBe(true)
+    expect(await receivingReplica.sync()).toBe(true)
+    expect(uploadRequests).toEqual([pending.requestId, pending.requestId])
     const restoredFromTarget = await reverifyActiveHistoryForWorkspace(context.workspaceId, profile.identity.personId, () => {})
     try { expect(restoredFromTarget?.originalJson()).toEqual(signedBaselineBytes) }
     finally { restoredFromTarget?.free() }

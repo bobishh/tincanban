@@ -6,7 +6,7 @@ import { ReplicaEngine, emptyReplicaState, type ReplicaState } from "@meta-uber/
 import type { BlindObject } from "@meta-uber/mesh-replication/rusty-replica"
 import type { AttachmentLocator, PeerHistoryBackup, WorkspaceDeltaBase, WorkspaceHistorySnapshot, WorkspaceReplicaSnapshot } from "../product-replica"
 import { openWithReplicaContentKeys } from "./replicaContentKeys"
-import { pushWithCheckpointRefresh, uploadWithCheckpointEvidence } from "./rustyCheckpointRecovery"
+import { PendingHistoryUpload, pushWithCheckpointRefresh, uploadWithCheckpointEvidence } from "./rustyCheckpointRecovery"
 
 import type { BlindReplicaConfig } from "../product-replica"
 import type { BoardReplicaRead } from "./replicationHealth"
@@ -41,7 +41,8 @@ export type BlindReplicaStore = {
   readHistoryArchive?: (id: string, history: WorkspaceHistorySnapshot) => Promise<PeerHistoryBackup | undefined>
   prepareHistoryArchive?: () => void
   /** Admit the compact basis and tail, or report that the document is already covered by the verified archive. */
-  receiveHistoryBaseline?: (id: string, document: Uint8Array, authorization: unknown, history: unknown, historyArchive?: unknown) => Promise<void | "archived">
+  receiveHistoryBaseline?: (id: string, document: Uint8Array, authorization: unknown, history: unknown,
+    historyArchive?: unknown, rejectedRequestId?: string) => Promise<void | "archived">
   checkpointAllowed?: (request?: BlindCheckpointRequest) => Promise<boolean>
   prepareCheckpoint?: (bytes: Uint8Array, object: Awaited<ReturnType<typeof encryptBlindObject>>, expectedSequence: number) => Promise<BlindCheckpointRequest | undefined>
   diagnostic?: (event: string, detail: Record<string, unknown>) => void
@@ -99,6 +100,7 @@ export class BlindReplica {
   private capturedDeltaBase?: WorkspaceDeltaBase
   private uploadedDeltaBase?: WorkspaceDeltaBase
   private onFirstDownload?: () => void
+  private rejectedRequestId?: string
   private operations: Promise<unknown> = Promise.resolve()
   constructor(private readonly config: BlindReplicaConfig, private readonly store: BlindReplicaStore,
     private readonly transport: Transport = { inventory: inventoryBlindObjects, download: downloadBlindObject, upload: uploadBlindObject,
@@ -187,13 +189,17 @@ export class BlindReplica {
 
   pull(): Promise<boolean> { return this.schedule(() => this.pullNow()) }
 
-  private async pullNow(observeRead?: (result: BoardReplicaRead) => void): Promise<boolean> {
+  private async pullNow(observeRead?: (result: BoardReplicaRead) => void, rejectedRequestId?: string): Promise<boolean> {
     const checkedAt = Date.now()
     this.onFirstDownload = observeRead && (() => observeRead({ phase: "catching-up" }))
+    this.rejectedRequestId = rejectedRequestId
     const caughtUp = await this.engine.pull().catch(cause => {
-      observeRead?.({ phase: "unavailable" })
+      if (!(cause instanceof PendingHistoryUpload)) observeRead?.({ phase: "unavailable" })
       throw cause
-    }).finally(() => { this.onFirstDownload = undefined })
+    }).finally(() => {
+      this.onFirstDownload = undefined
+      this.rejectedRequestId = undefined
+    })
     if (!caughtUp) return false
     const inventory = this.engine.inventoryStatus()
     if (inventory) {
@@ -212,7 +218,8 @@ export class BlindReplica {
 
   private pushNow(observeRead?: (result: BoardReplicaRead) => void): Promise<boolean> {
     return pushWithCheckpointRefresh({ guard: () => this.ensureCurrent(), read: () => this.readProgress(),
-      commit: (expected, next) => this.persistProgress(expected, next), pull: () => this.pullNow(observeRead), push: () => this.engine.push(),
+      commit: (expected, next) => this.persistProgress(expected, next),
+      pull: rejectedRequestId => this.pullNow(observeRead, rejectedRequestId), push: () => this.engine.push(),
       restart: () => { this.engine = this.createEngine() },
       diagnostic: phase => this.observe(`mesh.rusty.checkpoint.refresh.${phase}`, { phase: "refresh_checkpoint_generation" }) })
   }
@@ -291,7 +298,7 @@ export class BlindReplica {
     const receive = this.store.receiveHistoryBaseline
     if (!receive) throw new Error("History baseline reader upgrade required")
     return this.phase("history-admission", () => receive(this.config.workspaceId, document,
-      snapshot.authorization, snapshot.history, snapshot.historyArchive))
+      snapshot.authorization, snapshot.history, snapshot.historyArchive, this.rejectedRequestId))
   }
 
   private async upload(object: BlindObject, requestId: string, observedSequence: number): Promise<BlindReceipt> {
@@ -443,9 +450,21 @@ export class BlindReplica {
     return this.store.operation ? this.store.operation(`rusty.${name}`, run) : run()
   }
 
+  private async pullForSync(observeRead?: (result: BoardReplicaRead) => void): Promise<boolean> {
+    try { return await this.pullNow(observeRead) }
+    catch (error) {
+      if (!(error instanceof PendingHistoryUpload) || this.config.boardAccess?.mode === "read") throw error
+      await this.pushNow(observeRead).catch(retryError => {
+        observeRead?.({ phase: "unavailable" })
+        throw retryError
+      })
+      return this.pullNow(observeRead)
+    }
+  }
+
   sync(observeRead?: (result: BoardReplicaRead) => void): Promise<boolean> {
     return this.schedule(async () => {
-      const caughtUp = await this.pullNow(observeRead)
+      const caughtUp = await this.pullForSync(observeRead)
       if (this.config.boardAccess?.mode === "read") return caughtUp
       if (caughtUp) this.store.prepareHistoryArchive?.()
       const replaceRetained = caughtUp && await this.mayReplaceRetainedSnapshots()
