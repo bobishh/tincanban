@@ -922,6 +922,31 @@ async function typedFixture(subjectPersonId?: string, email = false, typeVersion
   return { ...data, packet: { ...data.packet, version: 2 as const, definition, initial: signed } };
 }
 
+it("reads exactly one matching CV from admitted workspace templates", async () => {
+  const { owner, automation, packet } = await typedFixture();
+  let document = Automerge.load<WorkspaceDocumentV2>(decodeBlindBytes(packet.initial.document));
+  async function addTemplate(title: string, markdown: string) {
+    const id = crypto.randomUUID();
+    const added = await executeCommand(document, { kind: "createTemplate", id, title, markdown }, owner);
+    if (!added.ok) throw new Error(added.error.message);
+    Automerge.free(document);
+    document = added.value.newDoc;
+    return id;
+  }
+  try {
+    await addTemplate("Private notes", "Unrelated template");
+    const id = await addTemplate("CV", "# CV\nRuby experience");
+    const replica = await AutomationReplica.activate({ ...packet, initial: await ownerSnapshot(document, owner, packet) }, automation);
+    expect(replica.applicationCvTemplate("CV")).toEqual({ ownerPersonId: owner.identity.personId,
+      workspaceId: packet.workspaceId, template: { id, title: "CV", markdown: "# CV\nRuby experience" } });
+    expect(() => replica.applicationCvTemplate("Missing")).toThrow("CV template unavailable");
+
+    await addTemplate("CV", "# Duplicate");
+    const ambiguous = await AutomationReplica.activate({ ...packet, initial: await ownerSnapshot(document, owner, packet) }, automation);
+    expect(() => ambiguous.applicationCvTemplate("CV")).toThrow("CV template unavailable");
+  } finally { Automerge.free(document); }
+});
+
 it.each(["paused", "deleted"] as const)("Given a %s expired automation with a durable pending object, When its storage floor is refreshed, Then change only the Rusty revision and retain exact executor progress", async state => {
   const data = await typedFixture();
   const replica = await AutomationReplica.activate(data.packet, data.automation);

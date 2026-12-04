@@ -1135,6 +1135,22 @@ export class AutomationReplica {
       columns: this.bindingsForRuntime() };
   }
 
+  applicationCvTemplate(title: unknown) {
+    this.assertActive();
+    if (typeof title !== "string" || !title.trim() || title.length > 200) throw new Error("CV template unavailable");
+    const document = this.admittedDocument();
+    try {
+      const matches = Object.values(document.entities)
+        .filter(entity => (hasEntityKind(entity, "document_template") || hasEntityKind(entity, "template")) &&
+          !entity.archivedAt && entity.title === title);
+      const template = matches[0];
+      if (matches.length !== 1 || !template || !("markdown" in template) || !template.markdown.trim() ||
+          new TextEncoder().encode(template.markdown).length > 24_000) throw new Error("CV template unavailable");
+      return { ownerPersonId: this.authority.currentOwner.personId, workspaceId: this.workspaceId,
+        template: { id: template.id, title: template.title, markdown: template.markdown } };
+    } finally { Automerge.free(document); }
+  }
+
   async commentedLeads() {
     const owner = this.authority.currentOwner;
     const boardId = this.bindings.boardId;

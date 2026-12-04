@@ -62,7 +62,7 @@ test("Given Markdown cannot load, when a chat message is saved, then its text re
   await expect(restored.getByText(message, { exact: true })).toBeVisible()
 })
 
-test("Given an application summary from admitted automation, when opening its review, then show the draft in chat with a sign-in link", async ({ page }) => {
+test("Given an application summary from admitted automation, when opening its application, then show a separate window and keep chat available", async ({ page }) => {
   const url = "https://reflux.meta-uber-engineer.dev/workflows/applications/signals/42/job-application"
   let reviewRequests = 0
   await page.route(url, route => {
@@ -75,7 +75,7 @@ test("Given an application summary from admitted automation, when opening its re
   await chat.getByRole("textbox", { name: "Message", exact: true }).fill(`Copied link\n${url}`)
   await chat.getByRole("button", { name: "Send message" }).click()
   await expect(chat.getByText("Copied link", { exact: false })).toBeVisible()
-  await expect(chat.getByRole("button", { name: "Review application", exact: true })).toHaveCount(0)
+  await expect(chat.getByRole("button", { name: "Open application", exact: true })).toHaveCount(0)
   await page.evaluate(async (reviewUrl) => {
     const { useTincanban } = await import("/src/test/stateFixture.ts")
     const { automationChatFixture } = await import("/src/test/automationChatFixture.testSupport.ts")
@@ -88,14 +88,18 @@ test("Given an application summary from admitted automation, when opening its re
       { lead: column("Lead"), interview: column("Interview"), rejected: column("Rejected") }, `Draft ready\n${reviewUrl}`)
     await receiveChat(doc.id, { version: 1, messages: [valid], profiles: [], typing: [] }, true)
   }, url)
-  const review = chat.getByRole("button", { name: "Review application", exact: true })
+  const review = chat.getByRole("button", { name: "Open application", exact: true })
   await expect(review).toHaveCount(1)
   expect(reviewRequests).toBe(0)
   await review.click()
-  await expect(chat.frameLocator("iframe[title='Job application review']").getByRole("heading", { name: "Application draft" })).toBeVisible()
-  await expect(chat.getByRole("link", { name: "Sign in or open in Acidreflux", exact: true })).toHaveAttribute("href", url)
-  await chat.getByRole("button", { name: "Close application review", exact: true }).click()
+  const application = page.getByRole("dialog", { name: "Application", exact: true })
+  await expect(application.frameLocator("iframe[title='Job application']").getByRole("heading", { name: "Application draft" })).toBeVisible()
+  await expect(chat.getByRole("textbox", { name: "Message", exact: true })).toBeVisible()
   await expect(chat.locator("iframe")).toHaveCount(0)
+  await expect(application.getByRole("link", { name: "Sign in or open in Acidreflux", exact: true })).toHaveCount(0)
+  await application.getByRole("button", { name: "Close", exact: true }).click()
+  await expect(application).toHaveCount(0)
+  await expect(review).toBeVisible()
   expect(reviewRequests).toBe(1)
 })
 

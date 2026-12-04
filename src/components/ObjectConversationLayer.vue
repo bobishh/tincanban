@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref, shallowRef, watch, type Component } from "vue"
+import SpatialWindow from "./SpatialWindow.vue"
+import { focusSpatialWindow } from "../ui/windowManager"
 import type { useWorkspaceChat } from "../chat/useWorkspaceChat"
 import { itemReferenceChoices, type ReferenceChoice } from "../chat/referenceChoices"
 import { isItem, type Board, type FieldDefinition, type WorkspaceDocumentV2 } from "../domain/entitySchemas"
@@ -43,6 +45,19 @@ const referenceChoices = computed(() => {
   return choices
 })
 const DiscussionChat = defineAsyncComponent<Component>(() => import("./WorkspaceChat.vue"))
+const applications = ref<string[]>([])
+const applicationId = (url: string) => `application:${url}`
+
+function openApplication(url: string) {
+  if (applications.value.includes(url)) focusSpatialWindow(props.workspaceId, applicationId(url))
+  else applications.value.push(url)
+}
+
+function closeApplication(url: string) {
+  applications.value = applications.value.filter(value => value !== url)
+}
+
+watch(() => [props.workspaceId, props.canView] as const, () => { applications.value = [] })
 const primaryChatComponent = shallowRef<Component | null>(null)
 const primaryChatState = ref<"closed" | "loading" | "error" | "ready">("closed")
 let chatLoadGeneration = 0
@@ -87,12 +102,17 @@ watch(() => props.chat.open.value, open => {
       :messages="canView ? chat.messages.value : []" :current-person-id="chat.personId.value" :sending="chat.sending.value"
       :error="chat.error.value" :loading="chat.loading.value" :connected="connected" :connection-label="connectionLabel"
       :typing-people="chat.typingPeople.value"
-      @close="closeChat" @send="chat.send" @typing="chat.setTyping" @reference="conversations.openReference" @read="chat.markVisible" @thread="conversations.openThread" />
+      @close="closeChat" @application="openApplication" @send="chat.send" @typing="chat.setTyping" @reference="conversations.openReference" @read="chat.markVisible" @thread="conversations.openThread" />
     <DiscussionChat v-for="view in conversations.currentDiscussions.value" :key="`${view.workspaceId}:${view.id}`" :workspace-id="view.workspaceId" :window-id="view.id" :title="view.title"
       :workspace-title="workspaceTitle" :workspace-scope="conversations.scope.value" :initial-context="view.context" :reference-choices="referenceChoices" :field-titles="fieldTitles" :members="chat.members.value" :member-avatars="memberAvatars"
       :messages="canView ? conversations.messages(view) : []" :all-messages="canView ? chat.messages.value : []" :current-person-id="chat.personId.value" :sending="chat.sending.value" :error="chat.error.value" :loading="chat.loading.value"
       :connected="connected" :connection-label="connectionLabel" :typing-people="chat.typingPeople.value" :read-only="readOnly" :send-message="chat.send" :target-id="view.targetId"
-      @close="conversations.close(view)" @reference="conversations.openReference" @read="chat.markVisible" @typing="chat.setTyping" @thread="conversations.openThread" />
+      @close="conversations.close(view)" @application="openApplication" @reference="conversations.openReference" @read="chat.markVisible" @typing="chat.setTyping" @thread="conversations.openThread" />
+    <SpatialWindow v-for="url in applications" :key="url" :window-id="applicationId(url)" :workspace-id="workspaceId" title="Application"
+      aria-label="Application" resize-label="Resize application" :initial-width="820" :initial-height="760" @close="closeApplication(url)">
+      <iframe class="application-frame" :src="url" title="Job application" referrerpolicy="origin"
+        sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads" />
+    </SpatialWindow>
     <button v-if="conversations.selection.value && !readOnly" class="button button-small selection-discuss" type="button" aria-label="Discuss selection"
       :style="{ left: `${conversations.selection.value.x}px`, top: `${conversations.selection.value.y}px` }" @pointerdown.prevent @click="conversations.selectedDiscuss">{{ conversations.openChats.value.length ? "Discuss in…" : "Discuss" }}</button>
     <div v-if="conversations.contextMenu.value && !readOnly" class="discussion-context-menu" role="menu" :aria-label="conversations.contextMenu.value.chooseChat ? 'Choose chat' : 'Discussion actions'"
@@ -112,6 +132,7 @@ watch(() => props.chat.open.value, open => {
 </template>
 
 <style scoped>
+.application-frame { display: block; width: 100%; height: 100%; min-height: 0; border: 0; }
 .selection-discuss { position: fixed; z-index: 28; touch-action: manipulation; }
 .discussion-context-menu { position: fixed; z-index: 28; padding: var(--space-1); background: var(--panel); border: 2px solid var(--ink); box-shadow: 3px 3px 0 var(--ink); display: grid; gap: var(--space-1); max-width: min(22rem, calc(100vw - 16px)); max-height: calc(100dvh - 16px); overflow-y: auto; }
 .discussion-picker-status { min-height: 3em; margin: 0; font-size: var(--site-font-secondary-size, 14px); }
