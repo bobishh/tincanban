@@ -1144,7 +1144,7 @@ export class AutomationReplica {
         .filter(entity => (hasEntityKind(entity, "document_template") || hasEntityKind(entity, "template")) &&
           !entity.archivedAt && entity.title === title);
       const template = matches[0];
-      if (matches.length !== 1 || !template || !("markdown" in template) || !template.markdown.trim() ||
+      if (matches.length !== 1 || !template || !("markdown" in template) || typeof template.markdown !== "string" || !template.markdown.trim() ||
           new TextEncoder().encode(template.markdown).length > 24_000) throw new Error("CV template unavailable");
       return { ownerPersonId: this.authority.currentOwner.personId, workspaceId: this.workspaceId,
         template: { id: template.id, title: template.title, markdown: template.markdown } };
