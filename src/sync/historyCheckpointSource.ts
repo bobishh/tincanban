@@ -1,9 +1,6 @@
 import { load, free, getChangesMetaSince, getHeads } from "@automerge/automerge/slim"
-import { WasmTincanbanAdmission, type WasmVerifiedHistoryArchiveCapture, type WasmVerifiedHistoryRebase,
-  type WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { captureIdentityProfile, canonicalizeJson } from "../domain/identity"
 import { signingEvidence } from "../domain/signingContext"
-import { workspaceEntityMap } from "../domain/model"
 import { defaultProofStore } from "../domain/proofs"
 import { resolveLocalSigningContext } from "../domain/localSigningContext"
 import type { useTincanban } from "../state"
@@ -42,47 +39,6 @@ export class HistoryCaptureSourceChangedError extends Error {
 export function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
   return left.length === right.length && left.every((byte, index) => byte === right[index])
 }
-export function nativeBaselinePayload(basis: WasmVerifiedReceivedHistoryBaseline | null | undefined): { baselineId?: unknown; historyEpoch?: unknown } | undefined {
-  const envelope: unknown = basis?.envelope()
-  if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) return undefined
-  const payload = (envelope as Record<string, unknown>).payload
-  return payload && typeof payload === "object" && !Array.isArray(payload)
-    ? payload as { baselineId?: unknown; historyEpoch?: unknown } : undefined
-}
-
-function sourceControl(source: NativeHistorySource): Record<string, unknown> {
-  const snapshot = source.snapshot
-  return { workspaceId: snapshot.workspaceId, genesisOwner: structuredClone(snapshot.genesisOwner), genesisEpoch: snapshot.genesisEpoch,
-    expectedCurrentOwner: structuredClone(snapshot.expectedCurrentOwner), ownershipTransfers: structuredClone(snapshot.ownershipTransfers),
-    successionClaims: structuredClone(snapshot.successionClaims), revocations: structuredClone(snapshot.revocations),
-    deviceRevocations: structuredClone(snapshot.deviceRevocations), departures: structuredClone(snapshot.departures) }
-}
-
-const encoder = new TextEncoder()
-export function encodeHistorySource(source: NativeHistorySource) {
-  return { controlJson: encoder.encode(canonicalizeJson(sourceControl(source))),
-    authorizationJson: source.records.map(record => encoder.encode(canonicalizeJson(record))) }
-}
-
-export function prepareNativeCapture(source: NativeHistorySource, signer: HistoryCaptureSigner,
-  previous: WasmVerifiedReceivedHistoryBaseline | null,
-  transitionId: string, controlJson: Uint8Array, authorizationJson: Uint8Array[]) {
-  const previousPayload = nativeBaselinePayload(previous), previousBaselineId = previousPayload?.baselineId ?? null
-  if (previous && (typeof previousBaselineId !== "string" || !Number.isSafeInteger(previousPayload?.historyEpoch))) throw new Error("Previous history baseline does not match its Native-verified basis")
-  const historyEpoch = previous ? (previousPayload!.historyEpoch as number) + 1 : 1
-  const preparation = previous
-    ? WasmTincanbanAdmission.prepareWorkspaceHistoryFromBasis(source, signer, previous)
-    : WasmTincanbanAdmission.prepareWorkspaceHistory(source, signer)
-  let capture: WasmVerifiedHistoryArchiveCapture | undefined
-  try {
-    capture = preparation.captureOriginals(historyEpoch, controlJson, authorizationJson, workspaceEntityMap) as WasmVerifiedHistoryArchiveCapture
-    return { capture, rebase: capture.rebase(historyEpoch, transitionId) as WasmVerifiedHistoryRebase }
-  } catch (error) {
-    capture?.free()
-    throw error
-  } finally { preparation.free() }
-}
-
 export async function prepareWorkspaceHistorySource(tincanban: ReturnType<typeof useTincanban>, workspaceId: string,
   profile: ReturnType<typeof captureProfile>, transitionId: string, ensureCurrent: () => void | Promise<void>) {
   const { doc, bytes, authorization } = await loadCaptureSource(tincanban, workspaceId, profile, ensureCurrent)

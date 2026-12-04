@@ -28,7 +28,7 @@ it("Given a failed storage sync, when the owner archives locally, then activate 
   })
   const lifecycle = { identity: () => "owner", epoch: () => 1, disposed: () => false, reload: vi.fn(), syncNow: vi.fn() }
   const compact = createHistoryCompactionAction({ getActiveDoc: () => ({ id: "board" }), switchWorkspace } as never,
-    state, { captureSession: () => guard, replica } as never, lifecycle, new Set())
+    state, { captureSession: () => guard, replica } as never, lifecycle)
   await compact("board")
   expect(archive).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: "board", transitionId, previousBaselineId: null }))
   expect(complete).toHaveBeenCalledWith("board", transitionId)

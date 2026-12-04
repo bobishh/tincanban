@@ -1,0 +1,28 @@
+id: history-archive-requires-worker
+language: TypeScript
+severity: error
+message: Run synchronous history archive preparation and writing in the history archive Web Worker.
+ignores:
+  - '**/vendor/**'
+  - '**/*.test.ts'
+  - '**/src/sync/peerHistoryArchiveWorker.ts'
+utils:
+  archive-method:
+    regex: '^(?:\x27|")?(prepareWorkspaceHistory(FromBasis)?|captureOriginals|writePeerHistoryProposal(FromParent)?)(?:\x27|")?$'
+rule:
+  all:
+    - matches: archive-method
+    - any:
+        - kind: property_identifier
+          inside:
+            kind: member_expression
+            field: property
+        - kind: string
+          inside:
+            kind: subscript_expression
+            field: index
+        - kind: shorthand_property_identifier_pattern
+        - kind: property_identifier
+          inside:
+            kind: pair_pattern
+            field: key

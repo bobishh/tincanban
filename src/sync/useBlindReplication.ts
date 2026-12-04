@@ -40,7 +40,7 @@ export function useBlindReplication(tincanban: App) {
   const link: { full: (duringAction?: boolean) => Promise<void> } = { full: () => Promise.resolve() }
   const actions = createPrivateReplicationActions(tincanban, state, runtime, {
     identity: () => identity, epoch: () => session, disposed: () => disposed, reload, syncNow: () => link.full(true),
-  }, history.automatic)
+  })
   const { revoke, compactWorkspaceHistory, exportAutomationAccess } = actions
   const delivery = lazyReplicaDelivery({
     state, activeWorkspaceId: () => tincanban.activeWorkspace.id, freshness,
@@ -148,7 +148,6 @@ const activeHistoryOperationLimit = 250_000
 
 function createActiveHistoryCompaction(input: { workspaceId: () => string; archiving: Ref<boolean>; reserved: () => boolean;
   live: (owner: string, epoch: number) => boolean; activeDocument: App["getActiveDoc"] }) {
-  const automatic = new Set<string>()
   const operationPressure = new WeakMap<Doc<unknown>, { baselineId: string | null; exceedsLimit: boolean }>()
   let pending: Promise<void> | undefined
   const canCompact = (owner: string, epoch: number) => input.live(owner, epoch) && !input.archiving.value && !input.reserved() && !pending && !hasActiveTextEditor()
@@ -156,14 +155,12 @@ function createActiveHistoryCompaction(input: { workspaceId: () => string; archi
     if (!canCompact(owner, epoch)) return
     const workspaceId = input.workspaceId()
     const boardOwner = input.activeDocument()?.ownerPersonId
-    if (!workspaceId || automatic.has(workspaceId) || boardOwner && boardOwner !== owner) return
+    if (!workspaceId || boardOwner && boardOwner !== owner) return
     const progress = await defaultStorage.ensureHistoryProgress(workspaceId)
-    if (!canCompact(owner, epoch) || input.workspaceId() !== workspaceId || automatic.has(workspaceId)) return
+    if (!canCompact(owner, epoch) || input.workspaceId() !== workspaceId) return
     if (!progress.transitionId && progress.admittedChanges < HISTORY_ACTIVE_CHANGE_LIMIT &&
       progress.encodedBytes < HISTORY_ACTIVE_BYTE_LIMIT && !hasOperationPressure(workspaceId, progress.baselineId)) return
-    automatic.add(workspaceId)
     pending = compactWorkspace(workspaceId).then(() => undefined, () => undefined).finally(() => {
-      automatic.delete(workspaceId)
       pending = undefined
       onSettled()
     })
@@ -180,7 +177,7 @@ function createActiveHistoryCompaction(input: { workspaceId: () => string; archi
     operationPressure.set(doc, { baselineId, exceedsLimit })
     return exceedsLimit
   }
-  return { automatic, pending: () => pending, compact }
+  return { pending: () => pending, compact }
 }
 
 function historyOperationAllowance(doc: Doc<unknown>, baselineId: string | null): number {

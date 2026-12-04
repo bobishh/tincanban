@@ -15,7 +15,7 @@ export type ReplicationLifecycle = { identity: () => string; epoch: () => number
   reload: (owner: string, epoch: number) => Promise<void>; syncNow: () => Promise<void> }
 
 export function createPrivateReplicationActions(tincanban: ReturnType<typeof useTincanban>, state: PrivateReplicationState,
-  runtime: Runtime, lifecycle: ReplicationLifecycle, automaticHistoryCompactions: Set<string>) {
+  runtime: Runtime, lifecycle: ReplicationLifecycle) {
   const { configs, busy, error, notice, revokedDeviceAccess } = state
   async function addRustyConnection(originInput: string, workspaceId: string): Promise<{ kind: "connected" } | { kind: "identity-consent"; portalUrl: string }> {
     if (busy.value) throw new Error("Wait for current Rusty sync to finish")
@@ -132,7 +132,7 @@ export function createPrivateReplicationActions(tincanban: ReturnType<typeof use
     finally { busy.value = false }
   }
   const exportAutomationAccess = createAutomationExportAction(tincanban, runtime)
-  const compactWorkspaceHistory = createHistoryCompactionAction(tincanban, state, runtime, lifecycle, automaticHistoryCompactions)
+  const compactWorkspaceHistory = createHistoryCompactionAction(tincanban, state, runtime, lifecycle)
   return { attach, addRustyConnection, attachAfterIdentityApproval, resumeRustyOperation, forgetRusty, updateDeviceAccess, revokeIdentityDevice, recoverCredentialConflict, revoke, remove,
     exportAutomationAccess, compactWorkspaceHistory }
 }

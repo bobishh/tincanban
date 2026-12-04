@@ -1,13 +1,15 @@
 import { canonicalizeJson } from "../domain/identity"
 import { assertSigningContextCurrent, signWithContext } from "../domain/signingContext"
+import { receivedHistoryBasisIdentity } from "../product-replica/receivedHistoryBasisIdentity"
 import type { useTincanban } from "../state"
 import { defaultStorage } from "../storage"
 import { readWorkspaceBasisSnapshot, type StoredReceivedHistoryBaseline } from "../storageJournal"
 import { readWorkspaceSigningAuthority } from "./changeAuthorization"
 import { reverifyActiveHistoryForWorkspace } from "./historyBaselineStartup"
-import { captureProfile, encodeHistorySource, equalBytes, HistoryCaptureSourceChangedError, nativeBaselinePayload, prepareNativeCapture,
+import { captureProfile, equalBytes, HistoryCaptureSourceChangedError,
   prepareWorkspaceHistorySource } from "./historyCheckpointSource"
 import { verifyPeerReceivedHistoryBaseline } from "./peerHistoryBaselineReceiver"
+import { buildPeerHistoryArchive } from "./peerHistoryArchiveClient"
 import { createReceivedHistoryBaselineRepository } from "./receivedHistoryBaselineRepository"
 import { readPeerHistoryRecoveryObject, retainLocalPeerHistoryArchive } from "./workspacePeerHistoryRecoveryObjects"
 import type { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
@@ -16,8 +18,6 @@ const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 type Input = { app: ReturnType<typeof useTincanban>; workspaceId: string; transitionId: string;
   previousBaselineId: string | null; guard: () => void }
-type PeerProposal = { kind: string; version: number; workspaceId: string; personId: string; deviceId: string;
-  baselineId: string; historyEpoch: number; transitionId: string }
 
 export async function archiveWorkspaceHistoryLocally(input: Input): Promise<void> {
   const { app, workspaceId, transitionId, previousBaselineId, guard } = input
@@ -35,22 +35,21 @@ export async function archiveWorkspaceHistoryLocally(input: Input): Promise<void
   const scope = authority.authority?.scopeAuthoritySnapshot
   guard()
   if (authority.invalid || !scope) throw new Error("Board is missing its signed authority record")
-  const previous = active ? await reverifyActiveHistoryForWorkspace(workspaceId, personId, guard) : null
+  const { source, signer } = evidence
+  const archive = await buildPeerHistoryArchive({ source, signer, scope, transitionId, previousBaselineId })
+  guard()
+  const { candidate, signingContext } = await verifyLocalArchive(input, archive, evidence, personId, scope)
   try {
-    if ((nativeBaselinePayload(previous)?.baselineId ?? null) !== previousBaselineId) throw new Error("Previous history basis could not be verified")
-    const { candidate, signingContext } = await captureLocalArchive(input, evidence, personId, scope, previous)
-    try {
-      const current = async () => {
-        guard()
-        await assertSigningContextCurrent(signingContext)
-        guard()
-        if (!equalBytes(await app.readWorkspaceBytes(workspaceId), evidence.bytes)) {
-          throw new HistoryCaptureSourceChangedError(String(nativeBaselinePayload(candidate)?.baselineId))
-        }
+    const current = async () => {
+      guard()
+      await assertSigningContextCurrent(signingContext)
+      guard()
+      if (!equalBytes(await app.readWorkspaceBytes(workspaceId), evidence.bytes)) {
+        throw new HistoryCaptureSourceChangedError(String(receivedHistoryBasisIdentity(candidate)?.baselineId))
       }
-      await activateLocalArchive(input, candidate, current)
-    } finally { candidate.free() }
-  } finally { previous?.free() }
+    }
+    await activateLocalArchive(input, candidate, current)
+  } finally { candidate.free() }
 }
 
 function matchesTransition(row: StoredReceivedHistoryBaseline, input: Input): boolean {
@@ -61,40 +60,36 @@ function matchesTransition(row: StoredReceivedHistoryBaseline, input: Input): bo
   return payload?.transitionId === input.transitionId && payload.previousBaselineId === input.previousBaselineId
 }
 
-async function captureLocalArchive(input: Input, evidence: Awaited<ReturnType<typeof prepareWorkspaceHistorySource>>,
-  personId: string, scope: unknown, previous: WasmVerifiedReceivedHistoryBaseline | null) {
-  const { workspaceId, transitionId, guard } = input
-  const { source, signer, resolveSigningContext } = evidence
-  const { controlJson, authorizationJson } = encodeHistorySource(source)
-  const { capture, rebase } = prepareNativeCapture(source, signer, previous, transitionId, controlJson, authorizationJson)
-  const objects = new Map<string, Uint8Array>()
-  const sink = (id: string, bytes: Uint8Array) => { objects.set(id, bytes) }
-  const parent = previous?.proposalParent()
-  let proposal: PeerProposal, document: Uint8Array
-  try {
-    proposal = (parent ? capture.writePeerHistoryProposalFromParent(rebase, scope, parent, sink, guard) :
-      capture.writePeerHistoryProposal(rebase, scope, sink, guard)) as PeerProposal
-    document = rebase.document()
-  } finally { parent?.free(); rebase.free(); capture.free() }
+async function verifyLocalArchive(input: Input, { proposal, document, objects }: Awaited<ReturnType<typeof buildPeerHistoryArchive>>,
+  evidence: Awaited<ReturnType<typeof prepareWorkspaceHistorySource>>, personId: string, scope: unknown) {
+  const { workspaceId, transitionId, previousBaselineId, guard } = input
+  const { signer, resolveSigningContext } = evidence
   if (proposal.kind !== "workspace-history-baseline" || proposal.version !== 2 || proposal.workspaceId !== workspaceId ||
       proposal.personId !== personId || proposal.deviceId !== signer.deviceId || proposal.transitionId !== transitionId) {
     throw new Error("Local history proposal differs from its verified transition")
   }
-  const signingContext = await resolveSigningContext({ workspaceId, transitionId, historyEpoch: proposal.historyEpoch })
-  const signedJson = encoder.encode(canonicalizeJson(await signWithContext(signingContext, proposal)))
-  guard()
-  await retainLocalPeerHistoryArchive(personId, workspaceId, proposal.baselineId, objects, guard)
-  objects.clear()
-  const candidate = await verifyPeerReceivedHistoryBaseline({ signedJson, baselineDocument: document, trustedScopeAuthority: scope, previous,
-    ensureCurrent: guard, fetch: { ensureCurrent: guard,
-      read: id => readPeerHistoryRecoveryObject(personId, workspaceId, proposal.baselineId, id, guard) } })
-  return { candidate, signingContext }
+  const cached = previousBaselineId === null ? undefined : await defaultStorage.getVerifiedReceivedHistoryBaseline(workspaceId, guard)
+  const loaded = previousBaselineId === null || cached ? null : await reverifyActiveHistoryForWorkspace(workspaceId, personId, guard)
+  const previous = cached ?? loaded
+  try {
+    const verifiedParentId = previous && receivedHistoryBasisIdentity(previous)!.baselineId
+    if (verifiedParentId !== previousBaselineId) throw new Error("Previous history basis could not be verified")
+    const signingContext = await resolveSigningContext({ workspaceId, transitionId, historyEpoch: proposal.historyEpoch })
+    const signedJson = encoder.encode(canonicalizeJson(await signWithContext(signingContext, proposal)))
+    guard()
+    await retainLocalPeerHistoryArchive(personId, workspaceId, proposal.baselineId, objects, guard)
+    objects.clear()
+    const candidate = await verifyPeerReceivedHistoryBaseline({ signedJson, baselineDocument: document, trustedScopeAuthority: scope, previous,
+      ensureCurrent: guard, fetch: { ensureCurrent: guard,
+        read: id => readPeerHistoryRecoveryObject(personId, workspaceId, proposal.baselineId, id, guard) } })
+    return { candidate, signingContext }
+  } finally { loaded?.free() }
 }
 
 async function activateLocalArchive(input: Input, candidate: WasmVerifiedReceivedHistoryBaseline, ensureCurrent: () => Promise<void>) {
   const { workspaceId, guard } = input
   const repository = createReceivedHistoryBaselineRepository(workspaceId, guard)
-  const baselineId = nativeBaselinePayload(candidate)?.baselineId
+  const baselineId = receivedHistoryBasisIdentity(candidate)?.baselineId
   if (typeof baselineId !== "string") throw new Error("Local history candidate is missing its baseline ID")
   await defaultStorage.withWorkspaceTransaction(workspaceId, async transaction => {
     await ensureCurrent()
