@@ -13,11 +13,11 @@ export function defaultBoardFilters(): BoardFilters {
   return { columnId: "", fieldValues: {}, numberRanges: {}, dateRanges: {} }
 }
 
-export function activeFilterCount(filters: BoardFilters): number {
-  return Number(Boolean(filters.columnId))
-    + Object.values(filters.fieldValues).filter(Boolean).length
-    + Object.values(filters.numberRanges).filter(hasRangeBound).length
-    + Object.values(filters.dateRanges).filter(hasRangeBound).length
+export function hasBoardFilters(filters: BoardFilters): boolean {
+  return Boolean(filters.columnId)
+    || Object.values(filters.fieldValues).some(Boolean)
+    || Object.values(filters.numberRanges).some(hasRangeBound)
+    || Object.values(filters.dateRanges).some(hasRangeBound)
 }
 
 export function isFieldFiltered(filters: BoardFilters, fieldId: EntityId) {

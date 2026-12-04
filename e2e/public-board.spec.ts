@@ -39,7 +39,14 @@ async function monitorPrivateStartup(page: import("@playwright/test").Page) {
 for (const width of [390, 1440]) test(`Given an anonymous reader at ${width}px, When a published board is reloaded, Then the shared visitor board and detail are readable without private startup`, async ({ page, browserName }, info) => {
   const getWasmRequests = await monitorPrivateStartup(page)
   await page.setViewportSize({ width, height: 900 })
-  await page.route(api, route => route.fulfill({ json: { boardId, revision: 3, projection: snapshot }, headers: { "cache-control": "no-store" } }))
+  const projection = {
+    ...snapshot,
+    board: { ...snapshot.board, presentation: { cardPresentation: { summaryFieldIds: ["field-status"] } } },
+    fields: [...snapshot.fields, { id: "field-status", title: "Release phase", valueType: "select", required: false, rank: "1/1",
+      options: [{ id: "beta", title: "Beta", rank: "0/1" }, { id: "stable", title: "Stable", rank: "1/1" }] }],
+    cards: [{ ...snapshot.cards[0], values: { ...snapshot.cards[0].values, "field-status": "beta" } }, snapshot.cards[1]],
+  }
+  await page.route(api, route => route.fulfill({ json: { boardId, revision: 3, projection }, headers: { "cache-control": "no-store" } }))
   await page.route(`${api}/files/3/${fileHash}`, route => route.fulfill({ body: "public!", headers: { "content-type": "text/plain", "content-disposition": 'attachment; filename="handout.txt"', "x-content-type-options": "nosniff" } }))
   await page.goto(publicPath)
   await expect(page.getByRole("heading", { name: "Published board" })).toBeVisible()
@@ -55,6 +62,16 @@ for (const width of [390, 1440]) test(`Given an anonymous reader at ${width}px, 
   await doing.getByRole("button", { name: "Collapse Doing", exact: true }).click()
   await expect(doing.getByRole("button", { name: "Open Doing with 1 cards", exact: true })).toBeVisible()
   await doing.getByRole("button", { name: "Open Doing with 1 cards", exact: true }).click()
+  const card = doing.locator(".lead-card")
+  await expect(card.getByText("Beta", { exact: true })).toBeVisible()
+  const phase = page.getByRole("group", { name: "Filters" }).getByLabel("Release phase")
+  await phase.selectOption({ label: "Beta" })
+  await expect(card.getByRole("button", { name: "Open Public card" })).toBeVisible()
+  await expect(card.getByText("Beta", { exact: true })).toHaveCount(0)
+  await expect(card.getByText("Example Co", { exact: true })).toBeVisible()
+  await phase.selectOption({ label: "Stable" })
+  await expect(page.getByText("No matching cards", { exact: true })).toBeVisible()
+  await page.getByRole("button", { name: "Clear search and filters" }).click()
   await page.getByRole("searchbox", { name: "Search cards" }).fill("Example Co")
   await expect(page.getByRole("button", { name: "Open Public card", exact: true })).toBeVisible()
   await expect(page.getByRole("button", { name: "Open Nested card", exact: true })).toHaveCount(0)

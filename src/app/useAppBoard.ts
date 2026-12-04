@@ -2,7 +2,7 @@ import { columnColors } from "../domain/columnColors"
 import { computed, nextTick, watch, type Ref } from "vue"
 import type { useAppCore } from "./useAppCore"
 import { useBoardDragController } from "./useBoardDrag"
-import { activeFilterCount, defaultBoardFilters, matchesItemFilters } from "../filters"
+import { defaultBoardFilters, hasBoardFilters, matchesItemFilters } from "../filters"
 import { archivedItemsForBoard, isArchiveColumn, isItemArchived } from "../domain/archive"
 import { createEntityHistoryProjection } from "../domain/history"
 import { isItem, type AttachedDocument, type Item } from "../domain/model"
@@ -104,7 +104,7 @@ function useBoardPresentation(core: AppBoardContext) {
   const { statusColumns, archiveItems, archiveMatches, openArchive } = useBoardArchive(core, normalizedSearch, searchableTextByItem)
   const totalItems = computed(() => tincanban.genericColumns.value.reduce((total, column) => total + column.items.length, archiveItems.value?.length ?? 0))
   const visibleItems = computed(() => tincanban.genericColumns.value.reduce((total, column) => total + itemsForColumn(column).length, archiveMatches.value?.length ?? 0))
-  const hasFilters = computed(() => Boolean(normalizedSearch.value) || activeFilterCount(filters.value) > 0)
+  const hasFilters = computed(() => Boolean(normalizedSearch.value) || hasBoardFilters(filters.value))
   const filteredResultsChanged = computed(() => filteredBoardResultsChanged(
     tincanban.genericColumns.value, orderedItemsByColumn.value, itemsByColumn.value,
   ))

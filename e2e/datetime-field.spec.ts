@@ -66,11 +66,15 @@ test.describe("Datetime field type", () => {
     await detailDialog.getByRole("button", { name: "Dismiss" }).click()
     await expect(detailDialog).toHaveCount(0)
 
-    // Verify filter input and card context rendering when filtered
+    // A datetime filter hides its value from matching previews.
     const fromFilter = page.getByLabel("Target Launch from")
     await expect(fromFilter).toBeVisible()
     await expect(fromFilter).toHaveAttribute("type", "datetime-local")
     await fromFilter.fill("2026-09-15T10:00")
+    await expect(card).toBeVisible()
+    await expect(card).not.toContainText("Target Launch")
+    await page.getByRole("button", { name: "Clear search and filters" }).click()
+    await page.getByRole("searchbox", { name: "Search cards" }).fill("Production Deployment")
     await expect(card).toContainText("Target Launch")
     await expect(card).toContainText("2026-09-15T14:30")
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref, type Component } from "vue"
-import { defaultBoardFilters, activeFilterCount } from "../filters"
+import { defaultBoardFilters, hasBoardFilters, matchesItemFilters } from "../filters"
 import { publicBoardView, type PublicColumn, type PublicItem } from "./publicBoardView"
 import type { PublicBoardProjection } from "./publicSchema"
 import { usePublicCardAges } from "./publicCardAges"
@@ -25,7 +25,7 @@ const filters = ref(defaultBoardFilters())
 const selectedId = ref<string | null>(null)
 const conversation = ref<{ targetId: string; messageId?: string; rootId?: string } | null>(null)
 const selected = computed(() => view.value.items.find(item => item.id === selectedId.value) ?? null)
-const hasFilters = computed(() => Boolean(search.value.trim()) || activeFilterCount(filters.value) > 0)
+const hasFilters = computed(() => Boolean(search.value.trim()) || hasBoardFilters(filters.value))
 const { isCollapsed, toggle } = useColumnCollapse(() => `public:${props.projection.board.id}`, () => hasFilters.value)
 const cardAgeFor = usePublicCardAges(() => view.value.board.cardAgingPolicy)
 const entityName = computed(() => view.value.board.entityName || "item")
@@ -34,7 +34,7 @@ const filteredItems = computed(() => {
   const query = search.value.trim().toLowerCase()
   return new Map(view.value.columns.map(column => [column.id, column.items.filter(item => {
     const values = view.value.fields.map(field => field.valueType === "select" ? field.options[String(item.values[field.id])]?.title ?? "" : item.values[field.id]).join(" ")
-    return (!query || `${item.title}\n${item.body}\n${values}`.toLowerCase().includes(query)) && matchesFilters(item, column.id)
+    return (!query || `${item.title}\n${item.body}\n${values}`.toLowerCase().includes(query)) && matchesItemFilters(item, column.id, filters.value)
   })]))
 })
 const itemsForColumn = (column: { id: string }) => filteredItems.value.get(column.id) ?? []
@@ -42,25 +42,6 @@ const visibleColumns = computed(() => !hasFilters.value ? view.value.columns : v
 const totalItems = computed(() => view.value.columns.reduce((total, column) => total + column.items.length, 0))
 const visibleItems = computed(() => [...filteredItems.value.values()].reduce((total, items) => total + items.length, 0))
 const columnStatus = (id: string) => Object.entries(view.value.board.preset?.bindings ?? {}).find(([key, value]) => key.startsWith("status.") && value === id)?.[0].slice(7) ?? null
-function matchesFilters(item: PublicItem, columnId: string): boolean {
-  if (filters.value.columnId && filters.value.columnId !== columnId) return false
-  return matchesFieldSelections(item) && matchesRanges(item, filters.value.numberRanges, "number") && matchesRanges(item, filters.value.dateRanges, "date")
-}
-function matchesFieldSelections(item: PublicItem): boolean {
-  return Object.entries(filters.value.fieldValues).every(([fieldId, expected]) => {
-    if (!expected) return true
-    const actual = item.values[fieldId]
-    return expected === "__true" ? actual === true : expected === "__false" ? actual === false : actual === expected
-  })
-}
-function matchesRanges(item: PublicItem, ranges: Record<string, { min: string; max: string }>, kind: "number" | "date"): boolean {
-  return Object.entries(ranges).every(([fieldId, range]) => {
-    if (!range.min && !range.max) return true
-    const value = item.values[fieldId]
-    if (kind === "number") return typeof value === "number" && (!range.min || value >= Number(range.min)) && (!range.max || value <= Number(range.max))
-    return typeof value === "string" && (!range.min || value >= range.min) && (!range.max || value <= range.max)
-  })
-}
 function clearFilters() { search.value = ""; filters.value = defaultBoardFilters() }
 function open(item: PublicItem, event?: MouseEvent) {
   const target = event?.target
