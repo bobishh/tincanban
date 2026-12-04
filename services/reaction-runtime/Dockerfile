@@ -8,7 +8,7 @@ COPY . .
 RUN npm ci
 RUN npm install --global pnpm@11.25.0 && pnpm --dir workers/automation install --prod --frozen-lockfile
 RUN node services/reaction-runtime/build.mjs
-RUN node --test services/reaction-runtime/dist/test/reactionRuntime.test.mjs services/reaction-runtime/proxy.test.mjs
+RUN node --test services/reaction-runtime/dist/test/reactionRuntime.test.mjs services/reaction-runtime/dist/test/leadDiscussion.test.mjs services/reaction-runtime/proxy.test.mjs
 
 FROM node:24-bookworm-slim@sha256:a5f4366e834695d5f363b920c104953a535d3a9864d1bdf74566a0ebe01daee5 AS runtime
 ARG RELEASE_SHA

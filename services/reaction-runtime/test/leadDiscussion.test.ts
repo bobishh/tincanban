@@ -1,14 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { profileFromIdentitySeedForDevice, signEnvelope } from "@meta-uber/mesh-identity";
-import { initSync } from "@meta-uber/mesh-transport/wasm";
-import policy from "../../../vendor/meta-mesh/packages/mesh-transport/wasm/policy/meta_mesh_policy_bg.wasm";
+import "../src/engine";
 import { verifyChatRecordSignature } from "../../../src/chat/recordSignature";
 import { ownerLeadComments } from "../../../workers/automation/src/leadDiscussion";
 
-initSync({ module: policy });
-
-test("Given card discussions, only a verified owner comment for a current Lead can start an application", async () => {
+test("Given a native participant without a Mesh connection, only a verified owner comment for a current Lead can start an application", async () => {
   const profile = () => profileFromIdentitySeedForDevice(crypto.getRandomValues(new Uint8Array(32)), "Test owner", crypto.getRandomValues(new Uint8Array(32)));
   const [owner, other] = await Promise.all([profile(), profile()]);
   const boardId = "job-board";
