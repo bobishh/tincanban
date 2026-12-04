@@ -16,12 +16,20 @@ export function defaultBoardFilters(): BoardFilters {
 export function activeFilterCount(filters: BoardFilters): number {
   return Number(Boolean(filters.columnId))
     + Object.values(filters.fieldValues).filter(Boolean).length
-    + Object.values(filters.numberRanges).filter(range => range.min || range.max).length
-    + Object.values(filters.dateRanges).filter(range => range.min || range.max).length
+    + Object.values(filters.numberRanges).filter(hasRangeBound).length
+    + Object.values(filters.dateRanges).filter(hasRangeBound).length
+}
+
+export function isFieldFiltered(filters: BoardFilters, fieldId: EntityId) {
+  return Boolean(filters.fieldValues[fieldId] || hasRangeBound(filters.numberRanges[fieldId]) || hasRangeBound(filters.dateRanges[fieldId]))
+}
+
+function hasRangeBound(range: FilterRange | undefined) {
+  return range?.min || range?.max
 }
 
 function matchesRange(value: unknown, range: FilterRange, kind: "number" | "date") {
-  if (!range.min && !range.max) return true
+  if (!hasRangeBound(range)) return true
   if (kind === "number") {
     if (typeof value !== "number") return false
     return (!range.min || value >= Number(range.min)) && (!range.max || value <= Number(range.max))

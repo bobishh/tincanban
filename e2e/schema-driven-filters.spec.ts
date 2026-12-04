@@ -81,7 +81,7 @@ test.describe("Schema-driven board filters", () => {
     await expect(priorityFilter.getByRole("option", { name: /P0 · now/ })).toHaveCount(0)
   })
 
-  test("Given a generic workspace select field, when one option is filtered, then only matching items remain", async ({ page }) => {
+  test("Given a generic workspace, when custom filters are active, then matching cards omit those fields from their previews", async ({ page }) => {
     await page.goto("/")
     await page.getByRole("button", { name: "Open workspaces" }).click()
     await page.getByRole("button", { name: "New workspace" }).click()
@@ -92,12 +92,14 @@ test.describe("Schema-driven board filters", () => {
 
     const { dialog, editor } = await openSettingsJson(page)
     const settings = JSON.parse(await editor.inputValue())
-    settings.board.fields.push({
-      title: "Genre",
-      valueType: "select",
-      required: false,
-      options: [{ title: "Sci-fi" }, { title: "Essay" }],
-    })
+    settings.board.fields.push(
+      { title: "Genre", valueType: "select", required: false, options: [{ title: "Sci-fi" }, { title: "Essay" }] },
+      { title: "Finished", valueType: "boolean", required: false },
+      { title: "Pages", valueType: "number", required: false },
+      { title: "Due", valueType: "date", required: false },
+      { title: "Reminder", valueType: "datetime", required: false },
+      { title: "Author", valueType: "text", required: false },
+    )
     await editor.fill(JSON.stringify(settings, null, 2))
     await dialog.getByRole("button", { name: "Apply JSON" }).click()
 
@@ -106,12 +108,48 @@ test.describe("Schema-driven board filters", () => {
       const form = page.getByRole("dialog", { name: "Item details" })
       await form.getByLabel("Title *").fill(title)
       await form.getByLabel("Genre").selectOption({ label: genre })
+      await form.getByLabel("Finished").check()
+      await form.getByLabel("Pages").fill("200")
+      await form.getByLabel("Due").fill("2026-12-10")
+      await form.getByLabel("Reminder").fill("2026-12-10T09:00")
+      await form.getByLabel("Author").fill("Author name")
       await form.getByRole("button", { name: "Save item" }).click()
+      await expect(form).toBeHidden()
     }
 
-    await page.getByRole("group", { name: "Filters" }).getByLabel("Genre").selectOption({ label: "Sci-fi" })
-    await expect(page.getByText("Dune")).toBeVisible()
-    await expect(page.getByText("Ways of Seeing")).toHaveCount(0)
+    const previewSettings = await openSettingsJson(page)
+    const preview = JSON.parse(await previewSettings.editor.inputValue())
+    preview.board.cardPresentation = { summaryFieldIds: preview.board.fields.map((field: { id: string }) => field.id) }
+    await previewSettings.editor.fill(JSON.stringify(preview))
+    await previewSettings.dialog.getByRole("button", { name: "Apply JSON" }).click()
+
+    const openDune = page.getByRole("button", { name: /^Open Dune/ })
+    const dune = openDune.locator("..")
+    await expect(dune.locator("dt", { hasText: /^Genre$/ })).toHaveCount(1)
+    const filters = page.getByRole("group", { name: "Filters" })
+    await filters.getByLabel("Genre").selectOption({ label: "Sci-fi" })
+    await filters.getByLabel("Finished").selectOption({ label: "Yes" })
+    await filters.getByLabel("Pages minimum").fill("0")
+    await filters.getByLabel("Due to").fill("2026-12-10")
+    await filters.getByLabel("Reminder from").fill("2026-12-10T08:00")
+    await expect(openDune).toBeVisible()
+    await expect(page.getByRole("button", { name: /^Open Ways of Seeing/ })).toHaveCount(0)
+    await expect(dune.locator("dt")).toHaveText(["Author", "Author"])
+
+    await openDune.click()
+    const detail = page.getByRole("dialog", { name: "Item overview" })
+    await expect(detail.getByText("Sci-fi", { exact: true })).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(detail).toBeHidden()
+
+    await filters.getByLabel("Pages minimum").fill("300")
+    await expect(page.getByText("No matching cards", { exact: true })).toBeVisible()
+    await filters.getByLabel("Pages minimum").fill("")
+    await expect(dune.locator("dt", { hasText: /^Pages$/ })).toHaveCount(2)
+    await expect(dune.locator("dt", { hasText: /^Genre$/ })).toHaveCount(0)
+    await page.getByRole("button", { name: "Clear search and filters" }).click()
+    await expect(dune.locator("dt")).toHaveText(["Genre", "Finished", "Pages", "Due", "Reminder", "Author"])
+    await expect(page.getByRole("button", { name: /^Open Ways of Seeing/ })).toBeVisible()
   })
 
   test("Given a numeric schema field, when filters render, then bounds come from the schema without preset buckets", async ({ page }) => {

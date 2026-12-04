@@ -2,6 +2,7 @@
 import { defineAsyncComponent, ref, type Component } from "vue"
 import BoardColumns from "./BoardColumns.vue"
 import type { NoteColor } from "../domain/cardPaper"
+import { isFieldFiltered, type BoardFilters } from "../filters"
 import BoardItemCard from "./BoardItemCard.vue"
 
 type CardPresentation = {
@@ -20,7 +21,7 @@ type CardPresentation = {
   ageLabel?: string
 }
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   columns: ColumnType[]
   archiveItems?: ItemType[] | null
   itemsForColumn: (column: ColumnType) => ItemType[]
@@ -28,6 +29,7 @@ withDefaults(defineProps<{
   columnStatus: (id: string) => string | null
   isColumnCollapsed: (column: ColumnType) => boolean
   hasFilters: boolean
+  filters: BoardFilters
   entityName: string
   boardTitle?: string
   canEditItems?: boolean
@@ -49,6 +51,17 @@ const emit = defineEmits<{
 }>()
 const BoardPan = defineAsyncComponent<Component>(() => import("./BoardPan.vue"))
 const boardElement = ref<HTMLElement | null>(null)
+
+function previewFor(item: ItemType, column: ColumnType): CardPresentation {
+  const presentation = props.cardPresentation(item, column)
+  if (!props.hasFilters) return presentation
+  const isVisible = (field: { id: string }) => !isFieldFiltered(props.filters, field.id)
+  return {
+    ...presentation,
+    fields: presentation.fields.filter(isVisible),
+    summaryFields: presentation.summaryFields?.filter(isVisible),
+  }
+}
 </script>
 
 <template>
@@ -61,7 +74,7 @@ const boardElement = ref<HTMLElement | null>(null)
       :moved-column-id="movedColumnId" @toggle-column="emit('toggleColumn', $event)" @edit-column="emit('editColumn', $event)">
       <template #before-item="slotProps"><slot name="before-item" v-bind="slotProps" /></template>
       <template #card="{ item, column }">
-        <BoardItemCard :item="item" :can-edit-items="canEditItems" :has-filters="hasFilters" v-bind="cardPresentation(item, column)"
+        <BoardItemCard :item="item" :can-edit-items="canEditItems" :has-filters="hasFilters" v-bind="previewFor(item, column)"
           @open="(value, event) => emit('open', value as ItemType, event)" @select="emit('select', $event as ItemType)"
           @discuss="emit('discuss', $event)" @notes="emit('notes', item)" @task-toggle="(value, markdown) => emit('taskToggle', value as ItemType, markdown)" />
       </template>

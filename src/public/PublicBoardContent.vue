@@ -128,7 +128,7 @@ function openReference(anchor: Parameters<typeof discussions.value.referenceCard
       <span class="save-state">{{ hasFilters ? `${visibleItems} of ${totalItems}` : totalItems }} cards</span>
     </BoardToolbar>
     <div v-if="hasFilters" class="filter-summary" aria-live="polite"><span>{{ visibleItems ? 'Showing matching cards' : 'No matching cards' }}</span><button class="button button-small button-quiet" type="button" @click="clearFilters">Clear search and filters</button></div>
-    <BoardSurface :columns="visibleColumns" :items-for-column="itemsForColumn" :column-color="id => view.columns.find(column => column.id === id)?.color" :column-status="columnStatus" :is-column-collapsed="isCollapsed" :has-filters="hasFilters" :entity-name="entityName" :board-title="view.board.title" :card-presentation="cardPresentation" @toggle-column="toggle" @open="open" @select="open" @discuss="openDiscussion">
+    <BoardSurface :columns="visibleColumns" :items-for-column="itemsForColumn" :column-color="id => view.columns.find(column => column.id === id)?.color" :column-status="columnStatus" :is-column-collapsed="isCollapsed" :has-filters="hasFilters" :filters="filters" :entity-name="entityName" :board-title="view.board.title" :card-presentation="cardPresentation" @toggle-column="toggle" @open="open" @select="open" @discuss="openDiscussion">
       <template #empty><div v-if="hasFilters && !visibleColumns.length" class="board-empty">Try another search or clear filters to see all cards.</div></template>
     </BoardSurface>
     <ItemDocuments v-if="boardDocuments.length" :documents="boardDocuments" :read-only="true" :read-file="readPublicFile" :download-url="documentUrl" :save="noOpSaveDocument" :update="noOpUpdateDocument" />

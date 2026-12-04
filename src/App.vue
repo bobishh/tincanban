@@ -371,7 +371,7 @@ function saveProfile(draft: { name?: string; avatarData?: string | null; revisio
 
     <BoardSurface :key="boardRenderKey" :columns="visibleColumns" :items-for-column="itemsForColumn" :archive-items="archiveMatches"
       :column-color="columnColor" :column-status="columnStatus" :is-column-collapsed="isColumnCollapsed"
-      :has-filters="hasFilters" :entity-name="entityName" :board-title="activeWorkspace.title"
+      :has-filters="hasFilters" :filters="filters" :entity-name="entityName" :board-title="activeWorkspace.title"
       :can-edit-items="canEditItems" :is-editing-board="isEditingBoard" :moved-column-id="movedColumnId"
       :card-presentation="boardCardPresentation" :on-element="setBoardElement"
       @toggle-column="toggleColumnCollapse" @edit-column="editingColumn = $event" @scroll="trackBoardScroll"
