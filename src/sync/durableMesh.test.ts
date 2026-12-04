@@ -806,6 +806,57 @@ describe("DurableMesh peer catalog gossip", () => {
     await mesh.dispose()
   })
 
+  it("Given a peer stays unreachable, when background dials keep failing, then slow the retries and warn once per round", async () => {
+    const mesh = new DurableMesh({ transport: {} as never, workspace: {} as never, workspaceStore: {} as never,
+      getProfile: async () => ({} as never), store: { getWorkspaceCredential: async () => ({ workspaceId: "workspace", transportSecret: "secret" }),
+        listPeers: async () => [], listWorkspaceCredentials: async () => [], listWorkspaceAuthorities: async () => [] } as never })
+    const internal = meshHooks(mesh)
+    const endpoint = "remote-endpoint"
+    const issuedAt = new Date().toISOString()
+    const peer = {
+      workspaceId: "workspace", personId: "remote-person", deviceId: "remote-device", instanceId: "remote-tab",
+      endpoint, transportSecret: "secret", role: "editor" as const, lastSeen: issuedAt,
+      advertisement: { advertisement: { signerKeyId: "remote-device", signature: "signature", payload: {
+        kind: "peer-advertisement", version: 1, workspaceId: "workspace", personId: "remote-person",
+        deviceId: "remote-device", endpoint, issuedAt, instanceId: "remote-tab",
+      } } },
+    }
+    const key = internal.peerKey(peer.workspaceId, peer.deviceId, peer.instanceId)
+    const dial = vi.fn(async () => { throw new MeshNetworkError("remote device offline") })
+    const trace = vi.fn()
+    const signal = new AbortController().signal
+    let now = Date.now()
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now)
+    internal.node = { dial }
+    internal.trace = trace
+    internal.notify = vi.fn(async () => {})
+    internal.peerInstances = async () => [peer]
+    try {
+      const delays = []
+      for (let attempt = 0; attempt < 5; attempt++) {
+        await internal.dialDevice([peer], signal)
+        const retryAt = internal.runtime().reconnectState(key)!.retryAtMs
+        delays.push(retryAt - now)
+        now = retryAt
+      }
+      expect(dial).toHaveBeenCalledTimes(5)
+      expect(delays).toEqual([1_000, 2_000, 5_000, 10_000, 60_000])
+      expect(trace.mock.calls.filter(([event, , level]) => (event === "dial.failed" || event === "dial.device.failed") && level === "warn"))
+        .toHaveLength(5)
+
+      now--
+      await internal.scheduleDials("local-device", signal)
+      expect(dial).toHaveBeenCalledTimes(5)
+      now++
+      await internal.scheduleDials("local-device", signal)
+      await vi.waitFor(() => expect(dial).toHaveBeenCalledTimes(6))
+    } finally {
+      clock.mockRestore()
+      internal.node = undefined
+      await mesh.dispose()
+    }
+  })
+
   it("skips signed keeper routes for browser-originated dials while keeping browser routes", async () => {
     const peer = (deviceId: string, userAgent: string) => ({ workspaceId: "workspace", deviceId,
       personId: `person-${deviceId}`, endpoint: `endpoint-${deviceId}`, transportSecret: "secret", role: "visitor" as const,
