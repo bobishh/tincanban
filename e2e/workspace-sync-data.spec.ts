@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "./support/coverage"
+import { chooseAttachment } from "./support/attachmentPicker"
 import { createJobSearchWorkspace, ensureJobSearchWorkspace } from "./support/workspaces"
 
 async function addLead(page: Page, company: string) {
@@ -29,14 +30,13 @@ test("Given a workspace attachment, when another peer opens it, then verified by
   await item.getByRole("button", { name: "Save item" }).click()
   await page.getByRole("button", { name: "Open Architecture" }).click()
   const detail = page.getByRole("dialog", { name: "Item overview" })
-  await detail.getByRole("button", { name: "+ File" }).click()
-  const attachment = detail.getByRole("form", { name: "Attach document" })
-  await attachment.getByLabel("Title").fill("Mesh design")
-  await attachment.getByLabel("File").setInputFiles({
+  await chooseAttachment(page, detail, {
     name: "mesh-design.txt",
     mimeType: "text/plain",
     buffer: Buffer.from("Blob bytes crossed the authenticated workspace session."),
   })
+  const attachment = detail.getByRole("form", { name: "Attach document" })
+  await attachment.getByLabel("Title").fill("Mesh design")
   await attachment.getByRole("button", { name: "Attach" }).click()
   await detail.getByRole("button", { name: "Dismiss" }).click()
 

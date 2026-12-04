@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "./support/coverage"
 import { ensureJobSearchWorkspace } from "./support/workspaces"
+import { chooseAttachment } from "./support/attachmentPicker"
 
 async function createBlankWorkspace(page: Page) {
   await page.goto("/")
@@ -45,14 +46,24 @@ test("Given a real file attachment, when it is reopened, then tincanban can prev
   await item.getByLabel("Role *").fill("Product Engineer")
   await item.getByRole("button", { name: "Create item" }).click()
 
-  await page.getByRole("button", { name: "+ File" }).click()
   const form = page.getByRole("form", { name: "Attach document" })
-  await form.getByLabel("Title").fill("Architecture notes")
-  await form.getByLabel("File").setInputFiles({
+  await expect(form).toHaveCount(0)
+  await chooseAttachment(page, page, [])
+  await expect(form).toHaveCount(0)
+  const fixture = {
     name: "architecture.txt",
     mimeType: "text/plain",
     buffer: Buffer.from("MetaMesh owns replication; tincanban owns product UI."),
-  })
+  }
+  await chooseAttachment(page, page, fixture)
+  await expect(form.getByLabel("Title")).toHaveValue(fixture.name)
+  await form.getByLabel("Title").fill("Discard this title")
+  await form.getByRole("button", { name: "Cancel", exact: true }).click()
+  await expect(form).toHaveCount(0)
+  await expect(page.getByRole("group", { name: "Discard this title" })).toHaveCount(0)
+  await chooseAttachment(page, page, fixture)
+  await expect(form.getByLabel("Title")).toHaveValue(fixture.name)
+  await form.getByLabel("Title").fill("Architecture notes")
   await form.getByRole("button", { name: "Attach" }).click()
 
   await page.getByRole("dialog", { name: "Item overview" }).getByRole("tab", { name: "Materials", exact: true }).click()

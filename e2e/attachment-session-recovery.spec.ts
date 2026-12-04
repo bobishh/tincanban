@@ -1,4 +1,5 @@
 import { openSettingsFromSync } from "./support/settingsNavigation"
+import { chooseAttachment } from "./support/attachmentPicker"
 import { newRelayContext, relayTest as test } from "./support/irohRelay"
 import { readFile } from "node:fs/promises"
 import { expect, type Page } from "./support/coverage"
@@ -79,12 +80,11 @@ test("Given a shared board uses Iroh relay, when WebRTC becomes available, then 
     await addLead(page, "Relay-only attachment")
     await page.getByRole("button", { name: "Open Relay-only attachment — Engineer" }).click()
     const item = page.getByRole("dialog", { name: "Item overview" })
-    await item.getByRole("button", { name: "+ File" }).click()
-    const form = item.getByRole("form", { name: "Attach document" })
-    await form.getByLabel("Title").fill(attachmentTitle)
-    await form.getByLabel("File").setInputFiles({
+    await chooseAttachment(page, item, {
       name: attachmentName, mimeType: "text/plain", buffer: Buffer.from("Private attachment fixture"),
     })
+    const form = item.getByRole("form", { name: "Attach document" })
+    await form.getByLabel("Title").fill(attachmentTitle)
     await form.getByRole("button", { name: "Attach" }).click()
     await item.getByRole("tab", { name: "Materials", exact: true }).click()
     await expect(item.getByRole("group", { name: attachmentTitle })).toBeVisible()
@@ -114,15 +114,14 @@ test("Given a multi-chunk attachment transfer loses its stream, when the recipie
   await addLead(page, "Attachment recovery")
   await page.getByRole("button", { name: "Open Attachment recovery — Engineer" }).click()
   const item = page.getByRole("dialog", { name: "Item overview" })
-  await item.getByRole("button", { name: "+ File" }).click()
   const fileBytes = Buffer.from("stream recovery payload\n".repeat(40_000))
-  const attachmentForm = item.getByRole("form", { name: "Attach document" })
-  await attachmentForm.getByLabel("Title").fill(attachmentTitle)
-  await attachmentForm.getByLabel("File").setInputFiles({
+  await chooseAttachment(page, item, {
     name: attachmentName,
     mimeType: "text/plain",
     buffer: fileBytes,
   })
+  const attachmentForm = item.getByRole("form", { name: "Attach document" })
+  await attachmentForm.getByLabel("Title").fill(attachmentTitle)
   await attachmentForm.getByRole("button", { name: "Attach" }).click()
   await item.getByRole("tab", { name: "Materials", exact: true }).click()
   await expect(item.getByRole("group", { name: attachmentTitle })).toBeVisible()

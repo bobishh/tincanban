@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test"
+import { chooseAttachment } from "./support/attachmentPicker"
 import { expect, test } from "./support/coverage"
 
 async function createCanvasCard(page: Page, intake = false) {
@@ -279,10 +280,9 @@ test("Given a card with compiled intake, when creating paper blocks, then previe
   await expect(detail.locator('[data-canvas-block="originals"]').getByRole("heading", { name: "Imported content", exact: true })).toBeVisible()
   await page.keyboard.press("Escape")
   await detail.getByRole("button", { name: "Exit full-screen canvas", exact: true }).click()
-  await detail.getByRole("button", { name: "+ File", exact: true }).click()
+  await chooseAttachment(page, detail, { name: "brief.txt", mimeType: "text/plain", buffer: Buffer.from("Brief contents") })
   const file = detail.getByRole("form", { name: "Attach document" })
   await file.getByLabel("Title").fill("Release brief")
-  await file.getByLabel("File", { exact: true }).setInputFiles({ name: "brief.txt", mimeType: "text/plain", buffer: Buffer.from("Brief contents") })
   await file.getByRole("button", { name: "Attach", exact: true }).click()
   await expect(detail.getByRole("group", { name: "Release brief" })).toBeVisible()
   async function addSticky(title: string, text: string, color: string) {
@@ -353,6 +353,7 @@ test("Given a card with compiled intake, when creating paper blocks, then previe
   await expect(folder.locator('[data-fold="folder"]')).toBeVisible()
   await folder.click()
   const materials = detail.locator('[data-paper-kind="group"]').filter({ hasText: "Materials" })
+  await expect(materials.getByRole("button", { name: "+ File", exact: true })).toHaveCount(0)
   await materials.getByRole("group", { name: "Release brief" }).getByRole("button", { name: "Preview", exact: true }).click()
   const filePreview = materials.getByRole("region", { name: "Preview Release brief" })
   await expect(filePreview).toContainText("Brief contents")

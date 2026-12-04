@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { attachmentTextPreview } from "../attachmentTextPreview"
 import { MarkdownContent } from "../ui/markdownContent"
-import { computed, onBeforeUnmount, ref } from "vue"
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef } from "vue"
 import type { FileReference } from "../domain/entitySchemas"
 import { attachmentMediaType, attachmentName, attachmentSize } from "../domain/filePresentation"
 import type { Document, DocumentInput } from "../types"
@@ -24,9 +24,10 @@ const props = defineProps<{
   update: (documentId: string, content: string) => Promise<void>
 }>()
 
-const formOpen = ref(false)
 const title = ref("")
-const file = ref<File | null>(null)
+const file = shallowRef<File | null>(null)
+const fileInput = useTemplateRef<HTMLInputElement>("attachment-input")
+const titleInput = useTemplateRef<HTMLInputElement>("attachment-title")
 const saving = ref(false)
 const error = ref("")
 const preview = ref<Document | null>(null)
@@ -46,17 +47,14 @@ function coverageFor(document: Document) {
 
 async function attach() {
   const trimmedTitle = title.value.trim()
-  if (!trimmedTitle || saving.value) return
+  const selected = file.value
+  if (!trimmedTitle || !selected || saving.value || props.readOnly) return
   const save = props.save
   saving.value = true
   error.value = ""
   try {
-    if (!file.value) {
-      error.value = "Choose a file"
-      return
-    }
     if (!props.storeFile) throw new Error("File attachments are unavailable.")
-    const reference = await props.storeFile(file.value)
+    const reference = await props.storeFile(selected)
     await save({
       kind: "attachment",
       title: trimmedTitle,
@@ -71,12 +69,19 @@ async function attach() {
   }
 }
 
-function selectFile(event: Event) {
-  file.value = (event.target as HTMLInputElement).files?.[0] ?? null
+async function selectFile() {
+  const input = fileInput.value
+  const selected = input?.files?.[0]
+  if (!input || !selected || saving.value) return
+  input.value = ""
+  if (!file.value || title.value === file.value.name) title.value = selected.name
+  file.value = selected
+  error.value = ""
+  await nextTick()
+  titleInput.value?.focus()
 }
 
 function resetForm() {
-  formOpen.value = false
   title.value = ""
   file.value = null
   error.value = ""
@@ -230,24 +235,27 @@ onBeforeUnmount(closePreview)
         <span class="detail-label">Attached documents</span>
         <h3>{{ visibleDocuments.length ? `${visibleDocuments.length} attached` : "Nothing attached" }}</h3>
       </div>
-      <button v-if="!readOnly" class="button button-small" type="button" @click="formOpen = !formOpen">
-        + File
-      </button>
+      <template v-if="!readOnly">
+        <button class="button button-small" type="button" :disabled="saving" @click="fileInput?.click()">
+          {{ file ? "Change file" : "+ File" }}
+        </button>
+        <input ref="attachment-input" type="file" hidden @change="selectFile" />
+      </template>
     </div>
 
-    <form v-if="formOpen" class="document-form" aria-label="Attach document" @submit.prevent="attach">
+    <form v-if="file && !readOnly" class="document-form" aria-label="Attach document" @submit.prevent="attach">
+      <p class="attachment-filename">{{ file.name }}</p>
       <label>
         <span>Title</span>
-        <input v-model="title" required />
-      </label>
-      <label>
-        <span>File</span>
-        <input type="file" aria-label="File" required @change="selectFile" />
+        <input ref="attachment-title" v-model="title" required :disabled="saving" />
       </label>
       <p v-if="error" class="form-error" role="alert">{{ error }}</p>
-      <button class="button button-primary" type="submit" :disabled="saving">
-        {{ saving ? "Attaching…" : "Attach" }}
-      </button>
+      <div class="attachment-actions">
+        <button class="button button-primary" type="submit" :disabled="saving">
+          {{ saving ? "Attaching…" : "Attach" }}
+        </button>
+        <button class="button button-quiet" type="button" :disabled="saving" @click="resetForm">Cancel</button>
+      </div>
     </form>
 
     <p v-else-if="error" class="form-error" role="alert">{{ error }}</p>
@@ -309,6 +317,9 @@ onBeforeUnmount(closePreview)
 </template>
 
 <style scoped>
+.document-form { display: grid; gap: var(--space-2); }
+.attachment-filename { margin: 0; overflow-wrap: anywhere; }
+.attachment-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .attachment-coverage { display: block; font-size: .82em; opacity: .78; }
 .attachment-coverage small { display: block; }
 .document-preview-inline { min-width: 0; }

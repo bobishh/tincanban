@@ -19,7 +19,6 @@ const limits = {
   "src/components/ItemDocuments.vue": { window: 1 },
   "src/components/ItemFormDialog.vue": { window: 1 },
   "src/components/LazyDialogFailure.vue": { window: 1 },
-  "src/components/MemberDeviceAccess.vue": { disclosure: 1 },
   "src/components/MobileDrawer.vue": { window: 1 },
   "src/components/MoveItemDialog.vue": { window: 1 },
   "src/components/MyDeviceRemovalControl.vue": { window: 2 },

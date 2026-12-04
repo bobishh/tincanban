@@ -46,12 +46,17 @@ test("standalone HTML covers inline browser popups and authored popovers", () =>
 })
 
 test("the checked-in allowance permits existing surfaces and removals, but additions identify the file and lines", () => {
-  const file = "src/components/MemberDeviceAccess.vue"
-  const first = "<template>\n<details><summary>Device access</summary></details>\n</template>"
+  const file = "src/components/CardContentLayout.vue"
+  const first = "<template>\n<button :aria-expanded='layoutOpen'>Edit layout</button>\n</template>"
   assert.deepEqual(uiSurfaceRegressions(file, findUiSurfaces(file, first)), [])
   assert.deepEqual(uiSurfaceRegressions(file, []), [])
   const extra = first.replace("</template>", "<button :aria-expanded='open'>Extra</button>\n</template>")
   assert.deepEqual(uiSurfaceRegressions(file, findUiSurfaces(file, extra)), [
     `${file}:2,3 disclosure count 2 exceeds 1`,
+  ])
+  const deviceFile = "src/components/MemberDeviceAccess.vue"
+  const deviceDisclosure = "<template>\n<details><summary>Device access</summary></details>\n</template>"
+  assert.deepEqual(uiSurfaceRegressions(deviceFile, findUiSurfaces(deviceFile, deviceDisclosure)), [
+    `${deviceFile}:2 disclosure count 1 exceeds 0`,
   ])
 })

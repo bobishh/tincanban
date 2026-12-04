@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises"
+import { chooseAttachment } from "./support/attachmentPicker"
 import { newRelayContext, relayTest as test } from "./support/irohRelay"
 import { expect } from "./support/coverage"
 import { ensureJobSearchWorkspace } from "./support/workspaces"
@@ -61,14 +62,13 @@ test("Given confirmed Rusty attachment coverage, when the source browser closes,
     const previewText = "Encrypted attachment survives source shutdown.\n"
     const payload = Buffer.concat([Buffer.from(previewText), Buffer.alloc(384 * 1024 + 19, 0x5a)])
     const detail = source.getByRole("dialog", { name: "Item overview" })
-    await detail.getByRole("button", { name: "+ File", exact: true }).click()
-    const fileForm = detail.getByRole("form", { name: "Attach document" })
-    await fileForm.getByLabel("Title").fill("Private transfer fixture")
-    await fileForm.getByLabel("File").setInputFiles({
+    await chooseAttachment(source, detail, {
       name: "private-transfer-fixture.txt",
       mimeType: "text/plain",
       buffer: payload,
     })
+    const fileForm = detail.getByRole("form", { name: "Attach document" })
+    await fileForm.getByLabel("Title").fill("Private transfer fixture")
     await fileForm.getByRole("button", { name: "Attach", exact: true }).click()
     await detail.getByRole("button", { name: "Close detail", exact: true }).click()
     await source.getByRole("button", { name: "Open Northstar Attachment Test — Encrypted file recipient", exact: true }).click()
@@ -176,10 +176,9 @@ test("Given file uploads are unavailable, when a card is edited, then its metada
     const open = page.getByRole("button", { name: "Open File failure fixture — Independent card save", exact: true })
     await open.click()
     const detail = page.getByRole("dialog", { name: "Item overview" })
-    await detail.getByRole("button", { name: "+ File", exact: true }).click()
+    await chooseAttachment(page, detail, { name: "pending.txt", mimeType: "text/plain", buffer: Buffer.from("Pending encrypted file") })
     const form = detail.getByRole("form", { name: "Attach document" })
     await form.getByLabel("Title").fill("Pending private file")
-    await form.getByLabel("File").setInputFiles({ name: "pending.txt", mimeType: "text/plain", buffer: Buffer.from("Pending encrypted file") })
     await form.getByRole("button", { name: "Attach", exact: true }).click()
     await detail.getByRole("button", { name: "Close detail", exact: true }).click()
     await page.getByRole("button", { name: "Sync", exact: true }).click()

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "./support/coverage"
+import { chooseAttachment } from "./support/attachmentPicker"
 import { createJobSearchWorkspace, ensureJobSearchWorkspace } from "./support/workspaces"
 
 function stored(page: Page, key = "tincanban.local_profile.v1") {
@@ -56,10 +57,9 @@ test("Given an editor with unreachable peers, when leaving and removing the loca
     await editor.getByRole("button", { name: "Close detail", exact: true }).click()
     await editor.getByRole("button", { name: "Open Queued before leaving — Engineer", exact: true }).click()
     const detail = editor.getByRole("dialog", { name: "Item overview" })
-    await detail.getByRole("button", { name: "+ File", exact: true }).click()
+    await chooseAttachment(editor, detail, { name: "queued.txt", mimeType: "text/plain", buffer: Buffer.alloc(256 * 1024 + 13, 0x51) })
     const attach = detail.getByRole("form", { name: "Attach document" })
     await attach.getByLabel("Title").fill("Queued file")
-    await attach.getByLabel("File").setInputFiles({ name: "queued.txt", mimeType: "text/plain", buffer: Buffer.alloc(256 * 1024 + 13, 0x51) })
     await attach.getByRole("button", { name: "Attach", exact: true }).click()
     await expect(editor.getByText("Document attached", { exact: true })).toBeVisible()
     await editor.getByRole("button", { name: "Close detail", exact: true }).click()
