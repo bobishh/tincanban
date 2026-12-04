@@ -14,13 +14,13 @@ export function createLazySyncDialog(dismiss: () => unknown, workspaceId: () => 
   return defineAsyncComponent<Component>({
     loader: async () => {
       const [{ default: Mount }, { default: dialog }] = await Promise.all([
-        import("../components/WorkspaceSyncMount.vue"),
-        import("../components/SyncDialog.vue"),
+        import("../components/WorkspaceSyncMount.vue") as Promise<{ default: Component }>,
+        import("../components/SyncDialog.vue") as Promise<{ default: Component }>,
       ])
       return defineComponent({
         inheritAttrs: false,
         setup(_, { attrs, slots }) {
-          return () => h(Mount as Component, { ...attrs, dialog }, slots)
+          return () => h(Mount, { ...attrs, dialog }, slots)
         },
       })
     },
