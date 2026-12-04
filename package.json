@@ -8,7 +8,7 @@
   ],
   "scripts": {
     "postinstall": "node scripts/patch-otel-response-drain.mjs",
-    "quality": "npm run quality:types && npm run quality:lint && npm run quality:css && npm run quality:layout && npm run quality:dead && npm run quality:deps && npm run quality:dup && npm run quality:patterns",
+    "quality": "npm run quality:types && npm run quality:lint && npm run quality:css && npm run quality:layout && npm run quality:ui-surfaces && npm run quality:dead && npm run quality:deps && npm run quality:dup && npm run quality:patterns",
     "dev": "vite",
     "build": "vue-tsc -p tsconfig.app.json --noEmit && vite build",
     "preview": "vite preview",
@@ -19,6 +19,7 @@
     "quality:types": "vue-tsc -p tsconfig.app.json --noEmit",
     "quality:lint": "eslint src",
     "quality:layout": "node scripts/check-layout.mjs",
+    "quality:ui-surfaces": "node --test scripts/check-ui-surfaces.test.mjs && node scripts/check-ui-surfaces.mjs",
     "quality:dead": "knip",
     "quality:deps": "node --test scripts/architecture-rules.test.mjs && depcruise src --config .dependency-cruiser.cjs --output-type err-long",
     "quality:replica": "depcruise src/product-replica workers/automation/src --config .replica-dependency-cruiser.cjs --output-type err-long",

@@ -56,6 +56,10 @@ the headless product and automation boundaries. These checks enforce structural
 contracts; domain ownership and client/server compatibility also require review
 and behavior tests. See [architecture guidance](AGENTS.md).
 
+The UI check limits window, popup and disclosure declarations per source file.
+Run `node scripts/check-ui-surfaces.mjs --list` to see the file and line for each
+declaration.
+
 The SDK core check generates fresh TLC graphs, compares saved-board access decisions
 with the Rust policy, and includes every SDK Rust library test, including the large
 signed-history regression. Native SDK/service interoperability
