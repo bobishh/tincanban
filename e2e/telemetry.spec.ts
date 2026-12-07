@@ -32,9 +32,12 @@ test("Given a real no-store intake, when repeated error batches cross the keepal
   })
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve))
   try {
-    await interceptOtlp(page, 200)
-    await page.goto("/")
-    await expect(page.getByRole("button", { name: "Open workspaces", exact: true })).toBeEnabled()
+    const fixtureUrl = new URL("/e2e-telemetry-intake", baseURL).href
+    await page.route(fixtureUrl, route => route.fulfill({
+      contentType: "text/html",
+      body: "<!doctype html><title>Telemetry intake fixture</title>",
+    }))
+    await page.goto(fixtureUrl)
     const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
     const result = await page.evaluate(async ({ origin, browserKey }) => {
       const { BrowserOtelSdk } = await import("/src/sync/otelBrowserSdk.ts")
