@@ -42,9 +42,10 @@ export interface ReactionContext {
 }
 export type ReactionOutput = {
   version: 1;
-  status: "completed" | "pending" | "failed";
+  status: "completed" | "pending" | "review" | "failed";
   result?: Record<string, unknown>;
-  commands: Array<{ commandId: string; status: string; changeHash?: string; storageReceipt?: unknown; cardId?: string }>;
+  commands: Array<{ commandId: string; status: string; changeHash?: string; storageReceipt?: unknown; cardId?: string;
+    reason?: string; disposition?: "no_action" | "opportunity" }>;
   error?: string;
 };
 
@@ -79,10 +80,6 @@ export async function runReaction(request: ReactionRequest & { source: string },
           { runId: request.runId, sourceDigest: request.sourceDigest, slot });
         const record = object(result, "Participant enqueue result is invalid");
         pending.status = typeof record.status === "string" ? record.status : record.error ? "failed" : "pending";
-        if (pending.status === "review") {
-          pending.status = "failed";
-          commandFailure = "review_required";
-        }
         if (typeof record.error === "string") commandFailure = record.error.slice(0, 2_000);
         return { commandId: stableId, status: pending.status, ...(typeof record.error === "string" ? { error: record.error.slice(0, 2_000) } : {}) };
       } catch {
@@ -104,8 +101,14 @@ export async function runReaction(request: ReactionRequest & { source: string },
           if (typeof result.cardId !== "string" || !result.cardId) throw new Error("Participant existing result has no admitted card");
           record.cardId = result.cardId;
         }
-        record.status = result.status === "review" ? "failed" : result.status;
-        if (result.status === "review") commandFailure = "review_required";
+        record.status = result.status;
+        if (result.result && typeof result.result === "object") {
+          const outcome = result.result as { reason?: unknown; disposition?: unknown };
+          if (typeof outcome.reason === "string") record.reason = outcome.reason.slice(0, 500);
+          if (outcome.disposition === "no_action" || outcome.disposition === "opportunity") {
+            record.disposition = outcome.disposition;
+          }
+        }
         if (result.changeHash) record.changeHash = result.changeHash;
         if (result.storageReceipt !== undefined) record.storageReceipt = result.storageReceipt;
       }
@@ -158,13 +161,14 @@ export async function runReaction(request: ReactionRequest & { source: string },
     }
   };
   await readCommandResults();
-  if (participant.flushPendingCommands && commands.some(command => command.status !== "failed" && !commandCompleted(command))) {
+  if (participant.flushPendingCommands && commands.some(commandPending)) {
     try { await participant.flushPendingCommands(); } catch { /* Durable queue remains available for the next retry. */ }
     await readCommandResults();
   }
-  const pending = commands.some(command => !commandCompleted(command));
   const failed = commands.some(command => command.status === "failed");
-  const output: ReactionOutput = { version: 1, status: failed ? "failed" : pending ? "pending" : "completed", commands,
+  const pending = commands.some(commandPending);
+  const review = commands.some(command => command.status === "review");
+  const output: ReactionOutput = { version: 1, status: failed ? "failed" : pending ? "pending" : review ? "review" : "completed", commands,
     ...(result === undefined ? {} : { result: result as Record<string, unknown> }),
     ...(commandFailure ? { error: commandFailure } : {}) };
   assertBoundedJson(output, "Reaction output");
@@ -172,8 +176,13 @@ export async function runReaction(request: ReactionRequest & { source: string },
 }
 
 function commandCompleted(command: ReactionOutput["commands"][number]): boolean {
+  if (command.status === "completed") return Boolean(command.disposition);
   return command.status === "existing" ? Boolean(command.cardId)
     : command.status === "applied" && Boolean(command.changeHash) && command.storageReceipt !== undefined;
+}
+
+function commandPending(command: ReactionOutput["commands"][number]): boolean {
+  return command.status !== "failed" && command.status !== "review" && !commandCompleted(command);
 }
 
 export function createReactionAi(): DecisionAi {

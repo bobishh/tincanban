@@ -3696,8 +3696,13 @@ it("Given a prepared history freeze, when retried or another transition arrives,
   });
 });
 
-it.each([{ matches: 1, choice: "follow_up" }, { matches: 2, choice: "follow_up" }, { matches: 1, choice: "unrelated" }])(
-  "Given a matched job email note ($choice, $matches candidates), When processed, Then only uniquely relevant mail appends once without moving the card", async ({ matches, choice }) => {
+it.each([
+  { matches: 1, choice: "follow_up", probability: 0.58, disposition: null },
+  { matches: 2, choice: "follow_up", probability: 1, disposition: "no_action" },
+  { matches: 1, choice: "unrelated", probability: 1, disposition: "no_action" },
+  { matches: 1, choice: "new_opportunity", probability: 0.85, disposition: "opportunity" },
+])(
+  "Given a job email ($choice, $matches candidates), When processed, Then record a unique follow-up or complete without writing to the board", async ({ matches, choice, probability, disposition }) => {
   const data = await fixture(undefined, true);
   data.packet.transport = capturedRuntimeTransport();
   let replica = await AutomationReplica.activate(data.packet, data.automation);
@@ -3709,7 +3714,8 @@ it.each([{ matches: 1, choice: "follow_up" }, { matches: 2, choice: "follow_up" 
       to: "owner@example.test", subject: "Caspar Health application update", text: "Caspar Health Senior Backend Engineer: we need another week to review your application.",
       date: "2026-10-28T11:59:00.000Z", urls: [], confirmation: false, attachments: [] }, rawMime: encodeBlindBytes(new TextEncoder().encode("original-note-email")) };
   const decision = { event: "uncertain", distributions: { application_event: { type: "choice", choice, confidence: 1,
-    probabilities: Object.fromEntries(["new_opportunity", "applied", "interview", "rejected", "offer", "follow_up", "unrelated", "uncertain"].map(label => [label, label === choice ? 1 : 0])) } },
+    probabilities: Object.fromEntries(["new_opportunity", "applied", "interview", "rejected", "offer", "follow_up", "unrelated", "uncertain"].map(label =>
+      [label, label === choice ? probability : label === "uncertain" ? 1 - probability : 0])) } },
     model: CLEF_MODEL, policyVersion: APPLICATION_EVENT_POLICY_VERSION };
   const stub = (env as WorkerEnv).AUTOMATION.getByName(`email-note-${crypto.randomUUID()}`);
   await runInDurableObject(stub, async (_instance, ctx) => {
@@ -3726,8 +3732,13 @@ it.each([{ matches: 1, choice: "follow_up" }, { matches: 2, choice: "follow_up" 
       try { const item = document.entities[created.cardId]; if (!isItem(item)) throw new Error("Card missing"); return String(item.values[data.packet.bindings.fieldIds.notes!]); }
       finally { Automerge.free(document); }
     };
-    if (matches !== 1 || choice === "unrelated") {
-      expect(coordinator.getItemCommandResult(input.sourceEventId, ctx.id.name!)).toMatchObject({ status: "review" });
+    if (disposition) {
+      expect(coordinator.getItemCommandResult(input.sourceEventId, ctx.id.name!)).toMatchObject({ status: "completed", result: { disposition } });
+      if (disposition === "opportunity") {
+        expect(coordinator.getItemCommandResult(input.sourceEventId, ctx.id.name!)).toMatchObject({
+          result: { reason: expect.stringContaining(event.message.subject) },
+        });
+      }
       expect(readNotes()).toBe("Existing owner notes");
       await ctx.storage.deleteAlarm();
       return;
