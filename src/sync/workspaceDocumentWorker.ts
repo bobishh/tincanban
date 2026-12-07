@@ -1,4 +1,5 @@
 import { free, hasHeads } from "@automerge/automerge/slim"
+import type { WorkspaceExportProgress } from "../domain/workspaceBundle"
 import { initializeAutomerge } from "../crdt"
 import { createEntityHistoryProjection } from "../domain/history"
 import { initializePolicyBrowserRuntime } from "../iroh"
@@ -16,7 +17,16 @@ const scope = globalThis as unknown as {
 
 const projectHistory = createEntityHistoryProjection()
 
-async function runDocumentOperation(request: WorkspaceDocumentOperation): Promise<WorkspaceDocumentResult> {
+async function runDocumentOperation(request: WorkspaceDocumentOperation, onProgress: (progress: WorkspaceExportProgress) => void):
+  Promise<WorkspaceDocumentResult> {
+  if (request.kind === "workspace-bundle-export") {
+    const { exportStoredWorkspaceBundles } = await import("./workspaceBundleWorkerOperations")
+    return exportStoredWorkspaceBundles(request, onProgress)
+  }
+  if (request.kind === "workspace-bundle-import") {
+    const { importWorkspaceBundle } = await import("./workspaceBundleWorkerOperations")
+    return importWorkspaceBundle(request.file)
+  }
   if (request.kind === "basis-admission") {
     const { admitWorkspaceBasis } = await import("./workspaceBasisAdmission")
     return admitWorkspaceBasis(request.source, request.coordinates, request.mode)
@@ -56,7 +66,7 @@ async function readStoredDocument(request: Extract<WorkspaceDocumentOperation,
 scope.onmessage = ({ data: { id, request } }) => {
   void initializeAutomerge().then(async () => {
     try {
-      const result = await runDocumentOperation(request)
+      const result = await runDocumentOperation(request, progress => scope.postMessage({ id, progress }))
       const bytes = result instanceof Uint8Array ? result : result && typeof result === "object" ? outputBytes(result) : undefined
       const buffer = bytes?.buffer
       if (buffer instanceof ArrayBuffer && bytes?.byteLength === buffer.byteLength) scope.postMessage({ id, result }, [buffer])
@@ -70,6 +80,7 @@ scope.onmessage = ({ data: { id, request } }) => {
 }
 
 function outputBytes(result: object): Uint8Array | undefined {
+  if ("bytes" in result && result.bytes instanceof Uint8Array) return result.bytes
   if ("plaintext" in result && result.plaintext instanceof Uint8Array) return result.plaintext
   if ("authorizedDocument" in result && result.authorizedDocument instanceof Uint8Array) return result.authorizedDocument
 }

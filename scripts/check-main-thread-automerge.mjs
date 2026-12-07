@@ -8,13 +8,15 @@ const bulkApis = new Set(["load", "loadIncremental", "getAllChanges", "getHistor
   "getChanges", "getCommits", "topoHistoryTraversal", "merge", "save", "saveSince"]);
 const legacyEntrypoints = new Set(["loadWorkspaceDoc", "readWorkspaceDoc", "withWorkspaceDoc", "createDeltaWorkspaceDocument",
   "loadJournalProjection", "loadAdmittedDocument", "computeWorkspaceAdmission", "computeWorkspaceDocumentAdmission",
-  "readWorkspaceBundleV2", "exportWorkspaceBundleV2"]);
+  "readWorkspaceBundleV2", "exportWorkspaceBundleV2", "buildWorkspaceBundle", "createAllWorkspaceArchive"]);
 const workerImplementations = new Set([
   "src/domain/history.ts",
+  "src/domain/workspaceBundle.ts",
   "src/sync/historyCheckpointVerification.ts",
   "src/sync/meshScopeDocument.ts",
   "src/sync/workspaceAdmissionWorker.ts",
   "src/sync/workspaceBasisAdmission.ts",
+  "src/sync/workspaceBundleWorkerOperations.ts",
   "src/sync/workspaceDocumentInspection.ts",
   "src/sync/workspaceReviewProjection.ts",
 ]);
@@ -167,6 +169,7 @@ export function findBulkAutomergeOperations(file, text) {
 export function findWorkerBypasses(file, text) {
   const allowed = file === "src/sync/workspaceDocumentWorker.ts" || file === "src/sync/workspaceDocumentWorkerClient.ts"
     || file === "src/sync/workspaceDocumentInspection.ts" || file === "src/sync/workspaceReplicaEncoding.ts"
+    || file === "src/sync/workspaceBundleWorkerOperations.ts"
     || file === "src/product-replica/index.ts";
   if (allowed) return [];
   const blocked = new Set(["inspectWorkspaceDocument", "inspectWorkspaceSnapshotAccess", "decodeWorkspaceReplicaPayload", "mergeWorkspaceReplicaDelta",
@@ -182,7 +185,7 @@ export function findWorkerBypasses(file, text) {
     }
     function visit(node) {
       if (ts.isTypeNode(node)) return;
-      if (ts.isStringLiteralLike(node) && /\/(?:workspaceDocumentInspection|workspaceReplicaEncoding|workspaceReviewProjection|workspaceBasisAdmission|domain\/history)(?:\.ts)?$/.test(node.text) &&
+      if (ts.isStringLiteralLike(node) && /\/(?:workspaceDocumentInspection|workspaceReplicaEncoding|workspaceReviewProjection|workspaceBasisAdmission|workspaceBundleWorkerOperations|domain\/(?:history|workspaceBundle))(?:\.ts)?$/.test(node.text) &&
         runtimeModuleReference(node)) {
         report(node, "workspace-document-worker-bypass");
       }

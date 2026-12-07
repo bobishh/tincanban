@@ -84,7 +84,7 @@ async function importWorkspaceAsNew(
 ): Promise<Automerge.Doc<WorkspaceDocumentV2>> {
   return withWorkspaceSelection(async selectionVersion => {
     const profile = await requireProfile();
-    const { forkWorkspaceDocumentV2 } = await import("./domain/workspaceBundle");
+    const { forkWorkspaceDocumentV2 } = await import("./domain/forkWorkspaceDocument");
     const copied = forkWorkspaceDocumentV2(
       source,
       crypto.randomUUID(),

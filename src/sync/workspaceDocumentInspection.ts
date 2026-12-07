@@ -14,6 +14,8 @@ import { listWorkspaceAttachments } from "./workspaceAttachments"
 import { projectCausalReview, projectCausalReviewPatch, type ReviewEvidence } from "./workspaceReviewProjection"
 import { encodeWorkspaceReplica, fingerprintIncomingReplica, type WorkspaceReplicaDraft } from "./workspaceReplicaEncoding"
 import type { WorkerHistoryBasis } from "./workspaceBasisAdmission"
+import type { WorkspaceExportProgress } from "../domain/workspaceBundle"
+import type { WorkspaceBundleExportRequest, exportStoredWorkspaceBundles, importWorkspaceBundle } from "./workspaceBundleWorkerOperations"
 
 export type WorkspaceDocumentInspection =
   | { kind: "metadata"; bytes: Uint8Array }
@@ -52,6 +54,8 @@ export type WorkspaceDocumentInspectionResults = {
 export type WorkspaceSnapshotAccess = WorkspaceDocumentInspectionResults["metadata"] & { role: WorkspaceRole }
 export type WorkspaceDocumentInspectionResult = WorkspaceDocumentInspectionResults[WorkspaceDocumentInspection["kind"]]
 export type WorkspaceDocumentOperation = WorkspaceDocumentInspection
+  | WorkspaceBundleExportRequest
+  | { kind: "workspace-bundle-import"; file: File }
   | { kind: "snapshot-access"; bytes: Uint8Array; profile: Pick<LocalProfile, "identity" | "device" | "certificate"> }
   | { kind: "stored-bytes"; workspaceId: string }
   | { kind: "stored-admitted-bytes"; workspaceId: string }
@@ -64,8 +68,10 @@ export type WorkspaceDocumentOperation = WorkspaceDocumentInspection
     coordinates: WorkerHistoryBasis; mode: "admission" | "import" }
 export type WorkspaceDocumentResult = WorkspaceDocumentInspectionResult | WorkspaceSnapshotAccess |
   WorkspaceAdmissionResult | Uint8Array | string | boolean | HistoryEntry[] | BlobDescriptor[] | null
+  | Awaited<ReturnType<typeof exportStoredWorkspaceBundles>> | Awaited<ReturnType<typeof importWorkspaceBundle>>
 export type WorkspaceDocumentJob = { id: number; request: WorkspaceDocumentOperation }
 export type WorkspaceDocumentReply = { id: number; result: WorkspaceDocumentResult }
+  | { id: number; progress: WorkspaceExportProgress }
   | { id: number; error: string; fatal?: true; boundaryPending?: true }
 
 export async function inspectWorkspaceDocument(request: WorkspaceDocumentInspection): Promise<WorkspaceDocumentInspectionResult> {

@@ -2,7 +2,7 @@ import * as Automerge from "@automerge/automerge/slim"
 import { beforeAll, expect, it } from "vitest"
 import { readFile } from "node:fs/promises"
 import { createWorkspaceDoc } from "../domain/seeds"
-import { forkWorkspaceDocumentV2 } from "../domain/workspaceBundle"
+import { forkWorkspaceDocumentV2 } from "../domain/forkWorkspaceDocument"
 import type { WorkspaceDocumentV2 } from "../domain/model"
 import { planIdentityLocalBoards, selectedIdentityLocalBoardIds } from "./identityLocalBoards"
 

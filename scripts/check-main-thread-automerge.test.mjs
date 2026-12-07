@@ -55,7 +55,8 @@ test("legacy loading wrappers and history reads from an unverified frontier cann
     import * as am from "@automerge/automerge/slim"
     const allSinceGenesis = am.getChangesMetaSince(doc, [genesis])
   `);
-  deepEqual(calls.map(({ operation }) => operation), ["readWorkspaceBundleV2", "loadWorkspaceDoc", "loadWorkspaceDoc", "withWorkspaceDoc"]);
+  deepEqual(calls.map(({ operation }) => operation), ["readWorkspaceBundleV2", "workspace-document-worker-bypass",
+    "loadWorkspaceDoc", "loadWorkspaceDoc", "withWorkspaceDoc"]);
   deepEqual(history.map(({ operation }) => operation), ["getChangesMetaSince"]);
 });
 
@@ -91,4 +92,18 @@ test("headless-only calls pass while browser and unrestricted calls fail", () =>
     load(unrestrictedBytes)
   `);
   deepEqual(operations.map(({ operation, line }) => [operation, line]), [["load", 4], ["load", 5]]);
+});
+
+test("the bundle worker implementation cannot be imported from the browser even under an alias", () => {
+  const browser = findWorkerBypasses("src/app/newHelper.ts", `
+    import type { WorkspaceExportSummary } from "../domain/workspaceBundle"
+    import * as bundles from "../domain/workspaceBundle"
+    const zip = () => import("../sync/workspaceBundleWorkerOperations")
+    const send = () => import("../sync/workspaceDocumentWorkerClient")
+  `);
+  const worker = findWorkerBypasses("src/sync/workspaceBundleWorkerOperations.ts", `
+    import { buildWorkspaceBundle } from "../domain/workspaceBundle"
+  `);
+  deepEqual(browser.map(({ operation }) => operation), ["workspace-document-worker-bypass", "workspace-document-worker-bypass"]);
+  deepEqual(worker, []);
 });
