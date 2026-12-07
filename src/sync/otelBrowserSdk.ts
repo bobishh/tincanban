@@ -15,7 +15,7 @@ import type { TelemetryConfig } from "./telemetryConfig"
 import { capturedException } from "../domain/exceptionCapture"
 import { diagnosticErrorCode } from "./failureDiagnostic"
 import type { HttpDiagnosticSpan } from "../domain/httpDiagnostics"
-import { exportOtlpBatches } from "./otlpBodyBudget"
+import { exportOtlpBatches, isRetryableOtlpFailure, OtlpExportCooldown } from "./otlpBodyBudget"
 
 export type DiagnosticInput = {
   event: string
@@ -127,6 +127,7 @@ function wallTimeFromMonotonic(milliseconds: number): number {
 
 function exportFailureReason(error: Error | undefined): string {
   if (!error) return "Unclassified export failure"
+  if (isRetryableOtlpFailure(error)) return "Collector temporarily unavailable"
   const code = (error as Error & { code?: unknown }).code
   if (typeof code === "number" && Number.isInteger(code) && code >= 100 && code <= 599) return `HTTP ${code}`
   const status = /non-retryable status ([1-5][0-9]{2})\b/.exec(error.message)?.[1]
@@ -149,6 +150,7 @@ export class BrowserOtelSdk {
   private inFlightRecords = 0
   private onState: () => void
   private exportErrors = { log: "", trace: "" }
+  private readonly exportCooldowns = { log: new OtlpExportCooldown(), trace: new OtlpExportCooldown() }
 
   constructor(config: TelemetryConfig, onState: () => void, providedExporters?: BrowserSdkExporters) {
     this.onState = onState
@@ -164,7 +166,8 @@ export class BrowserOtelSdk {
       export: (records: Parameters<typeof logs.export>[0], callback: Parameters<typeof logs.export>[1]) => {
         if (this.closing) { callback({ code: ExportResultCode.SUCCESS }); this.onState(); return }
         exportOtlpBatches(records, { serialize: group => JsonLogsSerializer.serializeRequest(group), exporter: logs, active: () => !this.closing,
-          started: count => this.exportStarted(count), finished: (count, result) => this.exportFinished(count, result, "log") }, callback)
+          started: count => this.exportStarted(count), finished: (count, result) => this.exportFinished(count, result, "log"),
+          cooldown: this.exportCooldowns.log }, callback)
       },
       forceFlush: () => logs.forceFlush(),
       shutdown: () => logs.shutdown(),
@@ -173,7 +176,8 @@ export class BrowserOtelSdk {
       export: (spans: Parameters<typeof traces.export>[0], callback: Parameters<typeof traces.export>[1]) => {
         if (this.closing) { callback({ code: ExportResultCode.SUCCESS }); this.onState(); return }
         exportOtlpBatches(spans, { serialize: group => JsonTraceSerializer.serializeRequest(group), exporter: traces, active: () => !this.closing,
-          started: count => this.exportStarted(count), finished: (count, result) => this.exportFinished(count, result, "trace") }, callback)
+          started: count => this.exportStarted(count), finished: (count, result) => this.exportFinished(count, result, "trace"),
+          cooldown: this.exportCooldowns.trace }, callback)
       },
       forceFlush: () => traces.forceFlush?.() ?? Promise.resolve(),
       shutdown: () => traces.shutdown(),
@@ -328,7 +332,7 @@ export class BrowserOtelSdk {
     this.outstanding = Math.max(0, this.outstanding - count)
     if (result.code === ExportResultCode.SUCCESS) {
       this.exportState.lastSentAt = Date.now()
-      this.exportErrors[signal] = ""
+      if (!this.exportCooldowns[signal].currentFailure()) this.exportErrors[signal] = ""
     }
     else {
       this.exportState.dropped += count

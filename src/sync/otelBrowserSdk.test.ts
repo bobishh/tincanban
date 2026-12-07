@@ -311,6 +311,45 @@ describe("browser OTel SDK", () => {
     await sdk.shutdown()
   })
 
+  it("Given an OTLP collector returns 503, then later log batches pause, traces keep sending and logs resume after cooldown", async () => {
+    const requests: string[] = []
+    let unavailable = true
+    const server = createServer((request, response) => {
+      request.resume()
+      request.on("end", () => {
+        requests.push(request.url ?? "")
+        const status = unavailable && request.url === "/v1/logs" ? 503 : 200
+        response.writeHead(status, { "Content-Type": "application/json", "Retry-After": "60" })
+        response.end("{}")
+      })
+    })
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve))
+    pendingServers.push(server)
+    const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    const sdk = new BrowserOtelSdk({ ...config(), logsEndpoint: `${endpoint}/v1/logs`, tracesEndpoint: `${endpoint}/v1/traces` }, () => {})
+    const emitLog = () => sdk.emit({ event: "sync.failed", detail: {}, level: "error", timestamp: Date.now() })
+    const clock = vi.spyOn(Date, "now")
+    try {
+      emitLog()
+      await sdk.forceFlush()
+      expect(requests).toEqual(["/v1/logs"])
+      expect(sdk.exportState.error).toContain("Collector temporarily unavailable")
+
+      emitLog()
+      sdk.beginHttp("STILL_AVAILABLE", {}).end(undefined, 200)
+      await sdk.forceFlush()
+      expect(requests).toEqual(["/v1/logs", "/v1/traces"])
+      expect(sdk.exportState).toMatchObject({ queued: 0, sending: 0, dropped: 2 })
+
+      unavailable = false
+      clock.mockReturnValue(Date.now() + 61_000)
+      emitLog()
+      await sdk.forceFlush()
+      expect(requests).toEqual(["/v1/logs", "/v1/traces", "/v1/logs"])
+      expect(sdk.exportState.error).toBe("")
+    } finally { clock.mockRestore(); await sdk.shutdown() }
+  })
+
   it("Given a rejected export, when the next batch is pending, then the failure remains available without exposing transport details", async () => {
     const deliveries: Array<(result: { code: ExportResultCode; error?: Error }) => void> = []
     const logs = {

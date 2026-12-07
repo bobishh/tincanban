@@ -95,6 +95,26 @@ describe("Iroh persistent node secret support", () => {
     await expect(BrowserNode.start(undefined, [])).rejects.toThrow(/allowlist cannot be empty/)
   })
 
+  it("Given concurrent workspaces dial an unavailable endpoint, then one relay attempt fails and a later attempt can recover", async () => {
+    const node = await startIrohBrowserNode()
+    const clock = vi.spyOn(Date, "now").mockReturnValue(10_000)
+    const failure = new Error("No addressing information available for remote endpoint")
+    const recovered = {} as Awaited<ReturnType<BrowserNode["dialRelay"]>>
+    const dial = vi.spyOn(BrowserNode.prototype, "dialRelay")
+      .mockRejectedValueOnce(failure).mockResolvedValue(recovered)
+    try {
+      const attempts = await Promise.allSettled(Array.from({ length: 10 }, () => node.dialRelay("missing-peer")))
+      expect(attempts.every(attempt => attempt.status === "rejected" && attempt.reason === failure)).toBe(true)
+      expect(dial).toHaveBeenCalledOnce()
+      await expect(node.dialRelay("missing-peer")).rejects.toBe(failure)
+      expect(dial).toHaveBeenCalledOnce()
+      await expect(node.dialRelay("different-peer")).resolves.toBe(recovered)
+      clock.mockReturnValue(40_001)
+      await expect(node.dialRelay("missing-peer")).resolves.toBe(recovered)
+      expect(dial.mock.calls.map(([endpoint]) => endpoint)).toEqual(["missing-peer", "different-peer", "missing-peer"])
+    } finally { dial.mockRestore(); clock.mockRestore(); await node.close() }
+  })
+
   it("Given a loopback relay, when starting a browser node, then generate an identity or use the supplied 32-byte secret", async () => {
     const defaultNode = await BrowserNode.start(undefined, loopbackRelays)
     try {

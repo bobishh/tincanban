@@ -8,11 +8,41 @@ type ExportOptions<T> = {
   active(): boolean
   started(count: number): void
   finished(count: number, result: ExportResult): void
+  cooldown?: OtlpExportCooldown
+}
+
+export function isRetryableOtlpFailure(error: Error | undefined): boolean {
+  if (!error) return false
+  const status = (error as Error & { code?: unknown }).code
+  return status === 429 || status === 502 || status === 503 || status === 504 ||
+    /retryable status|encountered a network error/i.test(error.message) && !/non-retryable status/i.test(error.message)
+}
+
+export class OtlpExportCooldown {
+  private until = 0
+  private failure?: ExportResult
+
+  currentFailure() {
+    return Date.now() < this.until ? this.failure : undefined
+  }
+
+  record(result: ExportResult) {
+    if (result.code !== ExportResultCode.FAILED || !isRetryableOtlpFailure(result.error)) return
+    this.failure = result
+    this.until = Date.now() + 30_000
+  }
 }
 
 /** Bound serialized batches before handing them to the external OTLP exporter. */
 export function exportOtlpBatches<T>(records: T[], options: ExportOptions<T>, callback: (result: ExportResult) => void): void {
   if (!records.length) { callback({ code: ExportResultCode.SUCCESS }); return }
+  const paused = options.cooldown?.currentFailure()
+  if (paused) {
+    options.started(records.length)
+    options.finished(records.length, paused)
+    callback(paused)
+    return
+  }
   const batches: Batch<T>[] = []
   function partition(group: T[]) {
     try {
@@ -57,6 +87,7 @@ export function exportOtlpBatches<T>(records: T[], options: ExportOptions<T>, ca
     else {
       const exported = (result: ExportResult) => {
         if (result.code !== ExportResultCode.SUCCESS) transportFailure = result
+        options.cooldown?.record(result)
         complete(result)
       }
       try { options.exporter.export(batch.records, exported) }
