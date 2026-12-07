@@ -4,11 +4,12 @@ import { describe, expect, it, vi } from "vitest"
 import type { GossipStep } from "@meta-uber/mesh-replication"
 import { BrowserNode, WasmBlobEngine, WasmGossipEngine, browserTransportDebugLoggingEnabled, initSync } from "@meta-uber/mesh-transport/transport-wasm"
 import { startIrohBrowserNode, WasmPairingCodec } from "./iroh"
+import { browserRelayUrls } from "./browserRelaySettings"
 import { fileReferenceSchema } from "./domain/entitySchemas"
 
 // Node identity tests need no reachable relay.
 const loopbackRelays = ["http://127.0.0.1:1"]
-vi.mock("./browserRelaySettings", () => ({ browserRelayUrls: () => loopbackRelays }))
+vi.mock("./browserRelaySettings", () => ({ browserRelayUrls: vi.fn(() => loopbackRelays) }))
 
 // Ensure WASM is initialized for Node environment
 const wasmPath = resolve(__dirname, "../vendor/meta-mesh/packages/mesh-transport/transport-wasm/meta_mesh_bg.wasm")
@@ -96,6 +97,9 @@ describe("Iroh persistent node secret support", () => {
   })
 
   it("Given concurrent workspaces dial an unavailable endpoint, then one relay attempt fails and a later attempt can recover", async () => {
+    const start = BrowserNode.start
+    vi.spyOn(BrowserNode, "start").mockImplementationOnce(secret => start(secret, loopbackRelays))
+    vi.mocked(browserRelayUrls).mockReturnValueOnce(undefined)
     const node = await startIrohBrowserNode()
     const clock = vi.spyOn(Date, "now").mockReturnValue(10_000)
     const failure = new Error("No addressing information available for remote endpoint")
@@ -112,7 +116,7 @@ describe("Iroh persistent node secret support", () => {
       clock.mockReturnValue(40_001)
       await expect(node.dialRelay("missing-peer")).resolves.toBe(recovered)
       expect(dial.mock.calls.map(([endpoint]) => endpoint)).toEqual(["missing-peer", "different-peer", "missing-peer"])
-    } finally { dial.mockRestore(); clock.mockRestore(); await node.close() }
+    } finally { dial.mockRestore(); vi.mocked(BrowserNode.start).mockRestore(); clock.mockRestore(); await node.close() }
   })
 
   it("Given a loopback relay, when starting a browser node, then generate an identity or use the supplied 32-byte secret", async () => {

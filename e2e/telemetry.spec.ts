@@ -142,7 +142,7 @@ async function send(page: Page, text: string) {
   await expect(chat.getByText("Saving locally…", { exact: true })).toHaveCount(0)
   return chat
 }
-async function interceptOtlp(page: Page, status: number, records: LogRecord[] = [], exportedSpans: Span[] = []) {
+async function interceptOtlp(page: Page, response: number | { rejectLogEvent: string }, records: LogRecord[] = [], exportedSpans: Span[] = []) {
   const requests: string[] = []
   for (const url of [endpoint, tracesEndpoint]) await page.route(url, async route => {
     expect(route.request().headers().authorization).toBe(`Bearer ${browserKey}`)
@@ -150,8 +150,10 @@ async function interceptOtlp(page: Page, status: number, records: LogRecord[] = 
     expect(route.request().headers()["x-test-source"]).toBe("browser")
     requests.push(url)
     const payload = route.request().postDataJSON() as OtlpLogs | OtlpTraces
-    if (url === endpoint) records.push(...logRecords(payload as OtlpLogs))
-    else exportedSpans.push(...spans(payload as OtlpTraces))
+    const logs = url === endpoint ? logRecords(payload as OtlpLogs) : []
+    records.push(...logs)
+    if (url === tracesEndpoint) exportedSpans.push(...spans(payload as OtlpTraces))
+    const status = typeof response === "number" ? response : logs.some(record => body(record) === response.rejectLogEvent) ? 503 : 202
     await route.fulfill({ status, contentType: "application/json", body: "{}" })
   })
   return requests
@@ -161,7 +163,7 @@ for (const status of [202, 503]) {
   test(`Given OTLP logs return ${status}, when chat saves, then text persists and telemetry excludes content`, async ({ page }) => {
     const records: LogRecord[] = []
     const exportedSpans: Span[] = []
-    const requests = await interceptOtlp(page, status, records, exportedSpans)
+    const requests = await interceptOtlp(page, status === 503 ? { rejectLogEvent: "chat.dom.updated" } : status, records, exportedSpans)
     await page.goto("/?syncTrace=1")
     const text = "private-body-must-never-enter-diagnostics"
     const chat = await send(page, text)

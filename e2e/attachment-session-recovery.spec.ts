@@ -515,10 +515,11 @@ test("Given a compacted shared board, when its editor removes it offline, then d
     await expect(rustyPanel.locator(":scope > .rusty-connections").getByText("Synced", { exact: true })).toBeVisible({ timeout: 30_000 })
     await openSettingsFromSync(owner, "Workspace")
     const maintenance = ownerSync.getByRole("region", { name: "Workspace history" })
+    const archiveError = maintenance.getByRole("alert")
     await maintenance.getByRole("button", { name: "Archive older history", exact: true }).click()
     await expect(maintenance.getByRole("status").filter({ hasText: "Older history archived" })
-      .or(maintenance.getByRole("alert"))).toBeVisible({ timeout: 60_000 })
-    await expect(maintenance.getByRole("alert")).toHaveCount(0)
+      .or(archiveError)).toBeVisible({ timeout: 60_000 })
+    expect(await archiveError.allTextContents()).toEqual([])
     await expect(maintenance.getByRole("status").filter({ hasText: "Older history archived" })).toContainText("Older history archived")
 
 

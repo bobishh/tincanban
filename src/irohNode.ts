@@ -1,6 +1,5 @@
 import type { IrohNode, IrohBrowserNodeOptions } from "./iroh"
 import type { GossipStateMachine } from "@meta-uber/mesh-replication"
-import { isMeshDialNetworkFailure } from "@meta-uber/mesh-runtime"
 import type { IrohConnection } from "@meta-uber/mesh-transport"
 import { browserRelayUrls } from "./browserRelaySettings"
 import { diagnoseStartupStep } from "./sync/startupDiagnostics"
@@ -14,13 +13,16 @@ export async function startIrohBrowserNode(secret?: Uint8Array, options: IrohBro
     detail.bytes = wasm.memory.buffer.byteLength
   }, detail)
   setBrowserTransportDebugLogging(options.verboseTransportLogging === true)
-  const node = await diagnoseStartupStep("transport-node", () => BrowserNode.start(secret, browserRelayUrls()))
+  const relays = browserRelayUrls()
+  const node = await diagnoseStartupStep("transport-node", () => BrowserNode.start(secret, relays))
+  const dial: IrohNode["dial"] = endpoint => node.dial(endpoint)
+  const dialRelay: IrohNode["dialRelay"] = endpoint => node.dialRelay(endpoint)
   return {
     endpointId: node.endpointId,
     createGossipEngine: () => new WasmGossipEngine(node.endpointId) as GossipStateMachine,
-    dial: limitUnavailableDials(endpoint => node.dial(endpoint)),
-    dialWebRtc: limitUnavailableDials(endpoint => node.dialWebRtc(endpoint)),
-    dialRelay: limitUnavailableDials(endpoint => node.dialRelay(endpoint)),
+    dial: relays ? dial : limitUnresolvedDials(dial),
+    dialWebRtc: endpoint => node.dialWebRtc(endpoint),
+    dialRelay: relays ? dialRelay : limitUnresolvedDials(dialRelay),
     accept: () => node.accept(),
     close: reason => node.close(reason),
   }
@@ -29,7 +31,7 @@ export async function startIrohBrowserNode(secret?: Uint8Array, options: IrohBro
 const unavailableEndpointCooldownMs = 30_000
 const unavailableEndpointLimit = 256
 
-function limitUnavailableDials(connect: (endpoint: string) => Promise<IrohConnection>) {
+function limitUnresolvedDials(connect: (endpoint: string) => Promise<IrohConnection>) {
   const pending = new Map<string, Promise<IrohConnection>>()
   const unavailable = new Map<string, { error: unknown; retryAt: number }>()
 
@@ -48,7 +50,7 @@ function limitUnavailableDials(connect: (endpoint: string) => Promise<IrohConnec
     pending.set(endpoint, attempt)
     try { return await attempt }
     catch (error) {
-      if (isMeshDialNetworkFailure(error)) {
+      if (/no addressing information available|pkarr.*404/i.test(String(error))) {
         unavailable.set(endpoint, { error, retryAt: Date.now() + unavailableEndpointCooldownMs })
         if (unavailable.size > unavailableEndpointLimit) unavailable.delete(unavailable.keys().next().value!)
       }
