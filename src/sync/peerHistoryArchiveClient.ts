@@ -4,6 +4,7 @@ import type { RustyHistoryBackupCall, RustyHistoryBackupSource, RustyHistoryBack
   RustyHistorySnapshotStorage } from "./peerHistoryBackupWorkerOperation"
 import type { RustyHistoryReceiveSource, RustyHistoryReceiveStorage } from "./rustyHistoryReceiveWorkerOperation"
 import type { BlindReplicaConfig } from "./blindReplication"
+import { cloneJsonData } from "../domain/jsonData"
 
 export async function archivePeerHistoryInWorker(request: HistoryArchiveRequest, host: HistoryArchiveHost): Promise<void> {
   const result = await runHistoryWorkerWithHost({ ...request, kind: "archive" }, host)
@@ -151,7 +152,8 @@ async function runHistoryWorker(request: HistoryWorkerRequest, transfer: Transfe
         reject(new Error(event.message || "History worker could not start"))
       }
       worker.onmessageerror = () => reject(new Error("History worker result could not be decoded"))
-      worker.postMessage(request, transfer)
+      const message = "config" in request ? { ...request, config: cloneJsonData(request.config) } : request
+      worker.postMessage(message, transfer)
     })
   } finally {
     clearTimeout(deadline)

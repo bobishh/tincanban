@@ -17,6 +17,7 @@ import type { WorkspaceRole } from "./domain/permissions"
 import { meshTrace } from "./sync/meshTrace"
 import { bindIncomingPacketDeltaBasis } from "./stateIncomingPacketCache"
 import { matchesWorkspaceAdmissionAuthority } from "./sync/authorityFingerprint"
+import { workspaceEditorHeads } from "./workspaceEditorDocument"
 
 type Validated = { generation: string; basisHash: string; authority: string; descriptor: string }
 type AdmissionProfile = Pick<LocalProfile, "identity" | "certificate">
@@ -98,7 +99,7 @@ async function checkDeltaAdmissionInWorker(transaction: WorkspaceTransactionCont
 export async function retainedWorkspaceDeltaBase(doc: Automerge.Doc<WorkspaceDocumentV2>,
   transaction: Pick<WorkspaceTransactionContext, "readDeltaWorkspace" | "capturedFrontier" | "capturedRevision">,
   credentialFingerprint: string): Promise<(WorkspaceAdmissionBase & { credentialFingerprint: string }) | undefined> {
-  const request = { frontier: transaction.capturedFrontier, heads: Automerge.getHeads(doc).sort(), credentialFingerprint }
+  const request = { frontier: transaction.capturedFrontier, heads: workspaceEditorHeads(doc).sort(), credentialFingerprint }
   if (typeof window === "undefined") {
     const { reassembleRetainedDeltaBase } = await import("./sync/workspaceDeltaAdmissionOperation")
     return reassembleRetainedDeltaBase(request, () => transaction.readDeltaWorkspace())

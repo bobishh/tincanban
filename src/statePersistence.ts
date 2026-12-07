@@ -19,7 +19,6 @@ import { stateRuntime } from "./stateContext";
 import { loadReviewAction, refreshCausalReview } from "./stateCausalReviewLoader";
 import { reclassifyStoredWorkspace } from "./stateCausalAdmission";
 import { assertWorkspaceAdmissionReady, assertWorkspaceWritesAllowed, checkWorkspaceCommandAdmission } from "./stateWorkspaceWriteGuard";
-import { applyInjectedFixture } from "./stateInjectedFixture";
 import { clearPendingItemMoves } from "./pendingItemMoves";
 import { startPendingWrite } from "./statePendingWrites";
 import { diagnoseStartupStep, diagnoseStartupOperation } from "./sync/startupDiagnostics";
@@ -142,7 +141,10 @@ export async function hydratePreparedState(storage = defaultStorage, diagnosticC
       if (stateRuntime.currentProfile?.identity.personId !== profile.identity.personId ||
         stateRuntime.currentProfile?.device.deviceId !== profile.device.deviceId) throw new Error("Identity changed during device-state recovery");
     }));
-    await applyInjectedFixture(updateReactiveState);
+    if (import.meta.env.DEV) {
+      const { applyInjectedFixture } = await import("./stateInjectedFixture")
+      await applyInjectedFixture(updateReactiveState)
+    }
     console.info("[tincanban.startup] hydrate", "catalog")
     await refreshAvailableWorkspaces(storage);
     stateRuntime.startupStage.value = "access";

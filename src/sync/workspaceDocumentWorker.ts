@@ -215,7 +215,14 @@ async function executeJob(id: number, request: WorkspaceDocumentOperation): Prom
   }
   if (request.kind === "archived-storage-coverage") return checkArchiveCoverage(request)
   if (request.kind === "stored-workspace-reclassification") {
-    await initializePolicyBrowserRuntime()
+    // Load the admission modules during startup so a later board switch can run offline.
+    await Promise.all([
+      initializePolicyBrowserRuntime(),
+      import("./workspaceDocumentWorkerClient"),
+      import("./workspaceAdmissionClient"),
+      import("../product-replica"),
+      import("../product-replica/workspaceHistoryImport"),
+    ])
     return { reclassification: await reclassifyWorkspaceInStorage(request) }
   }
   if (request.kind === "stored-delta-admission" || request.kind === "stored-retained-delta-base") {
@@ -267,16 +274,18 @@ async function readStoredEditorUpdate(workspaceId: string, heads: string[]) {
 async function withSavedEditor<T extends WorkspaceDocumentResult>(workspaceId: string,
   read: (doc: Doc<WorkspaceDocumentV2>, revision: string | undefined) => T, rejectChanged = false) {
   await initializePolicyBrowserRuntime()
-  const revision = await defaultStorage.readWorkspaceRevision(workspaceId)
-  const saved = await defaultStorage.loadWorkspaceDoc(workspaceId)
-  if (!saved) return null
-  try {
-    if (revision !== await defaultStorage.readWorkspaceRevision(workspaceId)) {
-      if (rejectChanged) throw new Error("Saved board changed during restoration. Reload to retry.")
-      return null
+  for (let attempt = 0; attempt < (rejectChanged ? 3 : 1); attempt++) {
+    const revision = await defaultStorage.readWorkspaceRevision(workspaceId)
+    const saved = await defaultStorage.loadWorkspaceDoc(workspaceId)
+    if (!saved) return null
+    try {
+      if (revision === await defaultStorage.readWorkspaceRevision(workspaceId)) return read(saved.doc, revision)
+    } finally {
+      free(saved.doc)
     }
-    return read(saved.doc, revision)
-  } finally { free(saved.doc) }
+  }
+  if (rejectChanged) throw new Error("Saved board changed during restoration. Reload to retry.")
+  return null
 }
 
 function operationError(id: number, error: unknown): WorkspaceDocumentReply {

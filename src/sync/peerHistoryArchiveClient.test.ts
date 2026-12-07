@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest"
+import { reactive } from "vue"
 import type { PeerHistoryBackup } from "../product-replica"
 import { publishRustyHistoryBackup, retainHistoryForReplicaDisconnect } from "./peerHistoryArchiveClient"
 import { connectRustyHistoryBackupStorage, type RustyHistoryBackupRequest, type RustyHistoryBackupSource } from "./peerHistoryBackupWorkerOperation"
@@ -37,7 +38,11 @@ it("Given a failed Rusty archive worker, when publication retries, then only the
 })
 
 it("Given an offline archive key is needed, when disconnect preparation fails and retries, then retain only the worker-verified source", async () => {
-  const config = { workspaceId: "board" } as RustyHistoryBackupSource["config"]
+  const config = reactive<RustyHistoryBackupSource["config"]>({
+    workspaceId: "board", origin: "https://rusty.example", scopeId: "scope", servicePublicKey: "public-key",
+    readToken: "reader", writeToken: "writer", policyRevision: 1, keyEpoch: 2, contentKey: "active-key", cursor: 0,
+    lastUploaded: "", historicalContentKeyVariants: { 1: ["old-key"] },
+  })
   const guard = vi.fn()
   const requests: HistoryWorkerRequest[] = []
   const source = { kind: "archive-source" as const, id: "offline:current", workspaceId: "board", scopeId: "scope",
@@ -47,7 +52,7 @@ it("Given an offline archive key is needed, when disconnect preparation fails an
     onmessage?: (event: { data: HistoryWorkerResponse }) => void
     terminate() {}
     postMessage(request: HistoryWorkerRequest) {
-      requests.push(request)
+      requests.push(structuredClone(request))
       if (requests.length === 1) throw new Error("Rusty disconnect worker failed")
       this.onmessage?.({ data: { result: { offlineRustyHistory: { stageId: "stage", source } } } })
     }

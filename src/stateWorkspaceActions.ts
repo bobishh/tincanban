@@ -3,6 +3,7 @@ import type { Preset } from "./domain/seeds"
 import * as Automerge from "@automerge/automerge/slim";
 import type { WorkspaceRole } from "./domain/permissions";
 import { bootstrapIdentity, type LocalProfile } from "./domain/identity";
+import { cloneJsonData } from "./domain/jsonData"
 import { createWorkspaceDoc, type WorkspaceCreationDraft } from "./domain/seeds";
 import type { WorkspaceDocumentV2 } from "./domain/model";
 import { registerWorkspaceInRoot } from "./domain/personalRoot";
@@ -57,7 +58,7 @@ async function createWorkspaceAsync(
       if (!validation.valid) throw new Error(validation.errors[0]?.message ?? "Board configuration is invalid")
     }
     const initialDocument = creationDraft
-      ? await import("./domain/workspaceCreation").then(({ createWorkspaceDocFromDraft }) => createWorkspaceDocFromDraft(id, cleanTitle, profile.identity.personId, presetKey, creationDraft))
+      ? await import("./domain/workspaceCreation").then(({ createWorkspaceDocFromDraft }) => createWorkspaceDocFromDraft(id, cleanTitle, profile.identity.personId, presetKey, cloneJsonData(creationDraft)))
       : createWorkspaceDoc(id, cleanTitle, profile.identity.personId, presetKey)
     return createSelectedWorkspace(id, { kind: "new", document: initialDocument }, selectionVersion, profile, storage)
   })

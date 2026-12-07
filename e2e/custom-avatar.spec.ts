@@ -133,9 +133,16 @@ test("Given a photo draft, when workspace projection fails, then profile stays s
 
   await input.setInputFiles({ name: "portrait.png", mimeType: "image/png", buffer: await portraitFixture(page) })
   const crop = page.getByRole("dialog", { name: "Crop profile photo" })
-  await page.evaluate(async () => {
-    const { defaultStorage } = await import("/src/storage.ts")
-    defaultStorage.withWorkspaceTransaction = async () => { throw new Error("Workspace projection failure injected") }
+  await page.evaluate(() => {
+    const send = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+      const { request } = message as { request?: { kind?: string; command?: { kind?: string } } }
+      if (request?.kind === "stored-workspace-command" && request.command?.kind === "setMemberAvatar") {
+        this.dispatchEvent(new ErrorEvent("error", { message: "Workspace projection failure injected" }))
+        return
+      }
+      Reflect.apply(send, this, [message, ...args])
+    }
   })
   await crop.getByRole("button", { name: "Use photo" }).first().click()
   await page.getByRole("button", { name: "Save profile", exact: true }).click()

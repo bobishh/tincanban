@@ -1,7 +1,7 @@
 import { expect, test } from "./support/coverage"
 import { ensureJobSearchWorkspace } from "./support/workspaces"
 
-type AccessRefreshProbe = Window & { __TINCANBAN_ACCESS_REFRESH__?: { inactiveLoads: number; pending: number; lastStack?: string } }
+type AccessRefreshProbe = Window & { __TINCANBAN_ACCESS_REFRESH__?: { inactiveLoads: number; pending: number } }
 
 test("Given multiple workspaces, when active content changes, then inactive access loads wait for workspace invalidation", async ({ page }) => {
   await page.goto("/")
@@ -15,20 +15,23 @@ test("Given multiple workspaces, when active content changes, then inactive acce
   await expect(page.getByLabel("Workspace role: owner")).toBeVisible()
   await page.evaluate(async () => {
     const tincanban = (await import("/src/test/stateFixture.ts")).useTincanban()
-    const storage = (await import("/src/storage.ts")).defaultStorage
     const probeId = tincanban.availableWorkspaces.value.find(item => item.title === "Access refresh probe")!.id
-    const original = storage.loadWorkspaceDoc.bind(storage)
+    const send = Worker.prototype.postMessage
     const probeWindow = window as AccessRefreshProbe
-    probeWindow.__TINCANBAN_ACCESS_REFRESH__ = { inactiveLoads: 0, pending: 0 }
-    storage.loadWorkspaceDoc = async (...args: Parameters<typeof original>) => {
-      const accessCheck = args[0] === probeId && new Error().stack?.includes("getWorkspaceRole")
-      if (accessCheck) {
-        probeWindow.__TINCANBAN_ACCESS_REFRESH__!.inactiveLoads++
-        probeWindow.__TINCANBAN_ACCESS_REFRESH__!.pending++
-        probeWindow.__TINCANBAN_ACCESS_REFRESH__!.lastStack = new Error().stack
+    const probe = probeWindow.__TINCANBAN_ACCESS_REFRESH__ = { inactiveLoads: 0, pending: 0 }
+    Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+      const { id, request } = message as { id?: number; request?: { kind?: string; workspaceId?: string } }
+      if (request?.kind === "stored-workspace-access" && request.workspaceId === probeId) {
+        probe.inactiveLoads++
+        probe.pending++
+        const complete = (event: MessageEvent) => {
+          if (event.data.id !== id) return
+          probe.pending--
+          this.removeEventListener("message", complete)
+        }
+        this.addEventListener("message", complete)
       }
-      try { return await original(...args) }
-      finally { if (accessCheck) probeWindow.__TINCANBAN_ACCESS_REFRESH__!.pending-- }
+      Reflect.apply(send, this, [message, ...args])
     }
   })
   await expect.poll(() => page.evaluate(() => (window as AccessRefreshProbe).__TINCANBAN_ACCESS_REFRESH__!.pending)).toBe(0)
@@ -43,7 +46,7 @@ test("Given multiple workspaces, when active content changes, then inactive acce
   await page.waitForTimeout(150)
   await expect.poll(() => page.evaluate(() => (window as AccessRefreshProbe).__TINCANBAN_ACCESS_REFRESH__!.pending)).toBe(0)
   const inactiveLoads = await page.evaluate(() => (window as AccessRefreshProbe).__TINCANBAN_ACCESS_REFRESH__!)
-  expect(inactiveLoads.inactiveLoads, inactiveLoads.lastStack).toBe(0)
+  expect(inactiveLoads.inactiveLoads).toBe(0)
 
   await page.getByRole("button", { name: "Close detail" }).click()
   await page.getByRole("button", { name: "Open workspaces" }).click()

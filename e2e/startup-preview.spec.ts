@@ -107,10 +107,10 @@ for (const width of [390]) for (const fail of [false, true]) test(`Given a saved
     window.Worker = class extends OriginalWorker {
       constructor(url: string | URL, options?: WorkerOptions) {
         super(url, options)
-        if (options?.name !== "workspace-admission") return
+        if (options?.name !== "workspace-document") return
         const send = this.postMessage.bind(this)
         this.postMessage = (message, transfer) => {
-          if (message.kind === "access") { Reflect.apply(send, this, [message, transfer]); return }
+          if (message.request?.kind !== "stored-workspace-reclassification") { Reflect.apply(send, this, [message, transfer]); return }
           window.addEventListener("tincanban:finish-history-check", () => {
             if (fail) this.dispatchEvent(new MessageEvent("message", { data: { id: message.id, error: "History check failed", fatal: true } }))
             else Reflect.apply(send, this, [message, transfer])

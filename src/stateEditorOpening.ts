@@ -45,12 +45,15 @@ export async function openWorkspaceEditor(workspaceId: string, storage: Workspac
     return saved ? nativeEditor(saved.doc) : null
   }
   const { readWorkspaceEditorSnapshotInWorker } = await import("./sync/workspaceDocumentWorkerClient")
-  const saved = await trace("editor-projection-worker", () => readWorkspaceEditorSnapshotInWorker(workspaceId), { workspaceId })
-  if (!saved) return null
-  if (saved.document.id !== workspaceId) throw new Error("Saved board does not match the selected workspace")
-  if (await storage.readWorkspaceRevision(workspaceId) !== saved.revision) throw new WorkspaceRevisionConflict()
-  return { doc: trackEditorDocument(saved.document, saved.heads, saved.operationCount), view: saved.view,
-    valid: saved.valid, operationCount: saved.operationCount }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const saved = await trace("editor-projection-worker", () => readWorkspaceEditorSnapshotInWorker(workspaceId), { workspaceId })
+    if (!saved) return null
+    if (saved.document.id !== workspaceId) throw new Error("Saved board does not match the selected workspace")
+    if (await storage.readWorkspaceRevision(workspaceId) !== saved.revision) continue
+    return { doc: trackEditorDocument(saved.document, saved.heads, saved.operationCount), view: saved.view,
+      valid: saved.valid, operationCount: saved.operationCount }
+  }
+  throw new WorkspaceRevisionConflict()
 }
 
 function nativeEditor(doc: Automerge.Doc<WorkspaceDocumentV2>): OpenedWorkspaceEditor {

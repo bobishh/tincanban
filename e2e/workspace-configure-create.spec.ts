@@ -1,5 +1,5 @@
 import { expect, test } from "./support/coverage"
-import type { WorkspaceTransactionContext } from "../src/storageTransactionAccess"
+import { holdWorkspaceWorkerRequest } from "./support/workspaceWorkerGate"
 
 for (const width of [1440, 390]) {
   test(`Given a ${width}px viewport, when creating a configured board, then its name, columns, required fields, and select options appear in the item form`, async ({ page }, testInfo) => {
@@ -131,31 +131,17 @@ test("Given initial workspace persistence is pending, when Create is submitted a
   const dialog = page.getByRole("dialog", { name: "Create workspace" })
   await dialog.getByLabel("Title", { exact: true }).fill("One board")
   await dialog.getByLabel("Item name", { exact: true }).fill("task")
-  await page.evaluate(async () => {
-    const gate: { reached: boolean; release?: () => void } = { reached: false }
-    ;(window as any).__testStorageGate = gate
-    const storage = await import("/src/storage.ts")
-    const withWorkspaceTransaction = storage.defaultStorage.withWorkspaceTransaction.bind(storage.defaultStorage)
-    storage.defaultStorage.withWorkspaceTransaction = function <T>(workspaceId: string,
-      operation: (transaction: WorkspaceTransactionContext) => Promise<T>) {
-      return withWorkspaceTransaction(workspaceId, async transaction => {
-        gate.reached = true
-        await new Promise<void>(resolve => { gate.release = resolve })
-        storage.defaultStorage.withWorkspaceTransaction = withWorkspaceTransaction
-        return operation(transaction)
-      })
-    }
-  })
+  const gate = await holdWorkspaceWorkerRequest(page, "workspace-genesis")
   await dialog.locator("form").evaluate(form => {
     (form as HTMLFormElement).requestSubmit()
     ;(form as HTMLFormElement).requestSubmit()
   })
-  await expect.poll(() => page.evaluate(() => (window as any).__testStorageGate?.reached)).toBe(true)
+  await gate.wait()
   await expect(dialog.getByRole("button", { name: "Creating…" })).toBeDisabled()
   await expect(dialog.getByRole("button", { name: "Create", exact: true })).toHaveCount(0)
   await expect(dialog.getByLabel("Title", { exact: true })).toBeDisabled()
   await expect(dialog.getByLabel("Item name", { exact: true })).toBeDisabled()
-  await page.evaluate(() => { (window as any).__testStorageGate.release() })
+  await gate.release()
   await expect(dialog).toBeHidden()
   await page.getByRole("button", { name: "Open workspaces" }).click()
   await expect(page.getByRole("dialog", { name: "Workspaces" }).locator(".workspace-item", { hasText: "One board" })).toHaveCount(1)

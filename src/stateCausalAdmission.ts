@@ -54,18 +54,23 @@ export async function reclassifyStoredWorkspace(workspaceId: string, storage = d
   const ensureCurrent = () => {
     if (stateRuntime.currentProfile !== profile) throw new Error("Identity changed during workspace reclassification")
   }
-  const result = await reclassifyStoredWorkspaceInWorker({ workspaceId, profile: profile && captureIdentityProfile(profile),
-    editorHeads: editor && workspaceEditorHeads(editor).sort(), diagnostics: telemetryConfig().enabled }, (writing, purpose) => {
+  const request = { workspaceId, profile: profile && captureIdentityProfile(profile),
+    editorHeads: editor && workspaceEditorHeads(editor).sort(), diagnostics: telemetryConfig().enabled }
+  for (let attempt = 0; attempt < 3; attempt++) {
     ensureCurrent()
-    if (purpose) assertClientReleaseWritable(purpose)
-    if (writing) checkStorageFailureHook()
-  })
-  if (result.present && await storage.readWorkspaceRevision(workspaceId) !== result.revision) throw new WorkspaceRevisionConflict()
-  ensureCurrent()
-  const projection = result.projection
-  const updated = projection && (projection.snapshot || projection.delta) &&
-    (await import("./stateEditorUpdate")).applyEditorUpdate(editor, projection)
-  return { present: result.present, changed: result.changed, ...updated }
+    const result = await reclassifyStoredWorkspaceInWorker(request, (writing, purpose) => {
+      ensureCurrent()
+      if (purpose) assertClientReleaseWritable(purpose)
+      if (writing) checkStorageFailureHook()
+    })
+    if (result.present && await storage.readWorkspaceRevision(workspaceId) !== result.revision) continue
+    ensureCurrent()
+    const projection = result.projection
+    const updated = projection && (projection.snapshot || projection.delta) &&
+      (await import("./stateEditorUpdate")).applyEditorUpdate(editor, projection)
+    return { present: result.present, changed: result.changed, ...updated }
+  }
+  throw new WorkspaceRevisionConflict()
 }
 
 export function sameWorkspaceHeads(left: Automerge.Doc<WorkspaceDocumentV2>, right: Automerge.Doc<WorkspaceDocumentV2>): boolean {

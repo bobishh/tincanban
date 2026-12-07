@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "./support/coverage"
 import { ensureJobSearchWorkspace } from "./support/workspaces"
-import type { WorkspaceTransactionContext } from "../src/storageTransactionAccess"
+import { holdWorkspaceWorkerRequest } from "./support/workspaceWorkerGate"
 
 async function blankBoard(page: Page) {
   await page.goto("/")
@@ -139,22 +139,9 @@ test("Given a pending save, when the user tries to edit or submit again, then th
   await page.getByRole("button", { name: "Add item to To do", exact: true }).click()
   const form = page.getByRole("dialog", { name: "Item details", exact: true })
   await form.getByLabel("Title *", { exact: true }).fill("One durable card")
-  await page.evaluate(async () => {
-    const path = "/src/storage.ts"
-    const { defaultStorage } = await import(path)
-    const withWorkspaceTransaction = defaultStorage.withWorkspaceTransaction.bind(defaultStorage)
-    defaultStorage.withWorkspaceTransaction = function <T>(workspaceId: string,
-      operation: (transaction: WorkspaceTransactionContext) => Promise<T>) {
-      return withWorkspaceTransaction(workspaceId, async transaction => {
-        await new Promise<void>(resolve => { (window as any).__TINCANBAN_RELEASE_SAVE__ = resolve })
-        defaultStorage.withWorkspaceTransaction = withWorkspaceTransaction
-        return operation(transaction)
-      })
-    }
-  })
+  const gate = await holdWorkspaceWorkerRequest(page, "stored-workspace-command")
   await form.getByRole("button", { name: "Save item", exact: true }).click()
-  await expect.poll(() => page.evaluate(() => typeof (window as any).__TINCANBAN_RELEASE_SAVE__))
-    .toBe("function")
+  await gate.wait()
   await expect(form.getByRole("button", { name: "Saving…", exact: true })).toBeDisabled()
   await expect(form.getByLabel("Title *", { exact: true })).toBeDisabled()
   await expect(form.getByRole("button", { name: "Cancel", exact: true })).toBeDisabled()
@@ -162,7 +149,7 @@ test("Given a pending save, when the user tries to edit or submit again, then th
   await page.keyboard.press("Escape")
   await expect(form).toBeVisible()
   await expect(page.locator(".item-card")).toHaveCount(0)
-  await page.evaluate(() => (window as any).__TINCANBAN_RELEASE_SAVE__())
+  await gate.release()
   await expect(form).toBeHidden()
   await expect(page.getByRole("button", { name: "Open One durable card", exact: true })).toHaveCount(1)
 })
