@@ -26,6 +26,25 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe("background scope failure boundary", () => {
+  it("Given proof export stops, when retried, then it sends the same history through a fresh worker", async () => {
+    const { exportBackgroundWorkspaceProofs } = await import("./meshScopeClient")
+    const document = Uint8Array.of(1, 2, 3)
+    const authorization = { authority: {}, records: [] }
+    const stopped = exportBackgroundWorkspaceProofs(document, authorization)
+    const rejection = expect(stopped).rejects.toThrow("Mesh worker failed: stopped")
+    const first = FakeWorker.instances[0]!
+    expect(first.requests[0]).toMatchObject({ kind: "authorization-export", document, authorization })
+    first.onerror?.({ message: "stopped", preventDefault() {} })
+    await rejection
+
+    const retried = exportBackgroundWorkspaceProofs(document, authorization)
+    const next = FakeWorker.instances[1]!
+    expect(next.requests[0]).toMatchObject({ kind: "authorization-export", document, authorization })
+    const proof = { kind: "workspace-authorization-manifest" }
+    next.onmessage?.({ data: { id: next.requests[0]!.id, result: proof } } as MessageEvent<ScopeResponse>)
+    await expect(retried).resolves.toEqual(proof)
+  })
+
   it("fails pending and old scopes after worker crash; new sessions get a fresh worker", async () => {
     const { createBackgroundMeshScope } = await import("./meshScopeClient")
     const runtime = createBackgroundMeshScope("workspace", "secret")

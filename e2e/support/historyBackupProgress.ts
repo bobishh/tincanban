@@ -3,7 +3,6 @@ import type { Page, TestInfo } from "@playwright/test"
 
 type BackupProgress = {
   elapsedMs: number; phase: string; guard: string; guards: number
-  exportPhase: string; records: number; evidenceParts: number; sources: number
 }
 
 /** Fixture-only stage names and counters identify an unresolved export await; no document or key material. */
@@ -19,8 +18,7 @@ export async function captureHistoryBackupProgress(page: Page, info: TestInfo): 
       __captureHistoryBackupProgress?: (sample: BackupProgress) => Promise<void>
     }
     const started = performance.now()
-    const progress: BackupProgress = { elapsedMs: 0, phase: "not entered", guard: "idle", guards: 0,
-      exportPhase: "idle", records: 0, evidenceParts: 0, sources: 0 }
+    const progress: BackupProgress = { elapsedMs: 0, phase: "not entered", guard: "idle", guards: 0 }
     target.__historyBackupProgress = progress
     setInterval(() => {
       progress.elapsedMs = Math.round(performance.now() - started)
@@ -30,11 +28,6 @@ export async function captureHistoryBackupProgress(page: Page, info: TestInfo): 
   await page.route("**/src/app/workspaceHistoryRecovery.ts*", async route => {
     const response = await route.fetch()
     const body = instrumentWorkspaceRecovery(await response.text())
-    await route.fulfill({ response, body, headers: { ...response.headers(), "content-length": String(Buffer.byteLength(body)) } })
-  })
-  await page.route("**/src/sync/historyRecoveryArchive.ts*", async route => {
-    const response = await route.fetch()
-    const body = instrumentArchiveExport(await response.text())
     await route.fulfill({ response, body, headers: { ...response.headers(), "content-length": String(Buffer.byteLength(body)) } })
   })
   return async () => {
@@ -64,7 +57,7 @@ function insertAfter(source: string, anchor: string, statement: string): string 
 function instrumentWorkspaceRecovery(source: string): string {
   source = `const __backupProgress = globalThis.__historyBackupProgress;\n${source}`
   const stages = [
-    ["read document", "  const doc = await core.tincanban.readWorkspaceDoc(workspaceId)"],
+    ["read workspace owner", "  const ownerPersonId = await defaultStorage.readWorkspaceOwner(workspaceId)"],
     ["signing context", "  const signing = await workspaceSigningContext("],
     ["identity backup", '  const identity = await createIdentityDeviceRecovery("better");'],
     ["open identity backup", "  const transfer = (await openIdentityDeviceRecovery("],
@@ -72,12 +65,10 @@ function instrumentWorkspaceRecovery(source: string): string {
     ["raw workspace", "  const raw = await core.tincanban.readWorkspaceBytes(workspaceId);"],
     ["authorization export", "  const authorization = await exportAuthorizationBundle("],
     ["archive sources", "  const archive = await workspaceHistoryRecoverySources("],
-    ["peer lineage", "  const peerLineage = await workspacePeerHistoryRecoveryLineage({"],
+    ["peer authority", "  const peerAuthority = await readWorkspaceSigningAuthority(workspaceId);"],
     ["publication metadata", "  const publications = await listWorkspaceHistoryPublications(workspaceId);"],
     ["recovery key", "  const seed = await identitySeedFromPrivateKey("],
-    ["file writer", "    const writer = await createHistoryRecoveryFileWriter({"],
-    ["export archive", "    const manifest = await exportHistoryRecoveryArchive("],
-    ["finish file", "    const file = await writer.finish();"],
+    ["export archive worker", "    const { file, manifest } = await exportWorkspaceRecoveryInWorker({"],
     ["complete", "    return { file, words: identity.recoveryKey,"],
   ]
   for (const [phase, anchor] of stages) source = insertBefore(source, anchor!, `__backupProgress.phase = ${JSON.stringify(phase)};`)
@@ -87,12 +78,4 @@ function instrumentWorkspaceRecovery(source: string): string {
   source = insertBefore(source, "    await source.assertUnchanged();", "__backupProgress.guard = 'source revision';")
   source = insertBefore(source, "    if (canonicalizeJson(await exportPrivateReplicaState(", "__backupProgress.guard = 'private connections';")
   return insertBefore(source, "  };\n  await guard();", "    __backupProgress.guard = 'complete';")
-}
-
-function instrumentArchiveExport(source: string): string {
-  source = `const __archiveProgress = globalThis.__historyBackupProgress;\n${source}`
-  source = insertAfter(source, "  async evidence() {", "__archiveProgress.exportPhase = 'local and peer evidence';")
-  source = insertAfter(source, "  async source(source) {", "__archiveProgress.exportPhase = 'encrypted source'; __archiveProgress.sources++;")
-  source = insertAfter(source, "  async write(record) {", "__archiveProgress.records++; if (record.kind === 'local-evidence-part') __archiveProgress.evidenceParts++;")
-  return insertAfter(source, "  async finish() {", "__archiveProgress.exportPhase = 'manifest';")
 }

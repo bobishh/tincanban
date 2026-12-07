@@ -147,6 +147,7 @@ for (const width of [390, 1440]) test(`Given a public board with offscreen cards
   await expect(page.getByRole("button", { name: "Open Public card 0", exact: true })).toBeVisible()
   await page.evaluate(() => document.fonts.ready)
   const board = page.locator('.board')
+  await expect(board.locator('.lead-card').last()).toHaveCSS("content-visibility", "visible")
   const initial = await board.boundingBox()
   expect(initial).not.toBeNull()
   const firstCard = page.getByRole("button", { name: "Open Public card 0", exact: true })

@@ -15,12 +15,11 @@ import BoardToolbar from "./components/BoardToolbar.vue"
 import { useObjectConversations } from "./app/useObjectConversations"
 import SaveState from "./components/SaveState.vue"
 import StartupStatus from "./components/StartupStatus.vue"
-import IdentityBoardLoadingNotice from "./components/IdentityBoardLoadingNotice.vue"
 import type { isEmptyDefaultBoard } from "./app/identityLocalBoards"
 import { LazyItemDocuments as ItemDocuments } from "./app/lazyItemDocuments"
 import { ItemFormDialog } from "./app/lazyItemFormDialog"
 import BuildFooter from "./components/BuildFooter.vue"
-import ReleaseUpgradeNotice from "./components/ReleaseUpgradeNotice.vue"
+import { releaseState } from "./release/runtimeRelease"
 import IdentityAccountControls from "./components/IdentityAccountControls.vue"
 import { useIdentityAccount } from "./app/useIdentityAccount"
 import type { saveIdentityName as identityNameSaverType } from "./app/identityName"
@@ -32,7 +31,7 @@ import { useBoardAddress } from "./app/useBoardAddress"
 import { useMemberAvatars } from "./app/useMemberAvatars"
 import { useAppPublicBoards } from "./app/useAppPublicBoards"
 import { createWorkspaceInviteAction } from "./app/identityPortalFlow"
-import { CausalChangeReview, ColumnDialog, DialogWindow, IdentitySettingsPanel, ItemDetailDialog, MeshRelaySettings, MobileDrawer, MoveItemDialog, ObjectConversationLayer, PublicBoardApp, SchemaEditorDialog, startOfflineDetailPreload, WorkspaceSettingsPanel, WorkspacesDialog } from "./app/lazyUiComponents"
+import { CausalChangeReview, ColumnDialog, DialogWindow, IdentityBoardLoadingNotice, IdentitySettingsPanel, ItemDetailDialog, MeshRelaySettings, MobileDrawer, MoveItemDialog, ObjectConversationLayer, PublicBoardApp, ReleaseUpgradeNotice, SchemaEditorDialog, startOfflineDetailPreload, WorkspaceSettingsPanel, WorkspacesDialog } from "./app/lazyUiComponents"
 
 const app = useAppController()
 const ConnectedIdentityProfile = defineAsyncComponent<Component>(() =>
@@ -191,7 +190,8 @@ function saveProfile(draft: { name?: string; avatarData?: string | null; revisio
 </script>
 
 <template>
-  <ReleaseUpgradeNotice />
+  <ReleaseUpgradeNotice v-if="releaseState.status === 'upgrade-required' || releaseState.status === 'update-available'"
+    :required="releaseState.status === 'upgrade-required'" />
   <Transition name="startup-cover" @before-enter="showEnteringElement" @before-leave="hideLeavingElement">
     <StartupStatus v-if="startupCoverVisible && !boardAddress.publicReadable.value" expanded :message="startupMessage" :view-only="false" :error="null" />
   </Transition>
@@ -201,7 +201,7 @@ function saveProfile(draft: { name?: string; avatarData?: string | null; revisio
   <IdentityBoardLoadingNotice v-if="identityBoardsBlocked"
     :error="browserSignInReturn.boardLoadError.value" :loading="browserSignInReturn.boardLoading.value"
     :approval-required="browserSignInReturn.boardCatalogApprovalRequired.value" @authorize="beginHeaderSignIn" />
-  <TincanbanPageLayout v-if="!boardAddress.publicReadable.value" :class="{ 'startup-concealed': startupCoverVisible || identityBoardsBlocked, 'startup-revealed': !startupCoverVisible && !identityBoardsBlocked }" :inert="startupCoverVisible || identityBoardsBlocked || workspaceDialogBusy || boardAddress.publicReadPending.value || undefined" :busy="!uiReady && !startupError || boardAddress.publicReadPending.value">
+  <TincanbanPageLayout v-if="!boardAddress.publicReadable.value" class="private-board" :class="{ 'startup-concealed': startupCoverVisible || identityBoardsBlocked, 'startup-revealed': !startupCoverVisible && !identityBoardsBlocked }" :inert="startupCoverVisible || identityBoardsBlocked || workspaceDialogBusy || boardAddress.publicReadPending.value || undefined" :busy="!uiReady && !startupError || boardAddress.publicReadPending.value">
     <template #header>
       <button class="brand brand-button" type="button" aria-label="Open workspaces" :disabled="!uiReady" @click="showWorkspaces = true">
         <span class="brand-presence">
@@ -346,7 +346,7 @@ function saveProfile(draft: { name?: string; avatarData?: string | null; revisio
         <p v-if="avatarNotice" role="status">{{ avatarNotice }}</p>
       </section>
     </DialogWindow>
-    <RustyStatusDialog v-if="showRustyStatus" :workspace-id="activeWorkspace.id" :ready="ready.value" :profile="app.workspace.getCurrentProfile" :boards="availableWorkspaces" :read-workspace-doc="app.workspace.readWorkspaceDoc" :controller="app.collaboration.device.blindReplication" @close="showRustyStatus = false" />
+    <RustyStatusDialog v-if="showRustyStatus" :workspace-id="activeWorkspace.id" :ready="ready.value" :profile="app.workspace.getCurrentProfile" :boards="availableWorkspaces" :read-workspace-summary="app.workspace.readWorkspaceSummary" :controller="app.collaboration.device.blindReplication" @close="showRustyStatus = false" />
     <AutomationAccessDialog v-if="ready.value && automationPath === '/automation/connect'"
       :workspace="app.workspace" :profile="currentIdentityProfile" @sign-in="beginHeaderSignIn" />
     <template v-if="boardVisible">

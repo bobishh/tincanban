@@ -1,4 +1,4 @@
-import init, { WasmMeshScopeRuntime } from "../vendor/browser-policy/tincanban_browser_policy.js"
+import init, { WasmMeshScopeRuntime, WasmStateCore } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { initializeAutomerge } from "../crdt"
 import { assertScopeDocument } from "./meshScopeDocument"
 import { scopeMethods, type ScopeRequest, type ScopeResponse } from "./meshScopeProtocol"
@@ -25,6 +25,8 @@ async function execute(request: ScopeRequest): Promise<void> {
     let result: unknown
     if (request.kind === "validate") {
       assertScopeDocument(request.workspaceId, request.document)
+    } else if (request.kind === "authorization-export") {
+      result = WasmStateCore.authorizationExport(request.document, request.authorization)
     } else if (request.kind === "create") {
       if (runtimes.has(request.scopeId)) throw new Error("Duplicate mesh scope")
       runtimes.set(request.scopeId, new WasmMeshScopeRuntime(request.workspaceId, request.secret))

@@ -2,12 +2,13 @@ import { describe, expect, it } from "vitest"
 import { createWorkspaceDoc } from "../test/boardFixture"
 import { workspaceBlobDescriptor } from "./workspaceMetadata"
 import { workspaceChatRoomId } from "../domain/workspaceChatRoom"
+import { summarizeWorkspaceDocument } from "../sync/workspaceDocumentSummary"
 
 describe("workspace metadata", () => {
   it("uses current owner and board identity for chat room", () => {
     const doc = createWorkspaceDoc("workspace-1", "Board", "owner-new", "blank")
     const board = Object.values(doc.entities).find(entity => entity.kind === "board")!
-    expect(workspaceChatRoomId(doc)).toBe(`owner-new:${board.id}`)
+    expect(workspaceChatRoomId(summarizeWorkspaceDocument(doc, []))).toBe(`owner-new:${board.id}`)
   })
 
   it("returns blob descriptors from the current document", () => {

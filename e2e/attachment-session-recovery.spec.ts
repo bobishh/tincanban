@@ -439,11 +439,29 @@ test("Given an owner with two archived history generations, when adding my phone
 })
 
 
-test("Given a private board archived without a storage connection, when a new editor joins, then it receives the signed basis and can restore earlier history", async ({ page, browser }) => {
+test("Given a private board archived without a storage connection, when a new editor joins, then it receives the signed basis and can restore earlier history", async ({ page, browser }, testInfo) => {
   test.setTimeout(120_000)
   const editorContext = await newRelayContext(browser)
   try {
     const editor = await editorContext.newPage()
+    await editor.addInitScript(() => {
+      const post = Worker.prototype.postMessage
+      Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+        const request = (message as { request?: { kind?: string; basis?: { peerReceiveId?: string } } }).request
+        if (request?.kind === "peer-history-receive" || request?.kind === "peer-history-activate") {
+          sessionStorage.setItem(`${request.kind}-worker`, "used")
+        }
+        if (request?.kind === "incoming-workspace-preflight" && request.basis?.peerReceiveId) {
+          sessionStorage.setItem("peer-history-preflight-worker", "used")
+        }
+        if ((message as { kind?: string }).kind === "archived-history-list" && !sessionStorage.getItem("archive-reader-worker-interrupted")) {
+          sessionStorage.setItem("archive-reader-worker-interrupted", "yes")
+          throw new Error("Archive reader worker interrupted")
+        }
+        Reflect.apply(post, this, [message, ...args])
+      }
+    })
+    const attachBackupProgress = await captureHistoryBackupProgress(editor, testInfo)
     await page.goto("/")
     await addLead(page, "Peer archive")
     await page.getByRole("button", { name: "Open Peer archive — Engineer", exact: true }).click()
@@ -453,25 +471,164 @@ test("Given a private board archived without a storage connection, when a new ed
     await edit.getByLabel("Role *").fill("After archive")
     await edit.getByRole("button", { name: "Save changes", exact: true }).click()
     await detail.getByRole("button", { name: "Close detail", exact: true }).click()
+    const preArchive = await page.evaluate(async () => {
+      const state = (await import("/src/test/stateFixture.ts")).useTincanban()
+      return [...await state.readWorkspaceBytes(state.activeWorkspace.id)]
+    })
 
     const settings = await openSettingsFromSync(page, "Workspace")
     const maintenance = settings.getByRole("region", { name: "Workspace history" })
+    await page.evaluate(() => {
+      const post = Worker.prototype.postMessage
+      Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+        const job = message as { kind?: string; storage?: MessagePort }
+        if (job?.kind === "archive" && job.storage instanceof MessagePort) {
+          const attempts = Number(sessionStorage.getItem("history-archive-worker-attempts") ?? 0) + 1
+          sessionStorage.setItem("history-archive-worker-attempts", String(attempts))
+          Worker.prototype.postMessage = post
+          throw new Error("Cannot start archive activation worker")
+        }
+        Reflect.apply(post, this, [message, ...args])
+      }
+    })
+    await maintenance.getByRole("button", { name: "Archive older history", exact: true }).click()
+    await expect(maintenance.getByRole("alert")).toContainText("Cannot start archive activation worker")
+    expect(await page.evaluate(async () => {
+      const { defaultStorage } = await import("/src/storage.ts")
+      const { useTincanban } = await import("/src/test/stateFixture.ts")
+      return defaultStorage.readWorkspaceBaselineId(useTincanban().activeWorkspace.id)
+    })).toBeNull()
+    expect(await page.evaluate(() => sessionStorage.getItem("history-archive-worker-attempts"))).toBe("1")
     await maintenance.getByRole("button", { name: "Archive older history", exact: true }).click()
     const success = maintenance.getByRole("status").filter({ hasText: "Older history archived" })
     await expect(success.or(maintenance.getByRole("alert"))).toBeVisible({ timeout: 45_000 })
     await expect(success).toBeVisible()
+    await test.step("Reopen the compact document without rechecking the native proof in the window", async () => {
+      const restored = await page.evaluate(async () => {
+        const { useTincanban } = await import("/src/test/stateFixture.ts")
+        const { defaultStorage } = await import("/src/storage.ts")
+        const id = useTincanban().activeWorkspace.id
+        const baseline = await defaultStorage.readWorkspaceBaselineId(id)
+        defaultStorage.invalidateWorkspaceCache(id)
+        const storage = defaultStorage as unknown as { ensureReceivedHistory(): Promise<void> }
+        const original = storage.ensureReceivedHistory
+        storage.ensureReceivedHistory = async () => { throw new Error("Window opened the native received basis") }
+        try {
+          const { readFixtureWorkspace } = await import("/e2e/support/nativeDocument.ts")
+          const loaded = await readFixtureWorkspace(id)
+          if (!loaded) throw new Error("Missing compact workspace")
+          return { sameBaseline: await defaultStorage.readWorkspaceBaselineId(loaded.doc.id) === baseline && !!baseline, sameBoard: loaded.doc.id === id }
+        } finally { storage.ensureReceivedHistory = original }
+      })
+      expect(restored).toEqual({ sameBaseline: true, sameBoard: true })
+    })
+    await test.step("Retry archived Rusty cursor validation after the document worker stops", async () => {
+      const result = await page.evaluate(async snapshot => {
+        const state = (await import("/src/test/stateFixture.ts")).useTincanban()
+        const { isArchivedOlderStorageSnapshot, isArchivedStorageDelta, isArchivedStorageSnapshot } =
+          await import("/src/sync/archivedSnapshotCoverage.ts")
+        const workspaceId = state.activeWorkspace.id
+        const personId = state.getCurrentProfile()!.identity.personId
+        const bytes = Uint8Array.from(snapshot)
+        const original = Worker.prototype.postMessage
+        let workerCalls = 0
+        Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+          if ((message as { request?: { kind?: string } })?.request?.kind === "archived-storage-coverage") {
+            workerCalls++
+            if (workerCalls === 1) throw new Error("Cannot send archive coverage job")
+          }
+          Reflect.apply(original, this, [message, ...args])
+        }
+        try {
+          const check = () => isArchivedStorageSnapshot(workspaceId, personId, bytes, () => {})
+          const first = await check().then(() => null, (error: Error) => error.message)
+          const retry = await check()
+          const snapshotCalls = workerCalls
+          const unknownDelta = await isArchivedStorageDelta(workspaceId, personId, ["f".repeat(64)], () => {})
+          const old = await isArchivedOlderStorageSnapshot(workspaceId, personId, bytes, 0, () => {})
+          const newer = await isArchivedOlderStorageSnapshot(workspaceId, personId, bytes, Number.MAX_SAFE_INTEGER, () => {})
+          return { first, retry, snapshotCalls, unknownDelta, old, newer }
+        } finally { Worker.prototype.postMessage = original }
+      }, preArchive)
+      expect(result).toEqual({ first: expect.stringContaining("Cannot send archive coverage job"), retry: true,
+        snapshotCalls: 2, unknownDelta: false, old: true, newer: false })
+    })
     await settings.getByRole("button", { name: /^(Dismiss|Close)$/, exact: true }).first().click()
 
     await pairWorkspace(page, editor)
     await editor.getByRole("button", { name: "Open Peer archive — After archive", exact: true }).click()
+    expect(await editor.evaluate(() => ["peer-history-receive-worker", "peer-history-preflight-worker", "peer-history-activate-worker"]
+      .map(key => sessionStorage.getItem(key)))).toEqual(["used", "used", "used"])
+    await test.step("Retry the saved peer archive after the activation worker stops", async () => {
+      const replay = await editor.evaluate(async () => {
+        const { useTincanban } = await import("/src/test/stateFixture.ts")
+        const { workspacePeerHistoryRecoverySources } = await import("/src/sync/workspacePeerHistoryRecoverySources.ts")
+        const { defaultStorage } = await import("/src/storage.ts")
+        const { toBase64Url, sha256Base64Url } = await import("/src/domain/identity.ts")
+        const { receivePeerHistoryInWorker } = await import("/src/sync/workspaceDocumentWorkerClient.ts")
+        const state = useTincanban(), workspaceId = state.activeWorkspace.id
+        const personId = state.getCurrentProfile()!.identity.personId
+        const active = await defaultStorage.readWorkspaceBaselineId(workspaceId)
+        const guard = () => {}
+        const source = (await workspacePeerHistoryRecoverySources(personId, workspaceId, guard))
+          .find(value => value.baselineId === active)!
+        const baselineDocument = source.row.document
+        const descriptor = { version: 1 as const, sourceKind: "authenticated-peer-plaintext" as const,
+          baselineId: source.baselineId, signedJson: toBase64Url(source.signedJson), documentLength: baselineDocument.length,
+          documentDigest: await sha256Base64Url(baselineDocument) }
+        const receive = () => receivePeerHistoryInWorker({ workspaceId, personId, descriptor, baselineDocument }, {
+          ensureCurrent: guard, readBaseline: async () => undefined, readDocument: async () => baselineDocument,
+          read: async (id, binding) => (await source.read(id, binding))!,
+        }, guard)
+        const first = await receive()
+        const original = Worker.prototype.postMessage
+        Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+          if ((message as { request?: { kind?: string } }).request?.kind === "peer-history-activate") {
+            throw new Error("Peer archive activation worker interrupted")
+          }
+          Reflect.apply(original, this, [message, ...args])
+        }
+        let failure = ""
+        try { await first.activate(workspaceId) }
+        catch (error) { failure = String(error) }
+        finally { Worker.prototype.postMessage = original; first.free() }
+        const unchanged = await defaultStorage.readWorkspaceBaselineId(workspaceId) === active
+        const retry = await receive()
+        try {
+          await retry.activate(workspaceId)
+          return { failure, unchanged, active: await defaultStorage.readWorkspaceBaselineId(workspaceId), expected: active }
+        } finally { retry.free() }
+      })
+      expect(replay.failure).toContain("Peer archive activation worker interrupted")
+      expect(replay.unchanged).toBe(true)
+      expect(replay.expected).toBeTruthy()
+      expect(replay.active).toBe(replay.expected)
+    })
     const editorDetail = editor.getByRole("dialog", { name: "Item overview" })
     await editorDetail.getByRole("tab", { name: "History", exact: true }).click()
     const history = editorDetail.getByRole("region", { name: "Item history", exact: true })
     await history.getByRole("button", { name: "Load earlier history", exact: true }).click()
     const earlier = history.locator(".item-history-entry").filter({ hasText: "Create item" })
+    await expect(history.getByRole("alert").filter({ hasText: "Archive reader worker interrupted" })).toBeVisible()
+    await expect(earlier).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "Open Peer archive — After archive", exact: true })).toBeVisible()
+    await history.getByRole("button", { name: "Retry earlier history", exact: true }).click()
     await earlier.getByRole("button", { name: "Restore this version", exact: true }).click({ timeout: 30_000 })
     await expect(history.getByText("Version restored", { exact: true })).toBeVisible({ timeout: 30_000 })
     await expect(page.getByRole("button", { name: "Open Peer archive — Engineer", exact: true })).toBeVisible()
+
+    await test.step("Export and verify an editor backup containing the retained peer history", async () => {
+      const backupSettings = await openSettingsFromSync(editor, "Identity")
+      const backups = backupSettings.getByRole("region", { name: "Private workspace recovery" })
+      const backup = await downloadPrivateWorkspaceRecovery(editor, backups)
+        .catch(async error => { await attachBackupProgress(); throw error })
+      const file = (await backup.path())!
+      const words = await backups.getByLabel("Recovery words", { exact: true }).inputValue()
+      await backups.locator('input[type="file"]').setInputFiles(file)
+      await backups.getByLabel("Recovery words to inspect").fill(words)
+      await backups.getByRole("button", { name: "Inspect recovery file", exact: true }).click()
+      await expect(backups.getByText("Coverage: Complete backup", { exact: true })).toBeVisible({ timeout: 30_000 })
+    })
   } finally { await editorContext.close() }
 })
 
@@ -555,11 +712,11 @@ test("Given a compacted shared board, when its editor removes it offline, then d
     await editorContext.setOffline(false)
     await editor.reload()
     await expect(editor.getByRole("button", { name: "Open workspaces", exact: true })).toBeEnabled()
-    expect(await editor.evaluate(async id => Boolean(await (await import("/src/storage.ts")).defaultStorage.loadWorkspaceDoc(id)), workspaceId)).toBe(true)
+    expect(await editor.evaluate(async id => Boolean(await (await import("/e2e/support/nativeDocument.ts")).readFixtureWorkspace(id)), workspaceId)).toBe(true)
     await ownerContext.setOffline(false)
     await owner.reload()
     await expect(owner.getByRole("button", { name: "Open Final archived editor change — Engineer", exact: true })).toBeVisible({ timeout: 30_000 })
-    await expect.poll(() => editor.evaluate(async id => Boolean(await (await import("/src/storage.ts")).defaultStorage.loadWorkspaceDoc(id)),
+    await expect.poll(() => editor.evaluate(async id => Boolean(await (await import("/e2e/support/nativeDocument.ts")).readFixtureWorkspace(id)),
       workspaceId), { timeout: 30_000 }).toBe(false)
   } catch (error) {
     {

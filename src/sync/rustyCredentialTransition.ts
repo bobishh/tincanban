@@ -99,9 +99,9 @@ async function prepareTransitionPhase(seed: TransitionSeed, journal: CredentialT
     throw new Error("Current pinned Rusty connections are required")
   const workspaceIds = [...new Set(configurations.flatMap(config => config.purpose === "identity" ? [] : [config.workspaceId]))]
   const contexts = await Promise.all(workspaceIds.map(async workspaceId => {
-    const doc = await app.readWorkspaceDoc(workspaceId)
+    const workspace = await app.readWorkspaceSummary(workspaceId)
     guardIdentity()
-    if (doc.id !== workspaceId || doc.ownerPersonId !== owner)
+    if (workspace.id !== workspaceId || workspace.ownerPersonId !== owner)
       throw new Error("Only the current Owner of every connected board can revoke this identity's Rusty access")
     return workspaceOwnerSigningContext(profile, workspaceId, "rusty-credential-transition", { origin, revokedDeviceId: deviceId })
   }))

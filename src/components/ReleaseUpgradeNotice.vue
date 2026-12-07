@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { releaseState } from "../release/runtimeRelease"
+defineProps<{ required: boolean }>()
 const reload = () => window.location.reload()
 </script>
 
 <template>
-  <aside v-if="releaseState.status === 'upgrade-required' || releaseState.status === 'update-available'" class="release-upgrade" role="status" aria-live="polite">
-    <span v-if="releaseState.status === 'upgrade-required'">Update required. This tab is read-only; your local data stays available.</span>
+  <aside class="release-upgrade" role="status" aria-live="polite">
+    <span v-if="required">Update required. This tab is read-only; your local data stays available.</span>
     <span v-else>An update is ready. This tab still uses the previous version.</span>
     <button type="button" @click="reload">Reload to update</button>
   </aside>

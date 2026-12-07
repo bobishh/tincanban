@@ -20,7 +20,7 @@ export async function populatedBoard(page: Page, jobSearch = false) {
       if (tincanban.saveState.value === "saving") throw new Error("Workspace fixture setup waited 15 seconds for pending save")
     }
     await waitForPendingWorkspaceWrite()
-    const base = tincanban.getActiveDoc()!
+    const base = await (await import("/e2e/support/nativeDocument.ts")).readNativeFixtureDocument(tincanban.activeWorkspace.id)
     const board = Object.values(base.entities).find(entity => entity.kind === "board")!
     const parent = Object.values(base.entities).find(entity => entity.kind === "column" && entity.title === (jobSearch ? "Lead" : "To do"))!
     const now = new Date().toISOString()

@@ -87,6 +87,38 @@ it("Given a current owner with a referenced attachment and private connection, t
   } finally { f.close() }
 })
 
+it("Given a browser transfers a saved attachment, when reference inspection fails, then reject before native UI reads and retry against the stored reference", async () => {
+  const f = await fixture()
+  const readWorkspace = vi.spyOn(f.app, "withWorkspaceDoc").mockRejectedValue(new Error("Unexpected native attachment read"))
+  const jobs: string[] = []
+  let stop = true
+  let release: (() => void) | undefined
+  vi.stubGlobal("window", { location: { search: "" } })
+  vi.stubGlobal("Worker", class {
+    onerror?: (event: Event & { message: string }) => void
+    onmessage?: (event: { data: unknown }) => void
+    constructor() { release = () => this.onerror?.(Object.assign(new Event("error"), { message: "Worker stopped" })) }
+    terminate() {}
+    postMessage({ id, request }: { id: number; request: { kind: string; authorization?: object } }) {
+      jobs.push(request.kind)
+      if (stop) {
+        stop = false
+        this.onerror?.(Object.assign(new Event("error"), { message: "Attachment inspection stopped" }))
+      } else {
+        this.onmessage?.({ data: { id, result: { attachmentAccess: { id: f.doc.id, ownerPersonId: f.doc.ownerPersonId,
+          role: request.authorization ? "owner" : undefined } } } })
+      }
+    }
+  })
+  try {
+    const prepare = () => runtime.createAttachmentAccessGuard(f.app as never, f.config, f.descriptor, "read")
+    await expect(prepare()).rejects.toThrow("Attachment inspection stopped")
+    await (await prepare())()
+    expect(jobs).toEqual(expect.arrayContaining(["stored-attachment-access"]))
+    expect(readWorkspace).not.toHaveBeenCalled()
+  } finally { release?.(); vi.stubGlobal("window", undefined); vi.stubGlobal("Worker", undefined); f.close() }
+})
+
 it("Given a signed device revocation after preparation, then deny attachment read and upload before transport", async () => {
   const f = await fixture()
   try {

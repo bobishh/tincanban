@@ -13,6 +13,15 @@ import { advanceWorkspaceRevision, openWorkspaceJournal, requestResult, transact
 
 const MAX_BASELINE_DOCUMENT_BYTES = 256 * 1024 * 1024
 const MAX_EXPORTED_ARCHIVE_BYTES = 512 * 1024 * 1024
+const decoder = new TextDecoder()
+
+export function matchesPeerHistoryTransition(row: StoredReceivedHistoryBaseline, transitionId: string, previousBaselineId: string | null): boolean {
+  if (row.scopeId !== undefined) return false
+  const { payload } = JSON.parse(decoder.decode(row.signedJson)) as {
+    payload?: { transitionId?: unknown; previousBaselineId?: unknown }
+  }
+  return payload?.transitionId === transitionId && payload.previousBaselineId === previousBaselineId
+}
 
 function snapshotMatches(left: StoredWorkspaceSnapshot | undefined, right: StoredWorkspaceSnapshot | null) {
   if (!left || !right) return left === undefined && right === null

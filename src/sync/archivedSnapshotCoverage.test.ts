@@ -1,7 +1,7 @@
 import { expect, test } from "vitest"
 import { buildArchiveIndex, type ArchiveObjectStore } from "@meta-uber/mesh-replication/history-archive"
 import { sha256Base64Url } from "../domain/identity"
-import { archiveContainsAdmittedChange, archiveContainsHead } from "./archivedSnapshotCoverage"
+import { archiveContainsAdmittedChange, archiveContainsHead } from "./archiveCatalogueCoverage"
 
 test("Given a signed archive lists a quarantined change, when checking whether it covers an incoming head, then require an admitted original", async () => {
   const context = { workspaceId: "workspace", historyEpoch: 1, indexId: "catalogue" }

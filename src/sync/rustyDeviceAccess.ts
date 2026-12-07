@@ -7,7 +7,7 @@ import type { BlindReplicaConfig } from "./blindReplication"
 import { privateReplicaBinding } from "./privateReplicaBinding"
 
 /** Explicit legacy-policy adoption preserves the existing service/scope/credentials and never reissues device certificates. */
-export async function migrateRustyDeviceAccess(app: Pick<ReturnType<typeof useTincanban>, "getCurrentProfile" | "readWorkspaceDoc">,
+export async function migrateRustyDeviceAccess(app: Pick<ReturnType<typeof useTincanban>, "getCurrentProfile" | "readWorkspaceSummary">,
   origin: string, workspaceId: string, ensureCurrent: () => void): Promise<void> {
   origin = blindOrigin(origin)
   ensureCurrent()
@@ -18,11 +18,12 @@ export async function migrateRustyDeviceAccess(app: Pick<ReturnType<typeof useTi
   const selection: { current?: BlindReplicaConfig } = {}
   const guardOwner = async () => {
     ensureCurrent()
-    const doc = await app.readWorkspaceDoc(workspaceId)
+    const workspace = await app.readWorkspaceSummary(workspaceId)
     ensureCurrent()
     const active = app.getCurrentProfile()
     if (!active || active.identity.personId !== profile.identity.personId || active.device.deviceId !== profile.device.deviceId ||
-      active.certificate.signature !== profile.certificate.signature || doc.ownerPersonId !== profile.identity.personId) {
+      active.certificate.signature !== profile.certificate.signature || workspace.id !== workspaceId ||
+      workspace.ownerPersonId !== profile.identity.personId) {
       throw new Error("Only the current board owner can update Rusty device access")
     }
     const selected = selection.current

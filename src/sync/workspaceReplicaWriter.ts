@@ -5,7 +5,7 @@ import { assertSigningContextCurrent } from "../domain/signingContext"
 import { withLocalStateWriteLock } from "../localStateLock"
 import { parseReplicaConfig } from "./blindReplicaConfig"
 import { discoverBlindKeeper } from "./blindClient"
-import { authorityValidationFingerprint, readWorkspaceSigningAuthority, workspaceRole } from "./changeAuthorization"
+import { authorityValidationFingerprint, readWorkspaceSigningAuthority } from "./changeAuthorization"
 import { identityDevicePreferencesChanged } from "./identityDevicePreferenceEvents"
 import { createWorkspaceAttachmentIndex } from "./attachmentIndexScope"
 import { activateReplicaWriterUpgrade, captureReplicaWriterWorkers, completeReplicaWriterUpgrade, confirmReplicaWriterUpgrade,
@@ -19,7 +19,7 @@ import { meshTrace } from "./meshTrace"
 import type { ReplicaWriterUpgrade } from "./privateReplicaPreferences"
 import type { LocalProfile } from "../domain/identity"
 
-type WriterApp = Pick<ReturnType<typeof useTincanban>, "getCurrentProfile" | "readWorkspaceDoc">
+type WriterApp = Pick<ReturnType<typeof useTincanban>, "getCurrentProfile" | "getWorkspaceRole" | "readWorkspaceSummary" | "readWorkspaceDoc">
 const writerMaintenanceRetryAt = new Map<string, number>()
 const writerMaintenanceRetryMs = 60_000
 
@@ -98,21 +98,27 @@ export async function ensureWorkspaceReplicaWriter(app: WriterApp,
     if (!writerServiceSupportsUpgrade(service, config, upgrade)) return config
     // Ordinary replication drains the exact old outbox before a later pass attempts this transition.
     if (!upgrade && (await getPrivateReplicaProgress(owner, config)).pending) return config
-    let doc = await app.readWorkspaceDoc(config.workspaceId)
+    const workspace = await app.readWorkspaceSummary(config.workspaceId)
     guardIdentity()
-    if (doc.ownerPersonId !== owner) {
+    if (workspace.id !== config.workspaceId || workspace.ownerPersonId !== owner) {
       if (upgrade) throw new Error("Current workspace owner must recover the pending writer policy")
       return config
     }
-    const { context } = await workspaceSigningContext(doc, profile, "rusty-writer-policy", "workspaceId", undefined, {
+    const { context } = await workspaceSigningContext(workspace, profile, "rusty-writer-policy", "workspaceId", undefined, {
       readAuthority: async () => {
         guardIdentity()
-        doc = await app.readWorkspaceDoc(config.workspaceId)
-        if (doc.id !== config.workspaceId || doc.ownerPersonId !== owner) throw new Error("Workspace owner changed during writer upgrade")
+        const latest = await app.readWorkspaceSummary(config.workspaceId)
+        if (latest.id !== config.workspaceId || latest.ownerPersonId !== owner) throw new Error("Workspace owner changed during writer upgrade")
         const authority = await readWorkspaceSigningAuthority(config.workspaceId)
         guardIdentity()
         return authority
-      }, authorityFingerprint: authorityValidationFingerprint, workspaceRole: (_captured, signer) => workspaceRole(doc, signer),
+      }, authorityFingerprint: authorityValidationFingerprint,
+      workspaceRole: async () => {
+        guardIdentity()
+        const role = await app.getWorkspaceRole(config.workspaceId)
+        guardIdentity()
+        return role
+      },
     })
     const guardOwner = async () => {
       guardIdentity()

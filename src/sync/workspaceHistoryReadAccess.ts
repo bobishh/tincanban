@@ -4,6 +4,29 @@ import type { BlindReplicaConfig } from "../product-replica/config"
 import { readWorkspaceSigningAuthority } from "./changeAuthorization"
 import { createRustyIdentityProfileScopeFetcher, ensureRustyWorkspaceScopeAuthority, principalForBoardStorageAccess } from "./rustyIdentityTransport"
 import { assertParticipantStorageAccess } from "./workspaceRustyGuard"
+import { createArchiveRemote } from "@meta-uber/mesh-replication/history-archive-remote"
+import { getPrivateReplicaProgress, privateReplicaBinding } from "./privateReplicaRepository"
+
+/** Bind each old archive download to the original connection and the current signed workspace authority. */
+export function createWorkspaceArchiveDownloader(app: ReturnType<typeof useTincanban>, profile: LocalProfile,
+  workspaceId: string, ensureCurrent: () => void, guard: () => Promise<void>) {
+  const personId = profile.identity.personId
+  const remotes = new Map<string, ReturnType<typeof createArchiveRemote>>()
+  return async (source: BlindReplicaConfig, id: string) => {
+    if (source.workspaceId !== workspaceId || source.removalPending) throw new Error("Archived history belongs to another workspace")
+    const binding = privateReplicaBinding(personId, source)
+    let remote = remotes.get(binding)
+    if (!remote) {
+      remote = createArchiveRemote(source, { fetch: archiveScopeFetch(app, profile, source, ensureCurrent), ensureCurrent: async () => {
+        await guard()
+        await getPrivateReplicaProgress(personId, source)
+        ensureCurrent()
+      } })
+      remotes.set(binding, remote)
+    }
+    return remote.download(id)
+  }
+}
 
 /** Reading archived objects uses the current registered authority and the exact saved scope. */
 export function archiveScopeFetch(app: ReturnType<typeof useTincanban>, profile: LocalProfile,

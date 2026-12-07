@@ -54,7 +54,7 @@ test("Given a previously editable saved board, When this device is revoked and r
     const { createWorkspaceDeviceRevocation } = await import("/src/sync/meshRecords.ts")
     const { getHeads } = await import("/@id/@automerge/automerge/slim")
     const profile = app.getCurrentProfile()!
-    const doc = app.getActiveDoc()!
+    const doc = await (await import("/e2e/support/nativeDocument.ts")).readNativeFixtureDocument(app.activeWorkspace.id)
     const authority = await peerStore.getWorkspaceAuthority(doc.id)
     if (!authority) throw new Error("Missing workspace authority")
     const revoked = await createWorkspaceDeviceRevocation(profile, doc.id, profile.identity.personId,
@@ -86,7 +86,7 @@ for (const width of [390]) for (const fail of [false, true]) test(`Given a saved
     const { executeCommand } = await import("/src/domain/commands.ts")
     const column = app.genericColumns.value.find(column => column.title === "Lead")!
     await app.executeCommandAsync({ kind: "createItem", id: "saved-preview-card", parentId: column.id, title: "Saved engineer" })
-    const saved = app.getActiveDoc()!
+    const saved = await (await import("/e2e/support/nativeDocument.ts")).readNativeFixtureDocument(app.activeWorkspace.id)
     const previous = (await storage.loadCausalEvidence(saved.id))!
     const change = await executeCommand(A.clone(saved), { kind: "patchItem", entityId: "saved-preview-card", title: "Unverified replacement" }, app.getCurrentProfile()!)
     if (!change.ok) throw new Error(change.error.message)

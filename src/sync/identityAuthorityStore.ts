@@ -62,6 +62,7 @@ export async function requireIdentityAuthorityView(personId: string): Promise<Ve
 export async function mergeIdentityAuthorityView(
   incomingValue: IdentityAuthorityView,
   ensureCurrent: () => void = () => {},
+  activeProfile?: { key: string; value: string },
 ): Promise<VerifiedIdentityAuthorityView> {
   const incoming = await verifyIdentityAuthorityView(incomingValue)
   const key = keyFor(incoming.personId)
@@ -77,8 +78,13 @@ export async function mergeIdentityAuthorityView(
     }
     ensureCurrent()
     const next = JSON.stringify(merged)
-    if (await compareAndSwapLocal({ conditions: [{ key, value: previousRaw }], writes: [{ key, value: next }] }, ensureCurrent)) {
+    const conditions = [{ key, value: previousRaw }]
+    if (activeProfile) conditions.push(activeProfile)
+    if (await compareAndSwapLocal({ conditions, writes: [{ key, value: next }] }, ensureCurrent)) {
       return await verifyIdentityAuthorityView(merged)
+    }
+    if (activeProfile && await readLocal(activeProfile.key) !== activeProfile.value) {
+      throw new Error("Local Identity changed before enrollment approval")
     }
   }
   throw new Error("Identity authority view changed repeatedly; retry required")

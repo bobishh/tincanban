@@ -1,29 +1,20 @@
 import { createArchiveRemote } from "@meta-uber/mesh-replication/history-archive-remote"
-import { legacyHistoryUsesReplica, ownerHistorySnapshotRouting, parseWireHistoryBaseline, resolveOwnerHistorySnapshot, verifyOwnerHistorySnapshot,
-  type WireHistoryBaseline, type WorkspaceHistorySnapshot } from "../product-replica"
-import type { RustyFetch } from "@meta-uber/mesh-replication/rusty-replica"
+import { ownerHistorySnapshotRouting, type WorkspaceHistorySnapshot } from "../product-replica"
 import type { BlindReplicaConfig } from "../product-replica/config"
 import { defaultStorage } from "../storage"
 import type { useTincanban } from "../state"
 import { createPeerHistoryBackupRepository } from "./peerHistoryBackupRepository"
-import { createReceivedHistoryBaselineRepository } from "./receivedHistoryBaselineRepository"
 import { peerStore } from "./peerStore"
-import { storeWorkspaceHistoryLineage } from "./peerHistoryStorage"
+import { publishRustyHistoryBackup } from "./peerHistoryArchiveClient"
 import { meshTrace } from "./meshTrace"
-import { archiveScopeFetch, prepareArchiveScopeUpload } from "./workspaceHistoryReadAccess"
+import { createWorkspaceArchiveDownloader, prepareArchiveScopeUpload } from "./workspaceHistoryReadAccess"
 
 let backupInProgress = false
 
-function needsArchiveBackup(evidence: { peerProofs?: unknown; wire?: unknown }, config: BlindReplicaConfig) {
-  if (evidence.peerProofs) return true
-  if (evidence.wire === undefined) return false
-  return !legacyHistoryUsesReplica(parseWireHistoryBaseline(evidence.wire), config)
-}
-
 /** Slow original-history transfer runs outside the board delivery pass and its outbox lock. */
 export function createPeerHistoryBackupPublisher(input: { personId: string; config: BlindReplicaConfig; app: ReturnType<typeof useTincanban>;
-  ensureCurrent: () => void; guard: () => Promise<void>; publishSnapshot: () => Promise<void>; scopeFetch: RustyFetch }) {
-  const { personId, config, app, ensureCurrent, guard, publishSnapshot, scopeFetch } = input
+  ensureCurrent: () => void; guard: () => Promise<void>; publishSnapshot: () => Promise<void> }) {
+  const { personId, config, app, ensureCurrent, guard, publishSnapshot } = input
   const workspaceId = config.workspaceId
   const repository = createPeerHistoryBackupRepository(personId, config, ensureCurrent)
   let nextAttempt = 0
@@ -35,17 +26,34 @@ export function createPeerHistoryBackupPublisher(input: { personId: string; conf
     if (lastCheck?.baselineId === activeBaselineId && lastCheck.until > Date.now()) return
     lastCheck = { baselineId: activeBaselineId, until: Date.now() + 60_000 }
     if (!activeBaselineId || (await repository.read(activeBaselineId))?.keyEpoch === config.keyEpoch) return
-    const evidence = await createReceivedHistoryBaselineRepository(workspaceId, ensureCurrent).readActive()
-    if (!evidence || evidence.baselineId !== activeBaselineId || !needsArchiveBackup(evidence, config)) return
-    const trustedScopeAuthority = (await peerStore.getWorkspaceAuthority(workspaceId))?.scopeAuthoritySnapshot
-    if (!trustedScopeAuthority) throw new Error("History backup requires the current signed workspace authority")
     ensureCurrent()
     const profile = app.getCurrentProfile()
     if (profile?.identity.personId !== personId) throw new Error("Identity is unavailable for archive backup")
-    const scopeFetch = await prepareArchiveScopeUpload(app, profile, config, trustedScopeAuthority, ensureCurrent, guard)
-    const remote = createArchiveRemote(config, { fetch: scopeFetch, ensureCurrent: guard })
-    const archive = await storeWorkspaceHistoryLineage({ personId, config, activeBaselineId, trustedScopeAuthority, ensureCurrent, guard, remote,
-      fetchFor: selected => archiveScopeFetch(app, profile, selected, ensureCurrent) })
+    const checkBackupAccess = async () => {
+      await guard()
+      ensureCurrent()
+    }
+    let remote: ReturnType<typeof createArchiveRemote> | undefined
+    const publication = () => {
+      if (!remote) throw new Error("Rusty history backup is missing its authorized publication")
+      return remote
+    }
+    const archive = await publishRustyHistoryBackup({ personId, config, activeBaselineId }, {
+      async prepare() {
+        await checkBackupAccess()
+        const authority = (await peerStore.getWorkspaceAuthority(workspaceId))?.scopeAuthoritySnapshot
+        if (!authority) throw new Error("History backup requires the current signed workspace authority")
+        const fetch = await prepareArchiveScopeUpload(app, profile, config, authority, ensureCurrent, checkBackupAccess)
+        remote = createArchiveRemote(config, { fetch, ensureCurrent: checkBackupAccess })
+        return authority
+      },
+      guard: checkBackupAccess,
+      download: createWorkspaceArchiveDownloader(app, profile, workspaceId, ensureCurrent, checkBackupAccess),
+      upload: (...args) => publication().upload(...args),
+      coverage: (...args) => publication().coverage(...args),
+      aggregate: (...args) => publication().aggregate(...args),
+    })
+    if (!archive) return
     await guard()
     if (await readId() !== activeBaselineId) return
     await repository.write(activeBaselineId, archive)
@@ -53,18 +61,6 @@ export function createPeerHistoryBackupPublisher(input: { personId: string; conf
   }
 
   return {
-    async readPortableLegacySnapshot(history: WireHistoryBaseline) {
-      const { baselineId } = ownerHistorySnapshotRouting(history)
-      const archive = await repository.read(baselineId)
-      if (!archive) throw new Error("Confirm the archived history on this Rusty before publishing the board")
-      const { download } = createArchiveRemote(config, { fetch: scopeFetch, ensureCurrent: guard })
-      const snapshot = await resolveOwnerHistorySnapshot({ kind: "archive-reference", signedJson: history.signedJson },
-        archive, config, { download, ensureCurrent: guard }, ensureCurrent)
-      const trustedScopeAuthority = (await peerStore.getWorkspaceAuthority(workspaceId))?.scopeAuthoritySnapshot
-      verifyOwnerHistorySnapshot(snapshot, workspaceId, trustedScopeAuthority, undefined, ensureCurrent).free()
-      await guard()
-      return snapshot
-    },
     async read(history: WorkspaceHistorySnapshot) {
       if ("basis" in history) return
       const { baselineId } = ownerHistorySnapshotRouting(history)

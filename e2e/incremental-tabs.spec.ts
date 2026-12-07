@@ -30,9 +30,10 @@ test("Given two warm tabs on a detailed board, When Applied and Lead alternate b
       const prototype = (await import("/src/workspaceDeltaJournal.ts")).WorkspaceDeltaJournal.prototype
       const original = prototype.read
       const workspaceId = (await import("/src/test/stateFixture.ts")).useTincanban().activeWorkspace.id
-      const state = window as Window & { coldReads?: number; accessChecks?: number; coldReadDetails?: string[] }
+      const state = window as Window & { coldReads?: number; accessChecks?: number; editorUpdates?: number; coldReadDetails?: string[] }
       state.coldReads = 0
       state.accessChecks = 0
+      state.editorUpdates = 0
       state.coldReadDetails = []
       prototype.read = async function (...args: Parameters<typeof original>) {
         if (args[0] === workspaceId) {
@@ -44,6 +45,8 @@ test("Given two warm tabs on a detailed board, When Applied and Lead alternate b
       const post = Worker.prototype.postMessage
       Worker.prototype.postMessage = function (...args: [unknown, (Transferable[] | StructuredSerializeOptions)?]) {
         const message = args[0]
+        const request = (message as { request?: { kind?: string; workspaceId?: string } } | undefined)?.request
+        if (request?.kind === "stored-editor-update" && request.workspaceId === workspaceId) state.editorUpdates!++
         if (message && typeof message === "object" && "kind" in message && message.kind === "access" &&
           (message as { input?: { snapshot?: { workspaceId?: string } } }).input?.snapshot?.workspaceId === workspaceId) state.accessChecks!++
         return Reflect.apply(post, this, args)
@@ -65,15 +68,16 @@ test("Given two warm tabs on a detailed board, When Applied and Lead alternate b
     expect(trace.some(event => event.event === "workspace.admission.started")).toBe(false)
     await info.attach("cross-tab-admission", { body: JSON.stringify(trace), contentType: "application/json" })
     const work = await tab.evaluate(() => {
-      const state = window as Window & { coldReads?: number; accessChecks?: number; coldReadDetails?: string[] }
-      return { coldReads: state.coldReads, accessChecks: state.accessChecks, coldReadDetails: state.coldReadDetails }
+      const state = window as Window & { coldReads?: number; accessChecks?: number; editorUpdates?: number; coldReadDetails?: string[] }
+      return { coldReads: state.coldReads, accessChecks: state.accessChecks, editorUpdates: state.editorUpdates, coldReadDetails: state.coldReadDetails }
     })
     await info.attach("cross-tab-work", { body: JSON.stringify(work), contentType: "application/json" })
     expect(work.coldReads).toBe(0)
     expect(work.accessChecks).toBe(0)
+    expect(work.editorUpdates).toBeGreaterThan(0)
   }
   await context.setOffline(false)
-  await page.reload()
+  await page.reload({ waitUntil: "commit" })
   await expect(page.getByRole("region", { name: "Lead", exact: true }).getByRole("button", { name: "Open Performance card 0", exact: true })).toBeVisible()
   await other.close()
 })

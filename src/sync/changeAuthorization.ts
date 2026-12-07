@@ -11,6 +11,7 @@ import { mergeAuthorizationRecords, putRecords, records, recordsForExport, type 
 import { receivedHistoryBasisIdentity } from "../product-replica/receivedHistoryBasisIdentity"
 import type { IncomingAuthorizationBundle, WorkspaceAdmissionBase, WorkspaceAdmissionResult, WorkspaceWriteAuthorityEvidence } from "../product-replica"
 import type { StoredCausalEvidence } from "../storageJournal"
+import type { prepareRemoteCausalSource } from "./workspaceCausalSource"
 import { defaultStorage } from "../storage"
 import { meshTrace } from "./meshTrace"
 import { admissionInputHash, hasOnlyStoredAdmissionProofs, matchesAdmissionCheckpoint,
@@ -184,7 +185,7 @@ async function decideWorkspaceRole(doc: WorkspaceDocumentV2, profile: AccessProf
     deviceRevocations?: WorkspaceDeviceRevocation[]
     departures?: Array<{ record: unknown; authority: WorkspaceAuthority }>
   } | undefined
-  const localCertificates = uniqueCertificates(profile, await defaultProofStore.listCertificates().catch(() => []))
+  const localCertificates = await readAccessCertificates(profile)
   const role = await (await import("./workspaceAccess")).decideAccess(doc as Automerge.Doc<WorkspaceDocumentV2>, {
     snapshot: {
       workspaceId: doc.id, genesisOwner, genesisEpoch: 1,
@@ -204,6 +205,11 @@ async function decideWorkspaceRole(doc: WorkspaceDocumentV2, profile: AccessProf
   })
   await assertCurrentAccessAuthority(doc.id, authority)
   return role
+}
+
+async function readAccessCertificates(profile: AccessProfile) {
+  const signer = typeof window === "undefined" ? profile.certificate : undefined
+  return uniqueCertificates(profile, await defaultProofStore.listCertificates(signer).catch(() => []))
 }
 
 async function assertCurrentAccessAuthority(workspaceId: string, authority: StoredWorkspaceAuthority) {
@@ -312,7 +318,8 @@ export async function exportAuthorizationBundle(bytes: Uint8Array, knownProfile?
   return exportDocumentAuthorizationBundle(document, knownProfile)
 }
 
-export async function exportDocumentAuthorizationBundle(doc: Pick<WorkspaceDocumentV2, "id" | "ownerPersonId">, knownProfile?: LocalProfile): Promise<{
+export async function exportDocumentAuthorizationBundle(doc: Pick<WorkspaceDocumentV2, "id" | "ownerPersonId">,
+  knownProfile?: Pick<LocalProfile, "identity" | "certificate">): Promise<{
   version: 1; records: WorkspaceChangeAuthorization[]; authority: WorkspaceWriteAuthorityEvidence
 }> {
   const { authority: evidence } = await localWorkspaceAdmissionAuthority(doc, knownProfile)
@@ -320,7 +327,8 @@ export async function exportDocumentAuthorizationBundle(doc: Pick<WorkspaceDocum
 }
 
 /** Current authority only; ordinary local commands never export historical proofs. */
-export async function localWorkspaceAdmissionAuthority(doc: Pick<WorkspaceDocumentV2, "id" | "ownerPersonId">, knownProfile?: LocalProfile) {
+export async function localWorkspaceAdmissionAuthority(doc: Pick<WorkspaceDocumentV2, "id" | "ownerPersonId">,
+  knownProfile?: Pick<LocalProfile, "identity" | "certificate">) {
   const stored = await storedWorkspaceAuthority(doc.id)
   if (stored.invalid) throw new Error("Workspace authority could not be verified")
   let authority = stored.authority
@@ -427,14 +435,27 @@ export async function importIncomingWorkspaceHistory(remote: Automerge.Doc<Works
 export async function recoverStoredWorkspaceAdmission(workspaceId: string, bytes: Uint8Array, raw: unknown,
   priorEvidenceRecords: Authorization[], receivedBasis?: WasmVerifiedReceivedHistoryBaseline, evidence?: StoredCausalEvidence,
   localBase?: WorkspaceAdmissionBase & { credentialFingerprint: string }) {
-  const [{ admitStoredWorkspaceEvidence }, { inspectDocument }] = await Promise.all([
-    import("./workspaceAdmissionReuse"), import("./workspaceDocumentWorkerClient"),
-  ])
+  const { inspectDocument } = await import("./workspaceDocumentWorkerClient")
   const document = await inspectDocument({ kind: "stored-admission-metadata", bytes })
   if (document.id !== workspaceId) throw new Error("Stored evidence belongs to a different workspace")
+  return admitPreparedHistory({ ...document, rawBytes: bytes }, raw, priorEvidenceRecords, receivedBasis, evidence, localBase)
+}
+
+/** The worker-prepared union must extend an already verified admission frontier. */
+export function evaluatePreparedWorkspaceAdmission(source: ReturnType<typeof prepareRemoteCausalSource>, raw: unknown,
+  priorEvidenceRecords: Authorization[], receivedBasis?: WasmVerifiedReceivedHistoryBaseline, evidence?: StoredCausalEvidence,
+  localBase?: WorkspaceAdmissionBase & { credentialFingerprint: string }) {
+  return admitPreparedHistory(source, raw, priorEvidenceRecords, receivedBasis, evidence, localBase)
+}
+
+async function admitPreparedHistory(
+  document: Omit<ReturnType<typeof prepareRemoteCausalSource>, "incomingHashes"> & { incomingHashes?: string[] },
+  raw: unknown, priorEvidenceRecords: Authorization[], receivedBasis?: WasmVerifiedReceivedHistoryBaseline, evidence?: StoredCausalEvidence,
+  localBase?: WorkspaceAdmissionBase & { credentialFingerprint: string }) {
+  const { admitStoredWorkspaceEvidence } = await import("./workspaceAdmissionReuse")
   const context = await workspaceAdmissionContext(document, raw, priorEvidenceRecords, true, undefined, receivedBasis)
-  return admitStoredWorkspaceEvidence(workspaceId, bytes, document.heads, context, () => incomingCredential(workspaceId),
-    receivedBasis, evidence, localBase)
+  return admitStoredWorkspaceEvidence(document.id, document.rawBytes, document.heads,
+    context, () => incomingCredential(document.id), receivedBasis, evidence, localBase, document.incomingHashes)
 }
 
 /**

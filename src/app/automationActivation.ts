@@ -1,6 +1,6 @@
+import { workspaceEditorHeads } from "../workspaceEditorDocument"
 import type { prepareAutomationActivation as prepareActivation } from "./automation"
 import type { useTincanban } from "../state"
-import * as Automerge from "@automerge/automerge/slim"
 import type { BlindReplicaConfig } from "./blindReplication"
 import type { AutomationWorkerIdentity, AutomationConfiguration } from "./automation"
 import { automationEntityId, automationLifecycle } from "../domain/automationLifecycle"
@@ -84,10 +84,10 @@ export async function exportApprovedAutomation(tincanban: ReturnType<typeof useT
   const doc = await tincanban.readWorkspaceDoc(workspaceId)
   const worker = JSON.parse(workerIdentity) as AutomationWorkerIdentity
   if (renewal) requireRenewalBinding(doc, worker.definitionId, config, renewal)
-  const capturedHeads = Automerge.getHeads(doc).sort().join(",")
+  const capturedHeads = workspaceEditorHeads(doc).sort().join(",")
   const activeWorkspaceMatches = () => {
     const active = tincanban.getActiveDoc()
-    return Boolean(active && active.id === doc.id && Automerge.getHeads(active).sort().join(",") === capturedHeads)
+    return Boolean(active && active.id === doc.id && workspaceEditorHeads(active).sort().join(",") === capturedHeads)
   }
   const currentAuthority = async () => {
     await ensureCurrent()
@@ -204,13 +204,15 @@ async function recordBoardApproval(tincanban: ReturnType<typeof useTincanban>, d
   const currentAuthorization = { ...latestAuthorization, authority: { ...latestAuthorization.authority,
     currentOwner: { ...latestAuthorization.authority.currentOwner, certificates: [...certificates.values()] } } }
   const workspaceId = packet.workspaceId
-  const { readOwnerHistorySnapshot } = await import("../sync/receivedHistoryBaselineRepository")
+  const { readOwnerHistorySnapshotInWorker } = await import("../sync/peerHistoryArchiveClient")
   const guard = () => {
     if (tincanban.getActiveDoc()?.id !== workspaceId || tincanban.getCurrentProfile()?.device.deviceId !== profile.device.deviceId) {
       throw new Error("Workspace or identity changed while exporting the checkpoint")
     }
   }
-  const [authority, history] = await Promise.all([readWorkspaceSigningAuthority(workspaceId), readOwnerHistorySnapshot(workspaceId, guard)])
+  const [authority, history] = await Promise.all([
+    readWorkspaceSigningAuthority(workspaceId), readOwnerHistorySnapshotInWorker(workspaceId, guard),
+  ])
   await ensureCurrent()
   if (authority.invalid || !authority.authority?.scopeAuthoritySnapshot) throw new Error("Board is missing its signed authority record")
   return { ...packet.initial, document: encodeBlindBytes(currentBytes), authorization: currentAuthorization,

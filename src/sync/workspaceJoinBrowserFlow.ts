@@ -5,6 +5,7 @@ import type { LocalProfile } from "../domain/identity"
 import { fromBase64Url } from "../domain/identity"
 import { defaultProofStore } from "../domain/proofs"
 import { registerWorkspaceInRoot } from "../domain/personalRoot"
+import { SigningAuthorityChangedError } from "../domain/signingContext"
 import { defaultStorage } from "../storage"
 import { WasmWorkspaceJoinHandshake, WasmWorkspaceJoinHandoff } from "../iroh"
 import { meshIngressBudgetProfile } from "../iroh"
@@ -152,13 +153,21 @@ function dialGuest(node: SyncNode, endpoint: string) {
 async function installGuestInvitation(context: WorkspaceJoinBrowserContext, run: number, invite: WorkspaceJoinInvite,
   profile: LocalProfile, replica: ReturnType<typeof workspaceSet>, cycle: GuestCycle) {
   const connection = cycle.connection!
-  const stream = await connection.openStream()
   const workspaceIds = invite.workspaces.map(item => item.id)
+  // An identity view may arrive while assembling the initial advertisements.
+  // Prepare again with the same profile before sending any invitation frames.
+  const advertise = () => context.durableMesh?.createGuestAdvertisements(workspaceIds, cycle.node!.endpointId, profile)
+  const meshPeers = await advertise()?.catch(error => {
+    if (!(error instanceof SigningAuthorityChangedError) || context.currentRun() !== run) throw error
+    return advertise()
+  })
+  if (context.currentRun() !== run) throw new Error("Workspace join was cancelled")
+  const stream = await connection.openStream()
   const request = new TextEncoder().encode(JSON.stringify({
     invitationId: invite.invitationId,
     personId: profile.identity.personId,
     displayName: context.displayName?.() || profile.identity.displayName,
-    meshPeers: await context.durableMesh?.createGuestAdvertisements(workspaceIds, cycle.node!.endpointId, profile),
+    meshPeers,
   }))
   context.state.step.value = "workspace-guest-waiting"
   const guest = new BrowserWorkspaceJoinGuest(new WasmWorkspaceJoinHandshake(invite.secret, "guest"))

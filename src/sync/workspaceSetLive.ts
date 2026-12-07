@@ -14,6 +14,7 @@ import type { DuplexStream, SyncConnection } from "./transport"
 import { createPeerHistoryObjectReader } from "./workspaceSetHistory"
 import { isPeerHistoryFrame, readPeerHistoryRequestOrPairing } from "./peerHistoryTransport"
 import type { LiveWorkspaceSync, WorkspaceSetStore, WorkspaceSetWorkspace, WorkspaceSetFactory, LiveWorkspaceOptions } from "./workspaceSet"
+import { releaseReceivedHistoryBasis } from "./peerHistoryReceiveTicket"
 
 const MESH_HEARTBEAT_TIMEOUT_MS = 12_000
 
@@ -303,9 +304,9 @@ async function recoverSignedCompactHistory(context: AutomergeScopeContext, candi
     await peerHistoryGuard()
     await activateHistoryBaseline(workspaceId, basis)
     activated = true
-  } catch (error) { freeUnactivatedBasis(basis, activated); throw error }
-  await peerHistoryGuard()
-  await store.merge(workspaceId, candidate, proof, basis, peerHistoryGuard)
+    await peerHistoryGuard()
+    await store.merge(workspaceId, candidate, proof, basis, peerHistoryGuard)
+  } finally { releaseReceivedHistoryBasis(basis, activated) }
 }
 
 function createLiveAutomergeScope(context: AutomergeScopeContext) {
@@ -477,10 +478,6 @@ export function createLiveAutomergeWorkspaceSync(
     },
     close: shutdown.close,
   }
-}
-
-function freeUnactivatedBasis(basis: { free(): void }, activated: boolean): void {
-  if (!activated) basis.free()
 }
 
 async function handleLiveWorkspaceStream(stream: DuplexStream, context: {

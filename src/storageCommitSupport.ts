@@ -1,5 +1,4 @@
-import * as Automerge from "@automerge/automerge/slim"
-import type { ChangeProof, TransactionReceipt, WorkspaceDocumentV2 } from "./domain/model"
+import type { ChangeProof, TransactionReceipt } from "./domain/model"
 import { toBase64Url } from "./domain/identity"
 import { canonicalizeJson } from "./domain/identityCrypto"
 import { mergeAuthorizationRecords, type WorkspaceChangeAuthorization } from "./product-replica/workspaceAuthorizationRecords"
@@ -36,15 +35,6 @@ export type WorkspaceRevisionBasis = {
   revision: string | null
   frontier: WorkspaceDeltaFrontier | null
   baselineId: string | null
-}
-
-export function activeHistoryDifference(previous: Pick<StoredWorkspaceSnapshot, "heads"> | null,
-  doc: Automerge.Doc<WorkspaceDocumentV2>, heads: string[]) {
-  if (!previous || previous.heads.join() === heads.join()) return { activeTailChanges: 0, activeTailBytes: 0 }
-  // The saved heads already describe the previous projection. Loading that
-  // snapshot only to ask for its heads would decode the entire history again.
-  const changes = Automerge.getChangesSince(doc, previous.heads)
-  return { activeTailChanges: changes.length, activeTailBytes: changes.reduce((total, change) => total + change.byteLength, 0) }
 }
 
 function appendLocalWorkspaceCommand(journal: ReturnType<typeof readLocalJournal>, workspaceId: string,

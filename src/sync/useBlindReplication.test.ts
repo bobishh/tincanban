@@ -1,5 +1,6 @@
 import type * as ManagementClient from "./rustyManagementClient"
 import type * as ConflictWorkflow from "./replicaCredentialConflictWorkflow"
+import type * as PeerHistoryArchive from "./peerHistoryArchiveClient"
 import * as fc from "fast-check"
 import * as Automerge from "@automerge/automerge"
 import { afterEach, expect, it, vi } from "vitest"
@@ -81,7 +82,10 @@ vi.mock("./rustyManagementClient", async original => ({
 }))
 vi.mock("./rustyEnrollment", () => ({ approveRustyScope: runtime.scopeApproval }))
 // Controller effects are isolated; persistence-before-revoke is covered at replicaConnections and real Native boundaries.
-vi.mock("./historyBaselineStartup", () => ({ retainHistoryForReplicaDisconnect: runtime.retainHistory }))
+vi.mock("./peerHistoryArchiveClient", async importOriginal => ({
+  ...await importOriginal<typeof PeerHistoryArchive>(),
+  retainHistoryForReplicaDisconnect: runtime.retainHistory,
+}))
 vi.mock("./privateHistoryCompactionAction", () => ({ createHistoryCompactionAction: () => runtime.compactHistory }))
 vi.mock("./workspaceReplicaWriter", () => ({ ensureWorkspaceReplicaWriter: runtime.writer,
   maintainWorkspaceReplicaWriter: runtime.maintenance }))

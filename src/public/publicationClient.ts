@@ -1,5 +1,4 @@
 import { withPublicBoardOrigin } from "./publicBoardLink"
-import * as Automerge from "@automerge/automerge/slim"
 import { captureIdentityProfile, canonicalizeJson, sha256Base64Url, toBase64Url, verifyEnvelope, type LocalProfile, type SignedEnvelope } from "../domain/identity"
 import { resolveLocalSigningContext } from "../domain/localSigningContext"
 import { signingEvidence, signWithContext } from "../domain/signingContext"
@@ -12,7 +11,8 @@ import type { ManagementBinding } from "../sync/rustyManagementRepository"
 import { snapshotPublicBoardSource, validatePublicBoardProjection, type PublicBoardProjection } from "./publicProjection"
 import { createBrowserBoardPublication as createPublicBoardPublication } from "../app/publicBoardPublication"
 import type { PublicBoardDeliveryPolicyEvidence } from "./publicDeliveryPolicy"
-import { includesWorkspaceHeads } from "../storageCatalog"
+import { workspaceSourceCovers } from "../storageCatalog"
+import { workspaceEditorHeads } from "../workspaceEditorDocument"
 
 type Challenge = { kind: "rusty-publication-challenge"; version: 1; challengeId: string; nonce: string; serviceId: string; publicOrigin: string; boardId: string; personId: string; deviceId: string; deviceKeyId: string; expectedRevision: number; issuedAt: number; expiresAt: number; withdrawn: boolean; projectionHash: string; deliveryGeneration?: number | null; deliveryPolicyHash?: string | null; deliveryPolicyContentHash?: string | null; deliveryGrantId?: string | null; sourceHeadsHash?: string | null; currentSourceHeads?: string[] }
 type Receipt = SignedEnvelope<{ kind: "rusty-publication-receipt"; version: 1; serviceId: string; boardId: string; controllerPersonId: string; revision: number; action: string; projectionHash: string; challengeId: string; authorizationHash: string; withdrawn: boolean }>
@@ -116,7 +116,7 @@ async function stageAsset(server: PublicationService, boardId: string, profile: 
   const currentAuthority = async () => { await ensureCurrent?.(); return authority() }
   const challengeResult = await challenge(origin, boardId, profile, certificates, serviceId, serviceKey, capability, currentAuthority, sourceHeads)
   const challengePayload = challengeResult.payload
-  if (sourceDocument) assertSourceAncestry(challengePayload, sourceDocument)
+  if (sourceDocument) await assertSourceAncestry(challengePayload, sourceDocument, sourceHeads ?? [])
   if (challengePayload.expectedRevision !== expectedRevision) throw new Error("Publication changed while attachments were being staged; retry Update")
   const authorization = await signedCommand(challengePayload, origin, profile, "stage-file", asset.sha256, {
     byteLength: asset.bytes.byteLength, ...(capability ? { managementRevision: capability.payload.revision } : {}),
@@ -314,7 +314,7 @@ async function commit(server: PublicationService, boardId: string, profile: Loca
   const challengeResult = await challenge(origin, boardId, profile, certificates, serviceId, serviceKey, capability, currentAuthority, sourceHeads)
   const challengePayload = challengeResult.payload
   if (challengePayload.expectedRevision !== expectedRevision) throw new Error("Publication revision changed; reload its current status")
-  if (sourceDocument) assertSourceAncestry(challengePayload, sourceDocument)
+  if (sourceDocument) await assertSourceAncestry(challengePayload, sourceDocument, sourceHeads ?? [])
   if (deliveryPolicy && !validPolicyGeneration(deliveryPolicy, action, boardId, challengePayload.deliveryGeneration)) {
     throw new Error("Public delivery policy generation changed; reload its current status")
   }
@@ -337,16 +337,15 @@ async function commit(server: PublicationService, boardId: string, profile: Loca
 function validPolicyGeneration(policy: PublicBoardDeliveryPolicyEvidence, action: string, boardId: string, generation?: number | null) {
   return action !== "unpublish" && policy.policy.payload.boardId === boardId && policy.policy.payload.generation === (generation ?? 0) + 1
 }
-function assertSourceAncestry(payload: Challenge, document: WorkspaceDocumentV2) {
+async function assertSourceAncestry(payload: Challenge, document: WorkspaceDocumentV2, source: string[]) {
   const heads = payload.currentSourceHeads ?? []
   if (!Array.isArray(heads) || heads.some(head => typeof head !== "string")) {
     throw new Error("Synchronize board before changing public access")
   }
-  // The archive-aware catalog helper accepts retained lineage as well as the active Automerge frontier.
-  if (documentHeads(document).length && !includesWorkspaceHeads(document, heads)) throw new Error("Synchronize board before changing public access")
+  if (source.length && !await workspaceSourceCovers(document, source, heads)) throw new Error("Synchronize board before changing public access")
 }
 function documentHeads(document: WorkspaceDocumentV2): string[] {
-  try { return Automerge.getHeads(document).sort() } catch { return [] }
+  try { return workspaceEditorHeads(document).sort() } catch { return [] }
 }
 function publicationReceiptMatches(payload: Receipt["payload"], expected: { serviceId: string; boardId: string; personId: string; expectedRevision: number; action: string; projectionHash: string; challengeId: string; authorizationHash: string }): boolean {
   return payload.kind === "rusty-publication-receipt" && payload.version === 1 && payload.serviceId === expected.serviceId && payload.boardId === expected.boardId &&

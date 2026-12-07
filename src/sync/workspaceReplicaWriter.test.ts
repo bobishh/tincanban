@@ -45,7 +45,9 @@ async function fixture() {
   const progress = await runtime.getPrivateReplicaProgress(profile.identity.personId, selected!)
   await runtime.persistPrivateReplicaState(profile.identity.personId, selected!, 0, { ...progress, generation: 1, cursor: 9,
     lastUploaded: token, uploadedRevision: "confirmed-content" })
-  const app = { getCurrentProfile: () => profile, readWorkspaceDoc: async () => doc }
+  const app = { getCurrentProfile: () => profile, readWorkspaceDoc: vi.fn(async () => doc),
+    readWorkspaceSummary: vi.fn(async () => ({ id: doc.id, ownerPersonId: doc.ownerPersonId })),
+    getWorkspaceRole: vi.fn(async () => (await import("./changeAuthorization")).workspaceRole(doc, profile)) }
   const service = { origin: config.origin, servicePublicKey, serviceId, writerPolicy: { version: 1 as const, maximumWriterVersion: 2 as const } }
   const discovery = vi.spyOn(runtime.client, "discoverBlindKeeper").mockResolvedValue(service)
   const confirmScope = async (revision: number, options?: RustyScopeEnrollmentOptions) => {
@@ -87,6 +89,8 @@ test("Given legacy file discovery and confirmed progress, when the owner upgrade
       return f.confirmScope(4, options)
     })
     const next = await runtime.ensureWorkspaceReplicaWriter(f.app as never, f.config, () => {})
+    expect(f.app.readWorkspaceSummary).toHaveBeenCalledWith(f.doc.id)
+    expect(f.app.readWorkspaceDoc).not.toHaveBeenCalled()
     expect(next).toMatchObject({ minimumWriterVersion: 2, policyRevision: 4, cursor: 9, lastUploaded: "A".repeat(43) })
     expect(await runtime.createWorkspaceAttachmentIndex(f.owner, next, () => {}).read()).toEqual([locator])
     expect(await oldIndex.read()).toEqual([locator])

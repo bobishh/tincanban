@@ -44,6 +44,7 @@ export function createEnrollmentHistoryReader(store: EnrollmentHistoryStore, wor
   return {
     ensureCurrent,
     authorizeHistoryAncestor: basis => selection.authorizeAncestor(basis),
+    authorizeVerifiedHistoryAncestor: child => selection.authorizeVerifiedAncestor(child),
     async readBaseline(workspaceId, baselineId) {
       return selection.read(workspaceId, baselineId)
     },

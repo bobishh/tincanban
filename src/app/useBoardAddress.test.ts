@@ -30,8 +30,7 @@ describe("private board address integration", () => {
       getActiveWorkspaceId: () => activeId,
       getActiveBoard: () => ({ id: boardId(activeId), title: activeId }),
       getIdentityId: () => "owner",
-      readWorkspaceDoc: (id: string) => actions.readWorkspaceDoc(id, storage),
-      withWorkspaceDoc: <T>(id: string, read: (document: Automerge.Doc<WorkspaceDocumentV2>) => T | Promise<T>) => actions.withWorkspaceDoc(id, read, storage),
+      readWorkspaceSummary: (id: string) => actions.readWorkspaceSummary(id, { storage }),
       switchWorkspace: vi.fn(async (id: string) => { activeId = id }),
     }
     const integration = createBoardAddressController(runtime, historyAt(`/boards/${matching ? boardId(target) : "missing"}/board`))
@@ -50,7 +49,7 @@ describe("private board address integration", () => {
     let board: { id: string; title: string; publicationOrigin?: string } = { id: "published", title: "Published", publicationOrigin: "https://rusty.example" }
     const integration = createBoardAddressController({
       getAvailableWorkspaces: () => [{ id: "workspace" }], getActiveWorkspaceId: () => "workspace",
-      getActiveBoard: () => board, getIdentityId: () => "person", withWorkspaceDoc: vi.fn(), switchWorkspace: vi.fn(),
+      getActiveBoard: () => board, getIdentityId: () => "person", readWorkspaceSummary: vi.fn(), switchWorkspace: vi.fn(),
     }, history)
     integration.syncActiveBoard("workspace")
     expect(history.location()).toEqual({ pathname: "/boards/published/published", search: "?message=m", hash: "#message-m" })
@@ -69,7 +68,7 @@ describe("private board address integration", () => {
       getActiveWorkspaceId: () => active,
       getActiveBoard: () => ({ id: active === "old-workspace" ? "old" : "new", title: active }),
       getIdentityId: () => "person-1",
-      withWorkspaceDoc: scoped(() => new Promise(resolve => { release = resolve })),
+      readWorkspaceSummary: summaryFor(() => new Promise(resolve => { release = resolve })),
       switchWorkspace,
     }, history)
     const resolving = integration.resolveAddress()
@@ -87,7 +86,7 @@ describe("private board address integration", () => {
       getActiveWorkspaceId: () => "workspace-a",
       getActiveBoard: () => ({ id: "board-target", title: "Current title" }),
       getIdentityId: () => "person-1",
-      withWorkspaceDoc: vi.fn(),
+      readWorkspaceSummary: vi.fn(),
       switchWorkspace: vi.fn(),
     }, history)
     expect(integration.resolveActivePreview()).toBe("available")
@@ -101,7 +100,7 @@ describe("private board address integration", () => {
       getActiveWorkspaceId: () => "workspace-a",
       getActiveBoard: () => ({ id: "board-a", title: "Unrelated" }),
       getIdentityId: () => "person-1",
-      withWorkspaceDoc: vi.fn(),
+      readWorkspaceSummary: vi.fn(),
       switchWorkspace,
     }, historyAt("/boards/private-target/shared-slug"))
     expect(integration.resolveActivePreview()).toBe("resolving")
@@ -112,7 +111,7 @@ describe("private board address integration", () => {
       getActiveWorkspaceId: () => "workspace-a",
       getActiveBoard: () => ({ id: "private-target", title: "Private" }),
       getIdentityId: () => null,
-      withWorkspaceDoc: vi.fn(),
+      readWorkspaceSummary: vi.fn(),
       switchWorkspace: vi.fn(),
     }, historyAt("/boards/private-target/private"))
     expect(anonymous.resolveActivePreview()).toBe("resolving")
@@ -128,7 +127,7 @@ describe("private board address integration", () => {
       getActiveWorkspaceId: () => active.id,
       getActiveBoard: () => active.id === "workspace-b" ? { id: "board-target", title: "Current title" } : { id: "board-a", title: "A" },
       getIdentityId: () => "person-1",
-      withWorkspaceDoc: scoped(readWorkspaceDoc),
+      readWorkspaceSummary: summaryFor(readWorkspaceDoc),
       switchWorkspace: async id => { switched.push(id); active = { id } },
     }, historyAt("/boards/board-target/old-title?message=m#message-m"))
     expect(await integration.resolveAddress()).toBe("available")
@@ -145,7 +144,7 @@ describe("private board address integration", () => {
       getActiveWorkspaceId: () => "workspace-a",
       getActiveBoard: () => ({ id: "board-a", title: "Unrelated" }),
       getIdentityId: () => "person-1",
-      withWorkspaceDoc: scoped(async () => doc("workspace-a", "board-a", "Unrelated") as unknown as WorkspaceDocumentV2),
+      readWorkspaceSummary: summaryFor(async () => doc("workspace-a", "board-a", "Unrelated") as unknown as WorkspaceDocumentV2),
       switchWorkspace,
       onUnavailable,
     }, historyAt("/boards/private-target/shared-slug"))
@@ -162,7 +161,7 @@ describe("private board address integration", () => {
       getActiveWorkspaceId: () => "workspace-eligible",
       getActiveBoard: () => ({ id: "other", title: "Other" }),
       getIdentityId: () => "person-current",
-      withWorkspaceDoc: scoped(readWorkspaceDoc),
+      readWorkspaceSummary: summaryFor(readWorkspaceDoc),
       switchWorkspace: vi.fn(),
     }, historyAt("/boards/target/target"))
     expect(await integration.resolveAddress()).toBe("unavailable")
@@ -184,6 +183,10 @@ function historyAt(path: string) {
   return history
 }
 
-function scoped(read: (id: string) => Promise<WorkspaceDocumentV2>): BoardAddressRuntime["withWorkspaceDoc"] {
-  return async (id, inspect) => inspect(await read(id))
+function summaryFor(read: (id: string) => Promise<WorkspaceDocumentV2>): BoardAddressRuntime["readWorkspaceSummary"] {
+  return async id => {
+    const document = await read(id)
+    const board = Object.values(document.entities).find(entity => entity.kind === "board")
+    return { id: document.id, boardId: board?.id ?? null }
+  }
 }

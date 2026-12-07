@@ -421,7 +421,13 @@ function sameBasis(left: StoredWorkspaceSnapshot | undefined, right: StoredWorks
 
 type CheckedDeltaWorkspace = NonNullable<Awaited<ReturnType<WorkspaceDeltaJournal["read"]>>>
 
-export function createDeltaWorkspaceDocument(saved: CheckedDeltaWorkspace,
+export type DeltaWorkspaceProjection = {
+  basis: Pick<StoredWorkspaceSnapshot, "bytes">
+  frontier: Pick<WorkspaceDeltaFrontier, "workspaceId" | "heads" | "title" | "archivedAt">
+  deltas: ReadonlyArray<{ command: Pick<StoredWorkspaceDelta["command"], "changeBytes"> }>
+}
+
+export function createDeltaWorkspaceDocument(saved: DeltaWorkspaceProjection,
   prefix?: { document: Automerge.Doc<WorkspaceDocumentV2>; revision: number }): Automerge.Doc<WorkspaceDocumentV2> {
   let doc = prefix ? Automerge.clone(prefix.document) : Automerge.load<WorkspaceDocumentV2>(saved.basis.bytes)
   const deltas = prefix ? saved.deltas.slice(prefix.revision) : saved.deltas

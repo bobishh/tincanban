@@ -227,6 +227,27 @@ it("Given a finished admission, when the worker stays idle, then release it and 
   await expect(next).resolves.toEqual(result)
 })
 
+it("Given an open offline board, when admission idles and work resumes, then keep the ready worker until the board closes", async () => {
+  const { prioritizeWorkspaceAdmission, runWorkspaceAdmission } = await import("./workspaceAdmissionClient")
+  const stop = prioritizeWorkspaceAdmission(() => "board")
+  const first = runWorkspaceAdmission(input())
+  const ready = workers[0]!
+  ready.ready()
+  await vi.waitFor(() => expect(ready.requests).toHaveLength(1))
+  ready.reply({ id: ready.requests[0]!.id, result })
+  await first
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(ready.terminate).not.toHaveBeenCalled()
+
+  const next = runWorkspaceAdmission(input())
+  await vi.waitFor(() => expect(ready.requests).toHaveLength(2))
+  ready.reply({ id: ready.requests[1]!.id, result })
+  await expect(next).resolves.toEqual(result)
+  stop()
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(ready.terminate).toHaveBeenCalledOnce()
+})
+
 it("Given new admission arrives before worker retirement, when the old idle deadline passes, then finish the active and queued checks", async () => {
   const { runWorkspaceAdmission, warmWorkspaceAdmissionWorker } = await import("./workspaceAdmissionClient")
   const warm = warmWorkspaceAdmissionWorker()

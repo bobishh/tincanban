@@ -85,8 +85,7 @@ test("Given malformed older board, when owner reloads, then migration stops and 
   await page.reload()
   await expect(page.getByRole("alert")).toContainText("Could not open your local data")
   const stored = await page.evaluate(async workspaceId => {
-    const { defaultStorage } = await import("/src/storage.ts")
-    const loaded = await defaultStorage.loadWorkspaceDoc(workspaceId)
+    const loaded = await (await import("/e2e/support/nativeDocument.ts")).readFixtureWorkspace(workspaceId)
     return { version: loaded?.doc.formatVersion, heads: loaded?.heads.length }
   }, id)
   expect(stored).toEqual({ version: 2, heads: 1 })

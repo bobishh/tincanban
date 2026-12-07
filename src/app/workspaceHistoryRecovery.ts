@@ -1,45 +1,38 @@
 import { identitySeedFromPrivateKey } from "@meta-uber/mesh-identity"
-import { canonicalizeJson, isCurrentIdentityProfile, toBase64Url, type LocalProfile } from "../domain/identity"
+import { canonicalizeJson, isCurrentIdentityProfile, type LocalProfile } from "../domain/identity"
 import type { useAppCore } from "./useAppCore"
 import { readStoredAttachment, writeStoredAttachmentStream } from "../attachments"
 import { defaultStorage } from "../storage"
 import { openWorkspaceJournal, requestResult, transactionDone } from "../storageJournal"
 import { refreshAvailableWorkspaces } from "../statePersistence"
-import { authorityValidationFingerprint, exportAuthorizationBundle, readWorkspaceSigningAuthority, workspaceRole } from "../sync/changeAuthorization"
+import { authorityValidationFingerprint, exportAuthorizationBundle, readWorkspaceSigningAuthority } from "../sync/changeAuthorization"
 import { workspaceSigningContext } from "../sync/workspaceSigning"
 import { peerStore } from "../sync/peerStore"
 import { exportPrivateReplicaState, planPrivateReplicaImport } from "../sync/privateReplicaRepository"
 import { createIdentityDeviceRecovery } from "../sync/identityDeviceRecovery"
 import { openIdentityDeviceRecovery } from "../sync/identityDeviceRecoveryCodec"
-import { createHistoryRecoveryFileWriter, openHistoryRecoveryFile } from "../sync/historyRecoveryFile"
-import { exportHistoryRecoveryArchive, type HistoryRecoveryEvidencePart, type HistoryRecoveryManifest } from "../sync/historyRecoveryArchive"
+import type { HistoryRecoveryManifest } from "../sync/historyRecoveryArchive"
+import { exportWorkspaceRecoveryInWorker } from "../sync/historyRecoveryExportClient"
+import type { RecoveryExportEvidence } from "../sync/historyRecoveryExportWorker"
 import { createWorkspaceHistoryRecoveryEvidence } from "../sync/workspaceHistoryRecoveryEvidence"
 import { workspaceHistoryRecoverySources } from "../sync/workspaceHistoryRecoverySources"
 import { createRustyIdentityProfileScopeFetcher } from "../sync/rustyIdentityTransport"
 import { assertParticipantStorageAccess } from "../sync/workspaceRustyGuard"
-import { decodeWorkspaceRecoveryEvidence } from "../sync/workspaceHistoryRecoveryDecode"
-import { admitWorkspaceHistoryRecovery, recoveryProjectionAccess } from "../sync/workspaceHistoryRecoveryAdmission"
+import { recoveryProjectionAccess } from "../sync/workspaceRecoveryAccess"
 import { restoreWorkspaceRecoveryJournal } from "../sync/workspaceHistoryRecoveryJournal"
 import { retainWorkspaceRecoveryObjects } from "../sync/workspaceHistoryRecoveryObjects"
-import { inspectDocument } from "../sync/workspaceDocumentWorkerClient"
+import { readStoredWorkspaceAttachments, readStoredWorkspaceRole, verifyWorkspaceRecoveryInWorker } from "../sync/workspaceDocumentWorkerClient"
 import { retainWorkspaceRecoveryArchives } from "../sync/workspaceHistoryRecoveryArchives"
 import { prepareWorkspaceHistoryRecoveryProjection, resumeWorkspaceHistoryRecoveryProjection } from "../sync/workspaceHistoryRecoveryProjection"
-import { listWorkspaceAttachments } from "../sync/workspaceAttachments"
-import { verifyDecodedPeerHistoryRecoveryCoverage } from "../sync/peerHistoryRecoveryCoverage"
-import { createPeerHistoryRecoveryEvidence } from "../sync/peerHistoryRecovery"
-import { missingHistoryBaselineParents, workspacePeerHistoryRecoveryLineage } from "../sync/workspacePeerHistoryLineage"
 import { retainDecodedPeerHistoryRecovery } from "../sync/workspacePeerHistoryRecoveryObjects"
 import { listWorkspaceHistoryPublications } from "../sync/historyBaselinePublicationRepository"
 
 type Core = ReturnType<typeof useAppCore>
-type Opened = Awaited<ReturnType<typeof openHistoryRecoveryFile>>
-type Decoded = Awaited<ReturnType<typeof decodeWorkspaceRecoveryEvidence>>
 export type PrivateWorkspaceRecoveryBackup = { file: Blob; words: string; coverage: "complete" | "incomplete"; missingCount: number }
 export type PrivateWorkspaceRecoveryInspection = { workspaceId: string; personId: string; coverage: "complete" | "incomplete"; missingCount: number }
-type Inspected = { opened: Opened; decoded: Decoded; recoveryId: string; expectedRevision?: string | null; replace?: boolean }
+type Inspected = { file: Blob; words: string; recoveryId: string; expectedRevision?: string | null; replace?: boolean }
 // UI receives only display fields. Neither a copied preview nor user-supplied IDs can activate private state.
 const inspected = new WeakMap<PrivateWorkspaceRecoveryInspection, Inspected>()
-const encoder = new TextEncoder()
 
 function identityGuard(profile: LocalProfile): () => void {
   return () => { if (!isCurrentIdentityProfile(profile)) throw new Error("Identity changed during workspace recovery") }
@@ -51,22 +44,15 @@ function missingCount(manifest: HistoryRecoveryManifest): number {
     ...(manifest.missingAttachmentIds ?? []).map(id => `attachment/${id}`),
     ...(manifest.missingPeerObjects ?? []).map(item => `peer/${item.baselineId}/${item.objectId}`)]).size
 }
-function historyBaselineId(signedJson: Uint8Array): string {
-  const value = (JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(signedJson)) as {
-    payload?: { baselineId?: unknown }
-  }).payload?.baselineId
-  if (typeof value !== "string") throw new Error("Archived history source has no baseline identity")
-  return value
-}
-function* parts(category: string, id: string, bytes: Uint8Array): Generator<HistoryRecoveryEvidencePart> {
+function* parts(category: string, id: string, bytes: Uint8Array): Generator<RecoveryExportEvidence> {
   const size = 256 * 1024, partCount = Math.max(1, Math.ceil(bytes.length / size))
   for (let partIndex = 0; partIndex < partCount; partIndex++) yield {
-    kind: "local-evidence-part", category, id, partIndex, partCount,
-    data: toBase64Url(bytes.subarray(partIndex * size, (partIndex + 1) * size)),
+    kind: "binary-evidence", category, id, partIndex, partCount,
+    bytes: bytes.subarray(partIndex * size, (partIndex + 1) * size),
   }
 }
-function jsonParts(category: string, id: string, value: unknown) {
-  return parts(category, id, encoder.encode(canonicalizeJson(value)))
+function jsonEvidence(category: string, id: string, value: unknown): RecoveryExportEvidence {
+  return { kind: "json-evidence", category, id, value }
 }
 async function* attachmentSource(bytes: Uint8Array): AsyncGenerator<Uint8Array> {
   for (let offset = 0; offset < bytes.length; offset += 256 * 1024) yield bytes.subarray(offset, offset + 256 * 1024)
@@ -78,9 +64,15 @@ export async function createPrivateWorkspaceRecovery(core: Core, selectedWorkspa
   if (!profile?.privateKeys.identityPrivateKey) throw new Error("Create this backup on a device holding your identity recovery key")
   const workspaceId = selectedWorkspaceId, ensureIdentity = identityGuard(profile)
   ensureIdentity()
-  const doc = await core.tincanban.readWorkspaceDoc(workspaceId)
-  const signing = await workspaceSigningContext(doc, profile, "history-recovery-read", "workspaceId", undefined, {
-    readAuthority: () => readWorkspaceSigningAuthority(workspaceId), authorityFingerprint: authorityValidationFingerprint, workspaceRole,
+  const ownerPersonId = await defaultStorage.readWorkspaceOwner(workspaceId)
+  if (!ownerPersonId) throw new Error("Workspace is unavailable for recovery backup")
+  const signing = await workspaceSigningContext({ id: workspaceId, ownerPersonId }, profile, "history-recovery-read", "workspaceId", undefined, {
+    readAuthority: () => readWorkspaceSigningAuthority(workspaceId), authorityFingerprint: authorityValidationFingerprint,
+    workspaceRole: async (_workspace, signer) => {
+      const role = await readStoredWorkspaceRole(workspaceId, signer)
+      if (role === null) throw new Error("Workspace is unavailable for recovery backup")
+      return role
+    },
   })
   const identity = await createIdentityDeviceRecovery("better")
   ensureIdentity()
@@ -113,23 +105,17 @@ export async function createPrivateWorkspaceRecovery(core: Core, selectedWorkspa
   const scopeAuthority = peerAuthority.authority?.scopeAuthoritySnapshot
   const trustedScopeAuthority = scopeAuthority ? { genesis: scopeAuthority.genesis, grants: [], grantIssuers: [],
     revocations: [], controlTransfers: [], successionTransfers: [] } : undefined
-  const peerLineage = await workspacePeerHistoryRecoveryLineage({ personId: profile.identity.personId, workspaceId, ensureCurrent: ensureIdentity,
-    guard: ensureIdentity, trustedScopeAuthority, readObject: core.sync.fetchHistoryObject, readBaseline: core.sync.fetchHistoryBaseline,
-    readDocument: core.sync.fetchHistoryDocument })
   const publications = await listWorkspaceHistoryPublications(workspaceId)
-  const missingParents = missingHistoryBaselineParents([...archive.sources.map(source => ({ workspaceId: source.workspaceId,
-    baselineId: historyBaselineId(source.signedJson), signedJson: source.signedJson })), ...peerLineage.sources], workspaceId)
-  const peerArchive = createPeerHistoryRecoveryEvidence(peerLineage.sources, ensureIdentity, missingParents)
   const missingAttachments = new Set<string>()
-  async function* evidence(): AsyncGenerator<HistoryRecoveryEvidencePart> {
-    yield* source.evidence
-    yield* peerArchive.evidence
+  async function* evidence(): AsyncGenerator<RecoveryExportEvidence> {
     yield* parts("workspace-source", "raw", raw)
-    yield* jsonParts("workspace-control", "access", { authorization, authority, credential })
-    for (const publication of publications) yield* jsonParts("publication-metadata", publication.publicationId, publication)
+    yield jsonEvidence("workspace-control", "access", { authorization, authority, credential })
+    for (const publication of publications) yield jsonEvidence("publication-metadata", publication.publicationId, publication)
     // A content hash may have several display names. Save its bytes once; original names remain in the signed document.
+    const descriptors = await readStoredWorkspaceAttachments(workspaceId)
+    if (!descriptors) throw new Error("Workspace is unavailable for recovery backup")
     const seen = new Set<string>()
-    for (const descriptor of listWorkspaceAttachments(doc)) {
+    for (const descriptor of descriptors) {
       if (seen.has(descriptor.blobId)) continue
       seen.add(descriptor.blobId)
       await guard()
@@ -137,22 +123,29 @@ export async function createPrivateWorkspaceRecovery(core: Core, selectedWorkspa
         await core.blindReplication.fetchAttachment(workspaceId, descriptor, current => core.sync.fetchBlob(workspaceId, current))
       await guard()
       if (!bytes) { missingAttachments.add(descriptor.blobId); continue }
-      yield* jsonParts("attachment-metadata", descriptor.blobId, { descriptor })
+      yield jsonEvidence("attachment-metadata", descriptor.blobId, { descriptor })
       yield* parts("attachment-bytes", descriptor.blobId, bytes)
     }
     await guard()
   }
   const seed = await identitySeedFromPrivateKey(profile.privateKeys.identityPrivateKey, profile.identity.personId)
   try {
-    const writer = await createHistoryRecoveryFileWriter({ workspaceId, identityRecovery: identity.file, seed })
-    // Records stay inside the encrypted writer. Remote reads check access themselves,
-    // and the full source and authority checks run before the file leaves the app.
-    const manifest = await exportHistoryRecoveryArchive(workspaceId, archive.sources, {
-      ensureCurrent: ensureIdentity, write: record => writer.write(record), download: archive.download,
-      evidence: evidence(), unavailableAttachments: () => [...missingAttachments], unavailablePeerObjects: peerArchive.missingObjects,
+    const sources = new Map(archive.sources.map(source => [source.id, source]))
+    const { file, manifest } = await exportWorkspaceRecoveryInWorker({
+      workspaceId, identityRecovery: identity.file, seed, sources: archive.sources, sourceRevision: source.revision,
+      personId: profile.identity.personId, trustedScopeAuthority,
+    }, {
+      ensureCurrent: ensureIdentity, evidence: evidence(), verifySource: guard,
+      async download(sourceId, ciphertextId) {
+        const source = sources.get(sourceId)
+        if (!source) throw new Error("Missing recovery archive access for a worker request")
+        return archive.download(source, ciphertextId)
+      },
+      readPeer: (baselineId, objectId, binding) => core.sync.fetchHistoryObject(workspaceId, baselineId, objectId, binding),
+      readPeerBaseline: baselineId => core.sync.fetchHistoryBaseline(workspaceId, baselineId),
+      readPeerDocument: descriptor => core.sync.fetchHistoryDocument(workspaceId, descriptor),
+      missingAttachments: () => [...missingAttachments],
     })
-    await guard()
-    const file = await writer.finish()
     await guard()
     return { file, words: identity.recoveryKey, coverage: manifest.coverage, missingCount: missingCount(manifest) }
   } finally { seed.fill(0) }
@@ -160,16 +153,12 @@ export async function createPrivateWorkspaceRecovery(core: Core, selectedWorkspa
 
 /** Authentication and original signed-history admission finish before a usable preview exists. */
 export async function inspectPrivateWorkspaceRecovery(file: Blob, words: string): Promise<PrivateWorkspaceRecoveryInspection> {
-  const opened = await openHistoryRecoveryFile(file, words)
-  const decoded = await decodeWorkspaceRecoveryEvidence(opened.records, opened.header.workspaceId)
-  const manifest = opened.records.at(-1)
-  if (manifest?.kind !== "history-recovery-manifest") throw new Error("Recovery final manifest is missing")
-  await verifyDecodedPeerHistoryRecoveryCoverage(decoded, manifest, () => {}, opened.records)
-  await admitWorkspaceHistoryRecovery({ workspaceId: opened.header.workspaceId, decoded, records: opened.records,
-    currentAuthority: null, ensureCurrent: () => {} })
-  const preview = Object.freeze({ workspaceId: opened.header.workspaceId, personId: opened.header.identityRecovery.personId,
+  const result = await verifyWorkspaceRecoveryInWorker({ kind: "workspace-recovery-admission", mode: "inspect", file, words })
+  if (!result.preview) throw new Error("Recovery file inspection did not return a preview")
+  const { workspaceId, personId, manifest } = result.preview
+  const preview = Object.freeze({ workspaceId, personId,
     coverage: manifest.coverage, missingCount: missingCount(manifest) })
-  inspected.set(preview, { opened, decoded, recoveryId: crypto.randomUUID() })
+  inspected.set(preview, { file, words, recoveryId: crypto.randomUUID() })
   return preview
 }
 
@@ -194,11 +183,14 @@ export async function restorePrivateWorkspaceRecovery(core: Core, preview: Priva
     if (historyProgress.transitionId) throw new Error("Finish archiving this workspace before replacing its local copy")
     const current = await readWorkspaceSigningAuthority(preview.workspaceId)
     if (current.invalid) throw new Error("Current workspace authority is invalid; recovery cannot replace its permissions")
-    const admitted = await admitWorkspaceHistoryRecovery({ workspaceId: preview.workspaceId, decoded: retained.decoded,
-      records: retained.opened.records, currentAuthority: current.authority, ensureCurrent: guard })
+    const verified = await verifyWorkspaceRecoveryInWorker({ kind: "workspace-recovery-admission", mode: "restore",
+      workspaceId: preview.workspaceId, personId: preview.personId, file: retained.file, words: retained.words,
+      currentAuthority: current.authority })
     guard()
-    const { title } = await inspectDocument({ kind: "metadata", bytes: admitted.snapshot.bytes })
-    const control = retained.decoded.auxiliary.get("workspace-control/access") as {
+    if (!verified.restoration) throw new Error("Recovery file verification did not return a workspace to restore")
+    const { admitted, decoded, records, replicas, manifest } = verified.restoration
+    const { title } = admitted.snapshot
+    const control = decoded.auxiliary.get("workspace-control/access") as {
       authority: Awaited<ReturnType<typeof peerStore.getWorkspaceAuthority>>;
       credential: Awaited<ReturnType<typeof peerStore.getWorkspaceCredential>>;
     }
@@ -206,7 +198,7 @@ export async function restorePrivateWorkspaceRecovery(core: Core, preview: Priva
     const access = recoveryProjectionAccess(admitted, current.authority, control, currentCredential)
     // Validate current private-state import constraints before replacing any workspace rows.
     // Activation repeats this plan under CAS; this early pass catches an already frozen credential transition.
-    await planPrivateReplicaImport(preview.personId, retained.opened.transfer.replicas)
+    await planPrivateReplicaImport(preview.personId, replicas)
     guard()
     // Keep the first attempt's CAS boundary across retries. A later local edit must never become implicit replacement consent.
     if (retained.expectedRevision === undefined) {
@@ -214,16 +206,16 @@ export async function restorePrivateWorkspaceRecovery(core: Core, preview: Priva
       retained.replace = replace
     }
     if (retained.replace !== replace) throw new Error("Recovery replacement choice changed; inspect the file again")
-    await retainWorkspaceRecoveryObjects(preview.personId, preview.workspaceId, retained.recoveryId, retained.opened.records, guard)
-    await retainWorkspaceRecoveryArchives(preview.personId, preview.workspaceId, retained.recoveryId, retained.opened.records, guard)
-    await retainDecodedPeerHistoryRecovery(preview.personId, preview.workspaceId, retained.decoded, guard)
-    for (const attachment of retained.decoded.attachments) {
+    await retainWorkspaceRecoveryObjects(preview.personId, preview.workspaceId, retained.recoveryId, records, guard)
+    await retainWorkspaceRecoveryArchives(preview.personId, preview.workspaceId, retained.recoveryId, records, guard)
+    await retainDecodedPeerHistoryRecovery(preview.personId, preview.workspaceId, decoded, guard)
+    for (const attachment of decoded.attachments) {
       guard()
       await writeStoredAttachmentStream(attachment.descriptor, attachmentSource(attachment.bytes), guard)
     }
     guard()
     await prepareWorkspaceHistoryRecoveryProjection({ personId: preview.personId, workspaceId: preview.workspaceId,
-      recoveryId: retained.recoveryId, manifest: retained.opened.transfer.manifest, authority: access.authority,
+      recoveryId: retained.recoveryId, manifest, authority: access.authority,
       credential: access.credential, title }, guard)
     // Recheck current policy after additive staging. Never erase a newly received revocation while writing an older backup.
     const latest = await readWorkspaceSigningAuthority(preview.workspaceId)
@@ -232,7 +224,7 @@ export async function restorePrivateWorkspaceRecovery(core: Core, preview: Priva
     }
     await restoreWorkspaceRecoveryJournal(preview.workspaceId, admitted.journal, { personId: preview.personId,
       recoveryId: retained.recoveryId, replace, expectedRevision: retained.expectedRevision, ensureCurrent: guard,
-      sourceJournal: retained.decoded.journal, transaction })
+      sourceJournal: decoded.journal, transaction })
   })
   defaultStorage.invalidateWorkspaceCache(preview.workspaceId)
   guard()

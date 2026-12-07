@@ -2,6 +2,15 @@ import { unzipSync } from "fflate"
 import { expect, test } from "./support/coverage"
 
 test("Given local boards, when exporting all from settings, then download a ZIP of individual board bundles", async ({ page }) => {
+  await page.addInitScript(() => {
+    const post = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+      if ((message as { request?: { kind?: string } })?.request?.kind === "workspace-bundle-export") {
+        sessionStorage.setItem("workspace-bundle-export-worker", "used")
+      }
+      Reflect.apply(post, this, [message, ...args])
+    }
+  })
   await page.goto("/")
   await expect(page.getByRole("button", { name: "Open workspaces", exact: true })).toBeEnabled({ timeout: 30000 })
   await page.getByRole("button", { name: "Settings", exact: true }).click()
@@ -11,6 +20,7 @@ test("Given local boards, when exporting all from settings, then download a ZIP 
   const downloadPromise = page.waitForEvent("download")
   await files.getByRole("button", { name: "Export all boards", exact: true }).click()
   const download = await downloadPromise
+  expect(await page.evaluate(() => sessionStorage.getItem("workspace-bundle-export-worker"))).toBe("used")
   expect(download.suggestedFilename()).toMatch(/^tincanban-boards-\d{4}-\d{2}-\d{2}\.zip$/u)
 
   const stream = await download.createReadStream()

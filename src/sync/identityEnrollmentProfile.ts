@@ -20,6 +20,7 @@ export function createIdentityEnrollmentProfileStore(
   storage: Pick<WorkspaceStorage, "loadPersonalRoot" | "updatePersonalRootForIdentity"> = defaultStorage,
   proofStore: Pick<typeof defaultProofStore, "listCertificates" | "putCertificate"> = defaultProofStore,
 ) {
+  if (typeof window !== "undefined") throw new Error("Identity profile history requires an enrollment worker")
   const identity = structuredClone(profile.identity)
 
   const snapshotKey = `${documentSnapshotPrefix}${identity.personId}.${profile.device.deviceId}`

@@ -4,8 +4,10 @@ import type { WorkspaceDocumentV2 } from "./domain/model"
 import { openWorkspaceJournal } from "./storageJournal"
 import { WorkspaceDeltaJournal, createDeltaWorkspaceDocument, type StoredWorkspaceDelta, type WorkspaceDeltaFrontier } from "./workspaceDeltaJournal"
 
-type Checked = NonNullable<Awaited<ReturnType<WorkspaceDeltaJournal["read"]>>>
+export type VerifiedWorkspaceDelta = NonNullable<Awaited<ReturnType<WorkspaceDeltaJournal["read"]>>>
+type Checked = VerifiedWorkspaceDelta
 type Entry = { checked: Checked; document: Automerge.Doc<WorkspaceDocumentV2>; bytes?: Uint8Array }
+const maxWindowTailChanges = 128
 
 export class StorageDeltaRepository {
   private entries = new Map<string, Entry>()
@@ -65,7 +67,7 @@ export class StorageDeltaRepository {
     const candidate = reusable ?? cached?.document
     if (cached && canonicalizeJson(cached.checked.frontier) === canonicalizeJson(frontier) &&
       candidate?.id === workspaceId && Automerge.getHeads(candidate).sort().join() === frontier.heads.join())
-      return { doc: Automerge.clone(candidate), heads: [...frontier.heads], frontier, basis: cached.checked.basis }
+      return { doc: Automerge.clone(candidate), heads: [...frontier.heads], ...cached.checked }
     const checked = await this.read(workspaceId)
     if (checked) return this.projectChecked(checked)
   }
@@ -77,6 +79,7 @@ export class StorageDeltaRepository {
     const cached = this.entries.get(workspaceId)
     if (!cached || cached.checked.basis.receivedHistory) return
     if (canonicalizeJson(cached.checked.frontier) === canonicalizeJson(frontier)) return this.projectChecked(cached.checked)
+    if (typeof window !== "undefined" && frontier.revision - cached.checked.frontier.revision > maxWindowTailChanges) return
     const checked = await this.readAppended(cached)
     if (checked) return this.projectChecked(checked)
   }
@@ -85,7 +88,7 @@ export class StorageDeltaRepository {
     const current = this.entries.get(checked.frontier.workspaceId)
     const doc = current && canonicalizeJson(current.checked.frontier) === canonicalizeJson(checked.frontier)
       ? Automerge.clone(current.document) : createDeltaWorkspaceDocument(checked)
-    return { doc, heads: [...checked.frontier.heads], frontier: checked.frontier, basis: checked.basis }
+    return { doc, heads: [...checked.frontier.heads], ...checked }
   }
 
   private async readAppended(cached: Entry) {

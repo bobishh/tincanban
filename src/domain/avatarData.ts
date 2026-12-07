@@ -1,6 +1,13 @@
+import type { WorkspaceDocumentV2 } from "./model"
+
 const MAX_AVATAR_BYTES = 16 * 1024
 export const MAX_AVATAR_DATA_URL_LENGTH = 22_000
 export const memberProfileEntityId = (personId: string) => `member-profile:${personId}`
+
+export function memberProfileData(workspace: Pick<WorkspaceDocumentV2, "entities">, personId: string): string | null {
+  const member = workspace.entities[memberProfileEntityId(personId)]
+  return member?.kind === "member_profile" ? member.data : null
+}
 
 const avatarDataUrl = /^data:image\/(?:webp|jpeg);base64,([A-Za-z0-9+/]+={0,2})$/
 

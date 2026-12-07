@@ -1,6 +1,15 @@
 import { expect, test } from "./support/coverage"
 
 test("Given a board file contains old participant profiles, when imported on a new browser, then content survives reload under its current identity", async ({ page }) => {
+  await page.addInitScript(() => {
+    const post = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+      if ((message as { request?: { kind?: string } })?.request?.kind === "workspace-bundle-import") {
+        sessionStorage.setItem("workspace-bundle-import-worker", "used")
+      }
+      Reflect.apply(post, this, [message, ...args])
+    }
+  })
   await page.goto("/")
   await expect(page.getByRole("button", { name: "Open workspaces" })).toBeEnabled()
   const bundle = await page.evaluate(async () => {
@@ -29,6 +38,7 @@ test("Given a board file contains old participant profiles, when imported on a n
   })
   await expect(page.getByRole("button", { name: /^Open Retained card(?:\.|$)/ })).toBeVisible()
   await expect(page.getByRole("status").filter({ hasText: "Imported as a new board" })).toBeVisible()
+  expect(await page.evaluate(() => sessionStorage.getItem("workspace-bundle-import-worker"))).toBe("used")
   const saved = await page.evaluate(async () => {
     const state = (await import("/src/test/stateFixture.ts")).useTincanban()
     await state.whenReady()

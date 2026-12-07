@@ -49,9 +49,10 @@ function scheduleIdleRelease(target: Worker) {
   clearTimeout(workerIdleTimer)
   workerIdleTimer = undefined
   if (active || waiting.length) return
-  // The worker has no durable state. Retiring it also releases its WASM memory after heavy admissions.
+  // An open board needs the ready runtime even if the network disappears.
+  // Unused workers can release their WASM memory.
   workerIdleTimer = setTimeout(() => {
-    if (worker === target && !active && !waiting.length) releaseWorker(target)
+    if (worker === target && !active && !waiting.length && !readForegroundWorkspace?.()) releaseWorker(target)
   }, workerIdleMs)
 }
 
@@ -98,7 +99,11 @@ function admissionWorker(): Worker {
 /** Prioritize the selected board when the shared worker can take another job. */
 export function prioritizeWorkspaceAdmission(readWorkspaceId: () => string) {
   readForegroundWorkspace = readWorkspaceId
-  return () => { if (readForegroundWorkspace === readWorkspaceId) readForegroundWorkspace = undefined }
+  return () => {
+    if (readForegroundWorkspace !== readWorkspaceId) return
+    readForegroundWorkspace = undefined
+    if (worker) scheduleIdleRelease(worker)
+  }
 }
 
 function nextJob(): PolicyJob {
@@ -190,8 +195,8 @@ export async function runWorkspaceInitialImport(input: WorkspaceAdmissionSource)
 
 async function runAdmissionFromStoredBasis(source: Omit<WorkspaceAdmissionSource, "receivedBasis">,
   basis: NonNullable<WorkspaceAdmissionSource["receivedBasis"]>, mode: "admission" | "import") {
-  const [{ stateRuntime }, { readPendingPeerEvidence }, { runBasisAdmissionInWorker }] = await Promise.all([
-    import("../stateContext"), import("./receivedHistoryCandidate"), import("./workspaceDocumentWorkerClient"),
+  const [{ stateRuntime }, { runBasisAdmissionInWorker }] = await Promise.all([
+    import("../stateContext"), import("./workspaceDocumentWorkerClient"),
   ])
   const profile = stateRuntime.currentProfile
   const coordinates = receivedHistoryBasisIdentity(basis)
@@ -202,7 +207,7 @@ async function runAdmissionFromStoredBasis(source: Omit<WorkspaceAdmissionSource
   const { deviceId, publicKey: deviceKey } = profile.device
   const certificate = profile.certificate.signature
   const result = await runBasisAdmissionInWorker(source, { baselineId: coordinates.baselineId,
-    genesisHash: coordinates.genesisHash, personId, pending: readPendingPeerEvidence(basis) }, mode)
+    genesisHash: coordinates.genesisHash, personId }, mode)
   const current = stateRuntime.currentProfile
   if (current?.identity.personId !== personId || current.identity.publicKey !== identityKey ||
     current.device.deviceId !== deviceId || current.device.publicKey !== deviceKey ||

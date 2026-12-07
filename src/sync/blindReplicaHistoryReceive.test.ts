@@ -2,12 +2,16 @@ import { beforeEach, expect, it, vi } from "vitest"
 import { encodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
 import { receiveBlindReplicaHistory, type ReceiveContext } from "./blindReplicaHistoryReceive"
 
-const ports = vi.hoisted(() => ({ active: vi.fn(), recover: vi.fn(), authority: vi.fn(), verify: vi.fn(), adopt: vi.fn(), archived: vi.fn() }))
-vi.mock("../storage", () => ({ defaultStorage: { getVerifiedReceivedHistoryBaseline: ports.active } }))
+const ports = vi.hoisted(() => ({ active: vi.fn(), recover: vi.fn(), authority: vi.fn(), verify: vi.fn(), adopt: vi.fn(),
+  archived: vi.fn(), archivedOlder: vi.fn(), worker: vi.fn(), baselineId: vi.fn() }))
+vi.mock("../storage", () => ({ defaultStorage: { getVerifiedReceivedHistoryBaseline: ports.active,
+  readWorkspaceBaselineId: ports.baselineId } }))
+vi.mock("./peerHistoryArchiveClient", () => ({ receiveRustyHistoryInWorker: ports.worker }))
 vi.mock("./historyBaselineStartup", () => ({ reverifyActiveHistoryForWorkspace: ports.recover }))
 vi.mock("./peerStore", () => ({ peerStore: { getWorkspaceAuthority: ports.authority, getWorkspaceCredential: vi.fn() } }))
 vi.mock("./browserPeerHistoryBaselineReceive", () => ({ activatePeerBrowserHistoryBaseline: ports.adopt }))
-vi.mock("./archivedSnapshotCoverage", () => ({ isArchivedStorageSnapshot: ports.archived }))
+vi.mock("./archivedSnapshotCoverage", () => ({ isArchivedStorageSnapshot: ports.archived,
+  isArchivedOlderStorageSnapshot: ports.archivedOlder }))
 vi.mock("../product-replica", async original => ({ ...await original<Record<string, unknown>>(), verifyOwnerHistorySnapshot: ports.verify }))
 beforeEach(() => {
   vi.resetAllMocks()
@@ -54,6 +58,15 @@ it("Given an older storage checkpoint with a missing edit, when storage offers i
   expect(ports.adopt).not.toHaveBeenCalled()
 })
 
+it("Given a cold local checkpoint, when an older storage snapshot is covered, then avoid loading a Native handle on the window", async () => {
+  const f = fixture()
+  ports.archivedOlder.mockResolvedValue(true)
+  await expect(receiveBlindReplicaHistory(f.context, "board", f.document, {}, f.wire)).resolves.toBe("archived")
+  expect(ports.archivedOlder).toHaveBeenCalledWith("board", "owner", f.document, 1, f.context.guardIdentity, undefined)
+  expect(ports.recover).not.toHaveBeenCalled()
+  expect(f.merge).not.toHaveBeenCalled()
+})
+
 it("Given storage paired the active checkpoint with a pre-compaction document, when its changes are already archived, then allow cursor progress", async () => {
   const f = fixture()
   ports.active.mockResolvedValue({ originalJson: () => f.signed })
@@ -93,4 +106,25 @@ it("Given Rusty rejected the saved request, when storage offers a verified check
   expect(ports.adopt).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: "board", candidate: basis }))
   expect(f.merge).toHaveBeenCalledWith("board", f.document, {}, undefined, basis)
   expect(progress.pending.requestId).toBe("rejected")
+})
+
+it("Given cold Rusty history, when the receive worker fails and retries, then only its installed baseline can admit the tail", async () => {
+  const f = fixture()
+  const baselineId = "A".repeat(43)
+  const evidence = { authorization: "snapshot" }
+  ports.worker.mockRejectedValueOnce(new Error("Rusty receive worker stopped")).mockResolvedValue({ state: "adopted", baselineId })
+  ports.baselineId.mockResolvedValue(baselineId)
+  vi.stubGlobal("window", {})
+  try {
+    const receive = () => receiveBlindReplicaHistory(f.context, "board", f.document, evidence, f.wire)
+    await expect(receive()).rejects.toThrow("Rusty receive worker stopped")
+    expect(f.merge).not.toHaveBeenCalled()
+    expect(ports.recover).not.toHaveBeenCalled()
+    expect(ports.verify).not.toHaveBeenCalled()
+    f.merge.mockImplementation(async (...args) => { await args[5]() })
+    await expect(receive()).resolves.toBe("admitted")
+    expect(f.merge).toHaveBeenCalledWith("board", f.document, evidence, undefined, undefined, expect.any(Function))
+    ports.baselineId.mockResolvedValue("B".repeat(43))
+    await expect(receive()).rejects.toThrow("History basis changed")
+  } finally { vi.unstubAllGlobals() }
 })

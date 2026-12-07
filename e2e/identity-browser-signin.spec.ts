@@ -104,7 +104,7 @@ test("Given a local app device and saved board, when Identity approves browser s
       persistedPersonId: persisted ? JSON.parse(persisted).identity.personId : null, rootPeople }
   }, localBefore)
   const retainedBoard = await page.evaluate(async workspaceId => {
-    const loaded = await (await import("/src/storage.ts")).defaultStorage.loadWorkspaceDoc(workspaceId)
+    const loaded = await (await import("/e2e/support/nativeDocument.ts")).readFixtureWorkspace(workspaceId)
     return loaded ? { owner: loaded.doc.ownerPersonId, title: loaded.doc.title } : null
   }, retainedWorkspaceId)
   expect(retainedBoard).toEqual({ owner: localBefore, title: "Board survives browser login" })
@@ -150,7 +150,7 @@ test("Given a local app device and saved board, when Identity approves browser s
   await expect(keepIdentity.getByLabel("Identity invitation")).toHaveCount(0)
   await expect.poll(async () => await page.evaluate(async () => (await (await import("/src/domain/identity.ts")).bootstrapIdentity()).identity.personId)).toBe(identityId)
   const boardAfterKeep = await page.evaluate(async workspaceId => {
-    const loaded = await (await import("/src/storage.ts")).defaultStorage.loadWorkspaceDoc(workspaceId)
+    const loaded = await (await import("/e2e/support/nativeDocument.ts")).readFixtureWorkspace(workspaceId)
     return loaded ? { owner: loaded.doc.ownerPersonId, title: loaded.doc.title } : null
   }, retainedWorkspaceId)
   expect(boardAfterKeep).toEqual({ owner: localBefore, title: "Board survives browser login" })

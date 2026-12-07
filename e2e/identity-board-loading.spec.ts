@@ -1,5 +1,53 @@
 import { expect, test } from "./support/coverage"
 
+test("Given saved local boards, when identity board planning loses its worker, then retry classifies local copies without changing the open board", async ({ page }) => {
+  await page.addInitScript(() => {
+    let failOnce = true
+    const send = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+      const request = (message as { request?: { kind?: string; workspaceId?: string; classifyDefault?: boolean } })?.request
+      const kind = request?.kind
+      if (kind === "stored-workspace-access") sessionStorage.setItem("inactive-board-role-worker", "used")
+      if (kind === "stored-workspace-summary" && request.classifyDefault && request.workspaceId) {
+        sessionStorage.setItem(`identity-route-worker:${request.workspaceId}`, "used")
+      }
+      if (failOnce && kind === "stored-identity-board-plan") {
+        failOnce = false
+        this.dispatchEvent(new ErrorEvent("error", { message: "Identity board worker stopped" }))
+        return
+      }
+      Reflect.apply(send, this, [message, ...args])
+    }
+  })
+  await page.goto("/")
+  await expect(page.getByRole("button", { name: "Open workspaces", exact: true })).toBeEnabled({ timeout: 20_000 })
+  const result = await page.evaluate(async () => {
+    const app = (await import("/src/state.ts")).useTincanban()
+    const { readIdentityLocalBoardPlan } = await import("/src/app/identityLocalBoards.ts")
+    const { loadIdentityBoards } = await import("/src/app/loadIdentityBoards.ts")
+    const { readStoredWorkspaceAccess } = await import("/src/sync/workspaceDocumentWorkerClient.ts")
+    const saved = await app.createWorkspaceAsync("Local ownership choice", "blank")
+    const active = await app.createWorkspaceAsync("Current identity board", "blank")
+    const profile = app.getCurrentProfile()!
+    const first = await readIdentityLocalBoardPlan(profile).then(() => "", error => String(error))
+    const retried = await readIdentityLocalBoardPlan(profile)
+    sessionStorage.removeItem("inactive-board-role-worker")
+    const savedRole = await app.getWorkspaceRole(saved.id)
+    const savedAccess = await readStoredWorkspaceAccess(saved.id, profile)
+    await loadIdentityBoards(app, "/", undefined, { catalogLoaded: true })
+    return { first, saved: saved.id, active: active.id, selected: app.activeWorkspace.id, owned: retried.ownedBoards,
+      savedRole, savedAccess, personId: profile.identity.personId, checkedRoleInWorker: sessionStorage.getItem("inactive-board-role-worker"),
+      checkedRouteInWorker: sessionStorage.getItem(`identity-route-worker:${saved.id}`) }
+  })
+  expect(result.first).toContain("Identity board worker stopped")
+  expect(result.owned).toContainEqual({ workspaceId: result.saved, title: "Local ownership choice" })
+  expect(result.savedRole).toBe("owner")
+  expect(result.savedAccess).toEqual({ role: "owner", ownerPersonId: result.personId })
+  expect(result.checkedRoleInWorker).toBe("used")
+  expect(result.checkedRouteInWorker).toBe("used")
+  expect(result.selected).toBe(result.active)
+})
+
 for (const width of [320, 1280]) for (const startingBoard of ["only the starter", "an edited local board", "the starter with another local board"]) {
   const available = startingBoard !== "only the starter"
   test(`Given interrupted sign-in board loading at ${width}px and ${startingBoard}, when loading waits or fails, then ${available ? 'show saved boards immediately' : 'restore the board automatically'}`, async ({ page }) => {

@@ -5,7 +5,7 @@ import { unzipSync } from "fflate"
 import { createWorkspaceDoc } from "../test/boardFixture"
 import { readWorkspaceBundleV2 } from "../domain/workspaceBundle"
 import type { WorkspaceDocumentV2 } from "../domain/model"
-import { createAllWorkspaceArchive } from "./workspaceFiles"
+import { createAllWorkspaceArchive } from "../domain/workspaceBundle"
 
 beforeAll(async () => {
   await Automerge.initializeWasm(await readFile("node_modules/@automerge/automerge/dist/automerge.wasm"))

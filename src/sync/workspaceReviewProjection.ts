@@ -7,7 +7,8 @@ import type { StoredCausalEvidence } from "../storageJournalRecords"
 
 export type ReviewEvidence = Pick<StoredCausalEvidence, "bytes" | "decisions" | "dismissedHashes" | "resolvedReviews">
 
-export function projectCausalReview(evidence: ReviewEvidence) {
+export function projectCausalReview(evidence: ReviewEvidence | null) {
+  if (!evidence) return []
   const reviewable = evidence.decisions.filter(decision => decision.status.type !== "admitted")
   if (!reviewable.length) return []
   const raw = Automerge.load<WorkspaceDocumentV2>(evidence.bytes)
@@ -22,7 +23,11 @@ export function projectCausalReview(evidence: ReviewEvidence) {
   } finally { Automerge.free(raw) }
 }
 
-export function projectCausalReviewPatch(evidence: ReviewEvidence, changeHash: string): ReviewPatch {
+export function projectCausalReviewPatch(evidence: ReviewEvidence | null, changeHash: string): ReviewPatch {
+  if (!evidence) throw new Error("No quarantined workspace history is available")
+  if (evidence.decisions.find(item => item.hash === changeHash)?.status.type !== "quarantined") {
+    throw new Error("Only quarantined changes can be reviewed")
+  }
   const raw = Automerge.load<WorkspaceDocumentV2>(evidence.bytes)
   try {
     const changes = Automerge.getChangesMetaSince(raw, [])

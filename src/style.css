@@ -104,7 +104,8 @@
 .count { min-width: 25px; height: 25px; display: grid; place-items: center; border: 2px solid var(--ink); border-radius: 50%; font: 700 .8rem/1 var(--site-font-sans); }
 .card-stack { position: relative; flex: 1; min-height: 96px; display: grid; align-content: start; }
 .card-stack > .column-header { margin-bottom: var(--space-3); }
-.card-stack > .lead-card { width: calc(100% - 28px); margin: 0 var(--space-3) var(--space-3); content-visibility: auto; contain-intrinsic-size: auto 180px; }
+.card-stack > .lead-card { width: calc(100% - 28px); margin: 0 var(--space-3) var(--space-3); }
+.private-board .card-stack > .lead-card { content-visibility: auto; contain-intrinsic-size: auto 180px; }
 .card-add-gap { position: relative; height: 14px; margin: calc(-1 * var(--space-3)) var(--space-3) 0; overflow: hidden; transition: height 240ms var(--motion-ease); }
 .card-add-gap:hover, .card-add-gap:focus-within { height: 68px; }
 .column-add-button { width: calc(100% - 28px); min-height: var(--control-size-compact); margin: 0 var(--space-3) var(--space-3); padding: var(--space-2) var(--space-2); border: 0; color: var(--muted); background: transparent; text-align: left; font: 700 .8rem/1.2 var(--site-font-sans); }

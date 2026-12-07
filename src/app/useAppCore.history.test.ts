@@ -2,8 +2,12 @@ import { effectScope } from "vue"
 import { expect, it, vi } from "vitest"
 import type { WorkspaceSetStore } from "../sync/workspaceSet"
 import type * as Authorization from "../sync/changeAuthorization"
-const mocks = vi.hoisted(() => ({ readBaseline: vi.fn(), withDoc: vi.fn(), exportBytes: vi.fn(), exportRoot: vi.fn(),
+import type * as Identity from "../domain/identity"
+const mocks = vi.hoisted(() => ({ readBaseline: vi.fn(), withDoc: vi.fn(), readSummary: vi.fn(), exportBytes: vi.fn(), exportRoot: vi.fn(),
+  bootstrap: vi.fn(), readAccess: vi.fn(), workspaceOwner: undefined as ((id: string) => Promise<string>) | undefined,
   commitReceivedWorkspace: vi.fn(), validateAuthorizedWorkspace: vi.fn(), store: undefined as WorkspaceSetStore | undefined }))
+vi.mock("../domain/identity", async original => ({ ...await original<typeof Identity>(), bootstrapIdentity: mocks.bootstrap }))
+vi.mock("../sync/workspaceDocumentWorkerClient", () => ({ readStoredWorkspaceAccess: mocks.readAccess }))
 vi.mock("../sync/changeAuthorization", async original => ({ ...await original<typeof Authorization>(),
   exportAuthorizationBundle: mocks.exportBytes, exportDocumentAuthorizationBundle: mocks.exportRoot,
 }))
@@ -12,37 +16,40 @@ vi.mock("../sync/workspacePeerHistorySourceLoader", () => ({ createLazyWorkspace
 }) }))
 vi.mock("../sync/useDeviceSync", async () => {
   const { ref } = await import("vue")
-  return { useDeviceSync: (options: { workspaceStore: WorkspaceSetStore }) => {
+  return { useDeviceSync: (options: { workspaceStore: WorkspaceSetStore; workspaceOwner(id: string): Promise<string> }) => {
     mocks.store = options.workspaceStore
+    mocks.workspaceOwner = options.workspaceOwner
     return { ownershipRevision: ref(0), deliverBoard: vi.fn(), deliverUnknownBoard: vi.fn() }
   } }
 })
 vi.mock("../state", async () => {
   const { ref } = await import("vue")
   return { useTincanban: () => ({ ready: ref(false), activeWorkspace: { id: "board" }, docVersion: ref(0),
-    availableWorkspaces: ref([]), getCurrentProfile: () => null, withWorkspaceDoc: mocks.withDoc,
+    availableWorkspaces: ref([]), getCurrentProfile: () => null, withWorkspaceDoc: mocks.withDoc, readWorkspaceSummary: mocks.readSummary,
     validateAuthorizedWorkspace: mocks.validateAuthorizedWorkspace, commitReceivedWorkspace: mocks.commitReceivedWorkspace,
     subscribeLocalChanges: () => () => {} }) }
 })
 
 it("Given a known scope during typing publication, when authorization is exported, then read current scoped root metadata without decoding the document again", async () => {
-  const scope = effectScope(), root = { id: "board", ownerPersonId: "genesis-owner", entities: {} }, bundle = { version: 1 }
-  mocks.withDoc.mockImplementation(async (_id, read) => read(root))
+  const scope = effectScope(), root = { id: "board", ownerPersonId: "genesis-owner" }, bundle = { version: 1 }
+  const summary = { ...root, boardId: "board-entity", heads: ["head"] }
+  mocks.readSummary.mockResolvedValue(summary)
   mocks.exportRoot.mockResolvedValue(bundle)
   mocks.exportBytes.mockResolvedValue(bundle)
   mocks.exportRoot.mockClear(); mocks.exportBytes.mockClear(); mocks.withDoc.mockClear()
   try {
     scope.run(() => useAppCore())
     await expect(mocks.store!.readAuthorization!(Uint8Array.of(1), root.id)).resolves.toBe(bundle)
-    expect(mocks.withDoc).toHaveBeenCalledWith(root.id, expect.any(Function))
-    expect(mocks.exportRoot).toHaveBeenCalledWith({ id: root.id, ownerPersonId: root.ownerPersonId })
+    expect(mocks.readSummary).toHaveBeenCalledWith(root.id)
+    expect(mocks.withDoc).not.toHaveBeenCalled()
+    expect(mocks.exportRoot).toHaveBeenCalledWith(summary)
     expect(mocks.exportBytes).not.toHaveBeenCalled()
   } finally { scope.stop() }
 })
 
 it("Given a scoped document resolves to another board, when authorization is exported, then reject before using its authority", async () => {
   const scope = effectScope()
-  mocks.withDoc.mockImplementation(async (_id, read) => read({ id: "different-board", ownerPersonId: "owner" }))
+  mocks.readSummary.mockResolvedValue({ id: "different-board", ownerPersonId: "owner" })
   mocks.exportRoot.mockClear()
   try {
     scope.run(() => useAppCore())
@@ -58,6 +65,24 @@ it("Given a generic byte-only export caller, when no scope ID is supplied, then 
     scope.run(() => useAppCore())
     await expect(mocks.store!.readAuthorization!(bytes)).resolves.toBe(bundle)
     expect(mocks.exportBytes).toHaveBeenCalledWith(bytes)
+  } finally { scope.stop() }
+})
+
+it("Given a failed owner lookup during peer synchronization, when the caller retries, then return the verified owner from the worker", async () => {
+  const scope = effectScope()
+  const profile = { identity: { personId: "person" }, device: { deviceId: "device" }, certificate: {} }
+  mocks.bootstrap.mockResolvedValue(profile)
+  mocks.withDoc.mockClear()
+  mocks.withDoc.mockRejectedValue(new Error("Owner lookup opened the document on the window"))
+  mocks.readAccess.mockReset()
+  mocks.readAccess.mockRejectedValueOnce(new Error("Workspace document worker stopped"))
+    .mockResolvedValueOnce({ role: "editor", ownerPersonId: "current-owner" })
+  try {
+    scope.run(() => useAppCore())
+    await expect(mocks.workspaceOwner!("board")).rejects.toThrow("Workspace document worker stopped")
+    await expect(mocks.workspaceOwner!("board")).resolves.toBe("current-owner")
+    expect(mocks.readAccess.mock.calls).toEqual([["board", profile], ["board", profile]])
+    expect(mocks.withDoc).not.toHaveBeenCalled()
   } finally { scope.stop() }
 })
 vi.mock("../chat/service", () => ({ configureChat: vi.fn(), exportChat: vi.fn(), receiveChat: vi.fn(), subscribeChat: () => () => {} }))

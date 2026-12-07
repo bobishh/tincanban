@@ -6,11 +6,13 @@ import { openWithReplicaContentKeys } from "./replicaContentKeys"
 import { decodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
 import { getPrivateReplicaConfigurations } from "./privateReplicaRepository"
 import { readHistoryBaselineKeyCandidates } from "./historyBaselineReadingKeys"
-import { retainWorkspaceRecoveryArchives } from "./workspaceHistoryRecoveryArchives"
 import { toBase64Url } from "../domain/identity"
 import type { BlindReplicaConfig } from "./blindReplication"
 import type { ArchiveLocatorRoot } from "@meta-uber/mesh-replication/history-archive-locators"
 import { traceStorageRead, type StorageReadTrace } from "../storageReadTrace"
+import type { HistoryRecoveryRecord } from "./historyRecoveryArchive"
+
+export type OfflineRustyHistory = { stageId: string; source: Extract<HistoryRecoveryRecord, { kind: "archive-source" }> }
 
 /** Rebuild the active compact Owner-attested basis before any workspace read. */
 export async function reverifyActiveHistoryForWorkspace(workspaceId: string, owner: string, ensureCurrent: () => void,
@@ -50,9 +52,8 @@ export async function reverifyActiveHistoryForWorkspace(workspaceId: string, own
   throw failure
 }
 
-/** Persist only the authenticated local archive reading key before removing remote delivery access. */
-export async function retainHistoryForReplicaDisconnect(config: BlindReplicaConfig, owner: string,
-  ensureCurrent: () => void): Promise<void> {
+/** Recover the authenticated archive reading key before removing remote delivery access. */
+export async function readOfflineRustyHistory(config: BlindReplicaConfig, ensureCurrent: () => void): Promise<OfflineRustyHistory | undefined> {
   const active = await createReceivedHistoryBaselineRepository(config.workspaceId, ensureCurrent).readActive()
   if (!active || active.peerProofs || active.scopeId !== config.scopeId ||
       active.pinnedStorage.servicePublicKey !== config.servicePublicKey) return
@@ -69,8 +70,8 @@ export async function retainHistoryForReplicaDisconnect(config: BlindReplicaConf
     } finally { verified.free() }
   })
   ensureCurrent()
-  await retainWorkspaceRecoveryArchives(owner, config.workspaceId, active.stageId, [{ kind: "archive-source",
+  return { stageId: active.stageId, source: { kind: "archive-source",
     id: `offline:${active.baselineId}`, workspaceId: config.workspaceId, scopeId: active.scopeId, keyEpoch: active.keyEpoch,
     key: reading.contentKey, signedJson: toBase64Url(active.signedJson), roots: [reading.root],
-    authorityEvidence: { pinnedStorage: structuredClone(active.pinnedStorage) } }], ensureCurrent)
+    authorityEvidence: { pinnedStorage: structuredClone(active.pinnedStorage) } } }
 }

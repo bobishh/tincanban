@@ -20,7 +20,7 @@ export async function connectAdoptedIdentityBoards(app: App, guard: () => void):
   for (const reference of Object.values(root.workspaces)) {
     if (reference.forgotten) continue
     guard()
-    const ownerPersonId = await app.withWorkspaceDoc(reference.workspaceId, document => document.ownerPersonId).catch(() => null)
+    const ownerPersonId = await app.readWorkspaceSummary(reference.workspaceId).then(summary => summary.ownerPersonId, () => null)
     if (!ownerPersonId || ownerPersonId === profile.identity.personId) continue
     if (await app.getWorkspaceRole(reference.workspaceId) !== "owner") continue
     for (const pin of pins) {

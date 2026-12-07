@@ -6,7 +6,8 @@ import { bootstrapIdentity, resetIdentityStorageForTest, signEnvelope } from "..
 import { createWorkspaceDoc } from "../test/boardFixture"
 import type { WorkspaceDocumentV2 } from "../domain/model"
 import { createWorkspaceOwnershipTransfer } from "@meta-uber/mesh-workspace"
-import { admitWorkspaceHistoryRecovery, recoveryProjectionAccess } from "./workspaceHistoryRecoveryAdmission"
+import { admitWorkspaceHistoryRecovery } from "./workspaceHistoryRecoveryAdmission"
+import { recoveryProjectionAccess } from "./workspaceRecoveryAccess"
 import type { WorkspaceRecoveryJournal } from "./workspaceHistoryRecoveryDecode"
 
 beforeAll(async () => {

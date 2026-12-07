@@ -230,7 +230,7 @@ export abstract class DurableMeshCredentials extends DurableMeshBase {
       if (!readAuthorization) throw new Error("Signed board authorization proof is unavailable.")
       const authorization = await readAuthorization(document, workspaceId)
       scopes.push({ workspaceId, document: toBase64Url(document),
-        authorizationBundle: exportWorkspaceProofs(document, authorization) })
+        authorizationBundle: await exportWorkspaceProofs(document, authorization) })
     }
     return scopes
   }
@@ -267,7 +267,7 @@ export abstract class DurableMeshCredentials extends DurableMeshBase {
       if (!readAuthorization) throw new Error("Signed board authorization proof is unavailable.")
       const authorization = await readAuthorization(document, workspaceId)
       scopes.push({ workspaceId, document: toBase64Url(document),
-        authorizationBundle: exportWorkspaceProofs(document, authorization), grant: latest[0]! })
+        authorizationBundle: await exportWorkspaceProofs(document, authorization), grant: latest[0]! })
     }
     return scopes
   }

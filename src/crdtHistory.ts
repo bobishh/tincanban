@@ -3,6 +3,13 @@ import type { WorkspaceDocumentV2 } from "./domain/model"
 
 type Entities = WorkspaceDocumentV2["entities"]
 
+export function activeHistoryDifference(previousHeads: string[],
+  doc: Automerge.Doc<WorkspaceDocumentV2>, heads: string[]) {
+  if (previousHeads.join() === heads.join()) return { activeTailChanges: 0, activeTailBytes: 0 }
+  const changes = Automerge.getChangesSince(doc, previousHeads)
+  return { activeTailChanges: changes.length, activeTailBytes: changes.reduce((total, change) => total + change.byteLength, 0) }
+}
+
 /** Cache only within one read operation, while the owning document remains alive. */
 export function createWorkspaceViewReader(document: Automerge.Doc<WorkspaceDocumentV2>) {
   const views = new Map<string, Automerge.Doc<WorkspaceDocumentV2>>()

@@ -3,6 +3,7 @@ import { connectWorkspaceJoin, type WorkspaceJoinBrowserContext } from "./worksp
 import { createDeviceSyncState } from "./deviceSyncState"
 import type { SyncNode } from "./transport"
 import type * as Iroh from "../iroh"
+import { SigningAuthorityChangedError } from "../domain/signingContext"
 const scenario = vi.hoisted(() => ({ beforeResume: undefined as (() => Promise<void>) | undefined }))
 
 vi.mock("./workspaceSet", () => ({ workspaceSet: () => ({}), liveWorkspaceSetSync: () => ({ publish: async () => {}, close: async () => {} }) }))
@@ -63,4 +64,34 @@ it.each(["request", "resume", "replacement"])("Given guest handoff in %s, When p
       expect(currentWatcher).toBe(replacementWatcher)
     }
   } finally { scenario.beforeResume = undefined; vi.stubGlobal("window", previousWindow); vi.stubGlobal("navigator", previousNavigator) }
+})
+
+it.each([false, true])("Given a signing authority refresh during guest preparation, when the invitation is cancelled %s, then open a stream only for a current request", async cancelled => {
+  const previousWindow = globalThis.window, previousNavigator = globalThis.navigator
+  vi.stubGlobal("window", new EventTarget())
+  vi.stubGlobal("navigator", { onLine: true })
+  const stream = { closeSend: async () => {} }
+  const openStream = vi.fn(async () => stream)
+  const connection = { openStream, close: async () => {} }
+  const node = { endpointId: "guest-node", dial: async () => connection, close: async () => {} } as unknown as SyncNode
+  const profile = { identity: { personId: "guest", displayName: "Guest" } } as never
+  let run = 1, currentNode: SyncNode | undefined
+  const advertise = vi.fn().mockImplementationOnce(async () => {
+    if (cancelled) run++
+    throw new SigningAuthorityChangedError()
+  }).mockResolvedValue([])
+  const context: WorkspaceJoinBrowserContext = {
+    state: createDeviceSyncState(), workspace: {} as never, workspaceStore: {} as never,
+    durableMesh: { startInstanceNode: async () => node, createGuestAdvertisements: advertise,
+      resumeAll: async () => {}, waitUntilListening: async () => {} } as never,
+    transport: { start: async () => node }, getProfile: async () => profile,
+    currentRun: () => run, waitToReconnect: async () => {}, setNode: next => { currentNode = next }, getNode: () => currentNode,
+    setLiveSession: () => {}, setStopWatching: () => {}, clearPairingLocation: () => {},
+  }
+  try {
+    await connectWorkspaceJoin(context, 1, { issuerPersonId: "owner", issuerEndpoint: "host", workspaces: [{ id: "board" }],
+      secret: new Uint8Array(32) } as never)
+    expect(advertise).toHaveBeenCalledTimes(cancelled ? 1 : 2)
+    expect(openStream).toHaveBeenCalledTimes(cancelled ? 0 : 1)
+  } finally { vi.stubGlobal("window", previousWindow); vi.stubGlobal("navigator", previousNavigator) }
 })

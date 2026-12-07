@@ -119,8 +119,8 @@ async function deliverBoard(input: PublicBoardDeliveryInput, captured: DeliveryC
     },
     http: { request: (url, init, diagnosticContext) => fetchBlind(url, { ...init, diagnosticContext }), readJson: readBlindJson },
     ensureSourceCovers: async heads => {
-      const { includesWorkspaceHeads } = await import("../storageCatalog")
-      if (!includesWorkspaceHeads(captured.document, heads)) throw new Error("Synchronize board before public delivery")
+      const { workspaceSourceCovers } = await import("../storageCatalog")
+      if (!await workspaceSourceCovers(captured.document, captured.sourceHeads, heads)) throw new Error("Synchronize board before public delivery")
     },
     sign: async (payload: PublicDeliveryCommand) => {
       const [{ resolveLocalSigningContext }, { signWithContext }] = await Promise.all([

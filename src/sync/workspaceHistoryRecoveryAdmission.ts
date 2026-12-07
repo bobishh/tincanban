@@ -5,7 +5,7 @@ import { captureEncryptedArchiveObject, type EncryptedArchiveObject } from "@met
 import { canonicalizeJson, fromBase64Url, sha256Base64Url, toBase64Url } from "../domain/identity"
 import type { WorkspaceDocumentV2 } from "../domain/model"
 import type { StoredReceivedHistoryBaseline, StoredWorkspaceSnapshot } from "../storageJournal"
-import { validateWorkspaceAuthority, validateWorkspaceCredential, type WorkspaceAuthorityRecord, type WorkspaceMeshCredential } from "./peerStore"
+import type { WorkspaceAuthorityRecord, WorkspaceMeshCredential } from "./peerStore"
 import type { HistoryRecoveryRecord } from "./historyRecoveryArchive"
 import type { WorkspaceRecoveryJournal } from "./workspaceHistoryRecoveryDecode"
 import { restoreWorkspaceRecoveryOriginals } from "./workspaceHistoryRecoveryOriginals"
@@ -33,7 +33,6 @@ export type WorkspaceHistoryRecoveryAdmission = {
   authority: WorkspaceWriteAuthorityEvidence
   scopeAuthoritySnapshot?: unknown
 }
-type OwnerHistoryEntry = { personId: string; publicKey: string; certificates: unknown[] }
 const encoder = new TextEncoder()
 const maximumBytes = 512 * 1024 * 1024
 const recoveryPolicy = WasmStateCore as unknown as {
@@ -62,31 +61,6 @@ type NativeHistoryCandidate = {
 }
 function nativeCandidate(value: WasmVerifiedReceivedHistoryBaseline): NativeHistoryCandidate {
   return value as unknown as NativeHistoryCandidate
-}
-function recoveredOwnerHistory(recovered: WorkspaceWriteAuthorityEvidence, current: WorkspaceAuthorityRecord | WorkspaceMeshCredential | null): OwnerHistoryEntry[] {
-  const identities: OwnerHistoryEntry[] = [recovered.genesisOwner, recovered.currentOwner,
-    ...(current ? [{ personId: current.ownerPersonId, publicKey: current.ownerPublicKey, certificates: current.ownerCertificates }, ...(current.ownerHistory ?? [])] : []),
-    ...recovered.ownershipTransfers.map(value => ({ personId: value.payload.toOwnerPersonId, publicKey: value.payload.toOwnerPublicKey,
-      certificates: value.payload.toOwnerCertificates })),
-    ...recovered.successionClaims.map(value => ({ personId: value.payload.toOwnerPersonId, publicKey: value.payload.toOwnerPublicKey,
-      certificates: value.payload.toOwnerCertificates }))]
-  const owners = new Map<string, OwnerHistoryEntry>()
-  for (const identity of identities) {
-    if (!identity.personId || !identity.publicKey || !Array.isArray(identity.certificates)) throw new Error("Recovered authority identity is malformed")
-    const key = canonicalizeJson([identity.personId, identity.publicKey]), previous = owners.get(key)
-    const certificates = new Map<string, unknown>()
-    for (const certificate of [...(previous?.certificates ?? []), ...identity.certificates]) certificates.set(canonicalizeJson(certificate), certificate)
-    owners.set(key, { personId: identity.personId, publicKey: identity.publicKey,
-      certificates: [...certificates].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0).map(([, certificate]) => certificate) })
-  }
-  return [...owners.values()].filter(owner => owner.personId !== recovered.currentOwner.personId || owner.publicKey !== recovered.currentOwner.publicKey)
-    .sort((left, right) => canonicalizeJson([left.personId, left.publicKey]).localeCompare(canonicalizeJson([right.personId, right.publicKey])))
-}
-
-function recoveredCatalog(authority: WorkspaceWriteAuthorityEvidence) {
-  return { ownershipTransfers: authority.ownershipTransfers, successionClaims: authority.successionClaims,
-    revocations: authority.revocations, deviceRevocations: authority.deviceRevocations.map(value => ({ record: value.record, authority: value.signer })),
-    departures: authority.departures }
 }
 function encodedBytes(value: unknown, maximum: number): Uint8Array {
   if (typeof value !== "string" || value.length > Math.ceil(maximum * 4 / 3)) throw new Error("Recovery archive encoding exceeds its bound")
@@ -339,49 +313,4 @@ function createAdmittedSnapshot(workspaceId: string, original: StoredWorkspaceSn
       causalEvidence: { bytes: raw.slice(), decisions: structuredClone(admission.decisions), authorizationEvidence: structuredClone(admission.authorizationEvidence) },
       ...(basis ? { receivedHistory: { baselineId: nativeCandidate(basis).envelope().payload.baselineId as string, excludedLocalChangeHashes: [] } } : {}) }
   } finally { Automerge.free(projected) }
-}
-
-/** Project freshly admitted control without restoring stale owners or replacing current transport secrets. */
-export function recoveryProjectionAccess(admitted: Pick<WorkspaceHistoryRecoveryAdmission, "authority" | "scopeAuthoritySnapshot"> & {
-  snapshot: Pick<StoredWorkspaceSnapshot, "workspaceId" | "savedAt">
-},
-  currentAuthority: WorkspaceRecoveryCurrentAuthority | null,
-  backupControl: { authority: WorkspaceAuthorityRecord | null; credential: WorkspaceMeshCredential | null },
-  currentCredential?: WorkspaceMeshCredential | null): { authority: WorkspaceAuthorityRecord; credential: WorkspaceMeshCredential | null } {
-  const recovered = structuredClone(admitted.authority), workspaceId = admitted.snapshot.workspaceId
-  const { current, connection, base } = projectionSources(currentAuthority, backupControl, currentCredential)
-  assertProjectionWorkspace(workspaceId, base, connection)
-  const ownerHistory = recoveredOwnerHistory(recovered, current)
-  const catalog = recoveredCatalog(recovered)
-  const authority: WorkspaceAuthorityRecord = { version: 1, workspaceId, genesisOwnerPersonId: recovered.genesisOwner.personId,
-    ownerPersonId: recovered.currentOwner.personId, ownerPublicKey: recovered.currentOwner.publicKey,
-    ownerCertificates: structuredClone(recovered.currentOwner.certificates), ownerHistory, epoch: recovered.currentEpoch,
-    updatedAt: base?.updatedAt ?? admitted.snapshot.savedAt, catalog,
-    ...(base?.localGrant ? { localGrant: structuredClone(base.localGrant) } : {}),
-    ...(admitted.scopeAuthoritySnapshot ? { scopeAuthoritySnapshot: structuredClone(admitted.scopeAuthoritySnapshot) as WorkspaceAuthorityRecord["scopeAuthoritySnapshot"] } : {}) }
-  validateProjectedAuthority(authority)
-  const credential: WorkspaceMeshCredential | null = connection ? { ...structuredClone(authority), transportSecret: connection.transportSecret } : null
-  if (credential) validateWorkspaceCredential(credential)
-  return { authority, credential }
-}
-function projectionSources(currentAuthority: WorkspaceRecoveryCurrentAuthority | null,
-  backupControl: { authority: WorkspaceAuthorityRecord | null; credential: WorkspaceMeshCredential | null },
-  currentCredential?: WorkspaceMeshCredential | null) {
-  const current = currentAuthority && !("genesisOwner" in currentAuthority) ? structuredClone(currentAuthority) : null
-  const backup = structuredClone(backupControl), connection = structuredClone(currentCredential ?? backup.credential)
-  return { current, connection, base: current ?? backup.authority ?? connection }
-}
-function assertProjectionWorkspace(workspaceId: string, base: WorkspaceAuthorityRecord | WorkspaceMeshCredential | null,
-  connection: WorkspaceMeshCredential | null): void {
-  if (base && base.workspaceId !== workspaceId || connection && connection.workspaceId !== workspaceId) throw new Error("Recovery access projection targets another workspace")
-}
-function validateProjectedAuthority(authority: WorkspaceAuthorityRecord): void {
-  validateWorkspaceAuthority(authority)
-  if (recoveryPolicy.hasAuthorityConflict(authority)) throw new Error("Recovered access projection contains conflicting signed authority")
-  const snapshot = authority.scopeAuthoritySnapshot
-  if (!snapshot) return
-  const scope = recoveryPolicy.validateScopeAuthority(snapshot, 0)
-  if (scope.controller.personId !== authority.ownerPersonId || scope.controller.publicKey !== authority.ownerPublicKey) {
-    throw new Error("Recovered signed scope does not retain the current Owner")
-  }
 }

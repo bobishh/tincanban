@@ -65,7 +65,7 @@ async function fixture() {
   await writeLocal(freezeKey, JSON.stringify(freeze))
   await writeLocal(journalKey, JSON.stringify(journal))
   const app = { getCurrentProfile: () => profile,
-    readWorkspaceDoc: async () => ({ id: config.workspaceId, ownerPersonId: owner }) }
+    readWorkspaceSummary: async () => ({ id: config.workspaceId, ownerPersonId: owner }) }
   network.snapshot.mockImplementation(async selected => {
     await persistPrivateReplicaProgress(owner, { ...selected, lastUploaded: key(20) })
   })

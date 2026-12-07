@@ -1,6 +1,6 @@
 import { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { toBase64Url } from "../domain/identity"
-import { capturePeerHistoryBaselineDescriptor, type PeerHistoryBaselineDescriptor } from "./workspaceSetHistory"
+import { capturePeerHistoryBaselineDescriptor, type PeerHistoryBaselineDescriptor, type VerifiedHistoryAncestor } from "./workspaceSetHistory"
 import type { WorkspaceSetStore } from "./workspaceSet"
 
 function same(left: PeerHistoryBaselineDescriptor, right: PeerHistoryBaselineDescriptor) {
@@ -48,13 +48,18 @@ export class EnrollmentHistorySelection {
   async authorizeAncestor(basis: WasmVerifiedReceivedHistoryBaseline) {
     if (!(basis instanceof WasmVerifiedReceivedHistoryBaseline)) throw new Error("Enrollment ancestor requires a Native-verified child")
     const payload = (basis.envelope() as { payload: { workspaceId: string; baselineId: string; previousBaselineId?: unknown } }).payload
-    const descriptor = await this.read(payload.workspaceId, payload.baselineId)
-    if (!descriptor || descriptor.signedJson !== toBase64Url(basis.originalJson())) throw new Error("Verified enrollment child differs from its local source")
     const id = payload.previousBaselineId
     if (id === undefined || id === null) return
-    if (typeof id !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(id) || id === payload.baselineId) throw new Error("Verified enrollment ancestor is malformed")
-    const allowed = this.permitted.get(payload.workspaceId) ?? new Set<string>()
+    if (typeof id !== "string") throw new Error("Verified enrollment ancestor is malformed")
+    await this.authorizeVerifiedAncestor({ ...payload, previousBaselineId: id, signedJson: basis.originalJson() })
+  }
+
+  async authorizeVerifiedAncestor({ workspaceId, baselineId, previousBaselineId: id, signedJson }: VerifiedHistoryAncestor) {
+    const descriptor = await this.read(workspaceId, baselineId)
+    if (!descriptor || descriptor.signedJson !== toBase64Url(signedJson)) throw new Error("Verified enrollment child differs from its local source")
+    if (!/^[A-Za-z0-9_-]{43}$/.test(id) || id === baselineId) throw new Error("Verified enrollment ancestor is malformed")
+    const allowed = this.permitted.get(workspaceId) ?? new Set<string>()
     if (allowed.size >= 256 && !allowed.has(id)) throw new Error("Enrollment history lineage exceeds its bound")
-    allowed.add(id); this.permitted.set(payload.workspaceId, allowed)
+    allowed.add(id); this.permitted.set(workspaceId, allowed)
   }
 }

@@ -1,6 +1,6 @@
 import { computed, onScopeDispose, ref, watch, type Ref } from "vue"
 import { identityNameIsProvided } from "../domain/identityNameChoice"
-import { memberAvatarData, memberProfileEntityId } from "../domain/avatarData"
+import { memberAvatarData, memberProfileData } from "../domain/avatarData"
 import { defaultStorage } from "../storage"
 import { parseIdentityPhoto, saveIdentityPhoto, type IdentityPhoto } from "./identityPhoto"
 import type { PersonalRootDocumentV1 } from "../domain/model"
@@ -34,20 +34,25 @@ async function readProfileChoices(root: PersonalRootDocumentV1, ownerIsCurrent: 
   return { name, picture, revision, nameProvided, storedPhoto: profileRoot.photo }
 }
 
+async function readProjectedPhoto(workspace: ReturnType<typeof useTincanban>, workspaceId: string, personId: string) {
+  const active = workspace.getActiveDoc()
+  if (active?.id === workspaceId) return memberProfileData(active, personId)
+  if (typeof window === "undefined") {
+    return workspace.withWorkspaceDoc(workspaceId, doc => memberProfileData(doc, personId))
+  }
+  const { readStoredMemberProfileData } = await import("../sync/workspaceDocumentWorkerClient")
+  return readStoredMemberProfileData(workspaceId, personId)
+}
+
 function photoProjector(workspace: ReturnType<typeof useTincanban>, isOwnerCurrent: (ownerId: string) => boolean,
   canProject: () => boolean, setNotice: (value: string) => void) {
   async function projectOne(workspaceId: string, value: IdentityPhoto, ownerId: string): Promise<"complete" | "failed" | "stale"> {
     if (!isOwnerCurrent(ownerId) || !canProject()) return "stale"
     try {
-      const matches = await workspace.withWorkspaceDoc(workspaceId, doc => {
-        if (!isOwnerCurrent(ownerId) || !canProject()) return false
-        const entity = doc.entities[memberProfileEntityId(ownerId)]
-        if (entity?.kind !== "member_profile") return false
-        const projected = parseIdentityPhoto(JSON.parse(entity.data))
-        return entity.data === JSON.stringify(value) || projected?.avatarData === value.avatarData
-      })
+      const data = await readProjectedPhoto(workspace, workspaceId, ownerId)
       if (!isOwnerCurrent(ownerId) || !canProject()) return "stale"
-      if (matches) return "complete"
+      const projected = data === null ? undefined : parseIdentityPhoto(JSON.parse(data))
+      if (data === JSON.stringify(value) || projected?.avatarData === value.avatarData) return "complete"
       await workspace.executeWorkspaceCommandAsync(workspaceId, { kind: "setMemberAvatar", ...value })
       return isOwnerCurrent(ownerId) ? "complete" : "stale"
     } catch { return isOwnerCurrent(ownerId) ? "failed" : "stale" }
@@ -81,8 +86,9 @@ async function readOwnerProfilePhoto(workspace: ReturnType<typeof useTincanban>,
     if (!ownerIsCurrent(ownerId)) return undefined
     if (root?.identity.personId !== ownerId) return undefined
     stage = "workspace-photo-read"
-    const entity = workspace.getActiveDoc()?.entities[memberProfileEntityId(ownerId)]
-    const incoming = entity?.kind === "member_profile" ? parseIdentityPhoto(JSON.parse(entity.data)) : undefined
+    const active = workspace.getActiveDoc()
+    const data = active && memberProfileData(active, ownerId)
+    const incoming = data == null ? undefined : parseIdentityPhoto(JSON.parse(data))
     stage = "identity-profile-history-read"
     const { conflicted, storedPhoto } = await updateProfileChoices(root, ownerId)
     const stored = parseIdentityPhoto(storedPhoto)
@@ -209,9 +215,10 @@ export function useMemberAvatars(workspace: ReturnType<typeof useTincanban>, con
   const stop = watch(() => {
     void workspace.docVersion.value
     const doc = workspace.getActiveDoc()
-    const entity = doc?.entities[memberProfileEntityId(personId() ?? "")]
+    const owner = personId() ?? ""
+    const data = doc && memberProfileData(doc, owner)
     const workspaceIds = workspace.availableWorkspaces.value.map(item => item.id).sort().join(",")
-    return `${workspace.ready.value}:${contextReady?.value ?? true}:${personId() ?? ""}:${doc?.id ?? ""}:${workspaceIds}:${entity?.kind === "member_profile" ? entity.data : ""}`
+    return `${workspace.ready.value}:${contextReady?.value ?? true}:${owner}:${doc?.id ?? ""}:${workspaceIds}:${data ?? ""}`
   }, () => { void serial(reconcilePhoto) }, { immediate: true })
   const unsubscribe = subscribeIdentityDevicePreferences(owner => {
     if (disposed || owner !== personId()) return

@@ -2,12 +2,12 @@
 import { computed, ref } from "vue"
 import DialogWindow from "./DialogWindow.vue"
 import type { LocalProfile } from "../domain/identity"
-import { hasEntityKind, type WorkspaceDocumentV2 } from "../domain/model"
 import type { BlindReplicationController } from "../app/blindReplication"
 import { parseRustyStatusRequest, assertRustyStatusRequest, createRustyStatusReply, type RustyStatusRequest } from "../app/rustyStatusHandoff"
 
 const props = defineProps<{ workspaceId: string; ready: boolean; profile: () => LocalProfile | null;
-  boards: { id: string; title: string }[]; readWorkspaceDoc: (id: string) => Promise<WorkspaceDocumentV2>; controller: BlindReplicationController }>()
+  boards: { id: string; title: string }[]; readWorkspaceSummary: (id: string) => Promise<{ id: string; boardId: string | null }>;
+  controller: BlindReplicationController }>()
 const emit = defineEmits<{ close: [] }>()
 const request = ref<RustyStatusRequest>()
 const error = ref("")
@@ -49,10 +49,9 @@ async function approve() {
     let checkedStatuses: typeof props.controller.statuses.value = {}
     await props.controller.syncNow(() => { checkedStatuses = props.controller.statuses.value })
     const boards = await Promise.all(props.boards.filter(board => selectedIds.has(board.id)).map(async entry => {
-      const doc = await props.readWorkspaceDoc(entry.id)
-      const board = Object.values(doc.entities).find(entity => hasEntityKind(entity, "board"))
-      if (doc.id !== entry.id || !board) throw new Error("The board address is unavailable. Open this board in Tincanban and retry.")
-      return { ...entry, boardId: board.id }
+      const summary = await props.readWorkspaceSummary(entry.id)
+      if (summary.id !== entry.id || !summary.boardId) throw new Error("The board address is unavailable. Open this board in Tincanban and retry.")
+      return { ...entry, boardId: summary.boardId }
     }))
     ensureCurrent()
     const reply = createRustyStatusReply(expected, props.controller.configs.value,

@@ -1,4 +1,5 @@
 import * as Automerge from "@automerge/automerge/slim"
+import * as crdtHistory from "./crdtHistory"
 import type {
   TransactionReceipt,
   ChangeProof,
@@ -17,7 +18,6 @@ import { forgetWorkspaceInRoot } from "./domain/personalRoot"
 import { PersonalRootMapStore } from "./storagePersonalRoot"
 import { StorageTransactionAccess, type LoadedWorkspaceDocument } from "./storageTransactionAccess"
 import {
-  activeHistoryDifference,
   persistWorkspaceInIndexedDb,
   persistWorkspaceLocally,
   WorkspaceRevisionConflict,
@@ -58,7 +58,7 @@ export function setStorageFailureHookForTest(active: boolean) {
   testStorageFailureHook = active
 }
 
-function checkStorageFailureHook() {
+export function checkStorageFailureHook() {
   if (testStorageFailureHook) {
     throw new Error("Storage failure injected")
   }
@@ -196,11 +196,13 @@ export class WorkspaceStorage extends StorageTransactionAccess {
     expectedBasis: WorkspaceRevisionBasis,
     compactChangeHashes: string[] = [],
     ensureContextCurrent: () => void,
+    beforeWrite?: () => Promise<void>,
   ): Promise<{ proofChanged: boolean; causalChanged: boolean }> {
     checkStorageFailureHook()
     await this.assertWorkspaceDataWritable(workspaceId)
     const prepared = await this.prepareWorkspaceCommit(workspaceId, doc, bytes, authorizations, command,
       causalEvidence, onPhase, expectedBasis, ensureContextCurrent)
+    if (beforeWrite) await beforeWrite()
     if (this.workspaceCommitUnchanged(prepared.committed, prepared.snapshot,
       prepared.savedCommand ? undefined : command, compactChangeHashes, prepared.causalChanged,
       prepared.checkpointChanged, prepared.incomingProofChanged)) {
@@ -250,7 +252,7 @@ export class WorkspaceStorage extends StorageTransactionAccess {
   private async measureHistoryTail(previous: StoredWorkspaceSnapshot | undefined, doc: Automerge.Doc<WorkspaceDocumentV2>,
     snapshot: StoredWorkspaceSnapshot) {
     if (!previous || previous.heads.join() === snapshot.heads.join()) return { activeTailChanges: 0, activeTailBytes: 0 }
-    if (typeof window === "undefined") return activeHistoryDifference(previous, doc, snapshot.heads)
+    if (typeof window === "undefined") return crdtHistory.activeHistoryDifference(previous.heads, doc, snapshot.heads)
     const { inspectDocument } = await import("./sync/workspaceDocumentWorkerClient")
     return inspectDocument({ kind: "history-difference", bytes: snapshot.bytes, workspaceId: snapshot.workspaceId,
       heads: snapshot.heads, previousHeads: previous.heads })
@@ -309,12 +311,26 @@ export class WorkspaceStorage extends StorageTransactionAccess {
   async loadWorkspaceDoc(
     workspaceId: string, reusable?: Automerge.Doc<WorkspaceDocumentV2>, trace?: StorageReadTrace,
   ): Promise<LoadedWorkspaceDocument | null> {
-    const admitted = await traceStorageRead(trace, "admitted-snapshot", () => this.loadAdmittedDocument(workspaceId, reusable))
-    if (admitted) return admitted
-    await traceStorageRead(trace, "received-history", () => this.ensureReceivedHistory(workspaceId, trace))
-    const incremental = await traceStorageRead(trace, "delta-document", () => this.delta.loadDocument(workspaceId, reusable))
-    if (incremental && !incremental.frontier.invalidated) return { doc: incremental.doc, heads: incremental.heads }
-    return this.loadJournalProjection(workspaceId, reusable, trace, incremental)
+    if (typeof window === "undefined") {
+      const warm = await traceStorageRead(trace, "warm-document", () => this.loadWarmAdmittedDocument(workspaceId))
+      return warm ?? this.loadColdNativeDocument(workspaceId, reusable, trace)
+    }
+    throw new Error("Native workspace reads require a workspace worker")
+  }
+
+  private async loadColdNativeDocument(workspaceId: string, reusable?: Automerge.Doc<WorkspaceDocumentV2>, trace?: StorageReadTrace) {
+    if (typeof window === "undefined") {
+      const admitted = await traceStorageRead(trace, "admitted-snapshot", () => this.loadAdmittedDocument(workspaceId, reusable))
+      if (admitted) return admitted
+      await traceStorageRead(trace, "received-history", () => this.ensureReceivedHistory(workspaceId, trace))
+      const incremental = await traceStorageRead(trace, "delta-document", () => this.delta.loadDocument(workspaceId, reusable))
+      if (incremental && !incremental.frontier.invalidated) {
+        const { doc, heads, ...verifiedDelta } = incremental
+        return { doc, heads, verifiedDelta, receivedHistoryBaselineId: verifiedDelta.basis.receivedHistory?.baselineId } satisfies LoadedWorkspaceDocument
+      }
+      return this.loadJournalProjection(workspaceId, reusable, trace, incremental)
+    }
+    throw new Error("Cold workspace restoration requires a worker")
   }
 
   private async loadJournalProjection(workspaceId: string, reusable?: Automerge.Doc<WorkspaceDocumentV2>, trace?: StorageReadTrace,
@@ -335,31 +351,36 @@ export class WorkspaceStorage extends StorageTransactionAccess {
       { changeCount: changes.length, bytes: changes.reduce((total, change) => total + change.bytes.byteLength, 0) })
       const heads = Automerge.getHeads(doc).sort()
       this.rememberDocument(workspaceId, doc)
-      return { doc, heads }
+      return { doc, heads, receivedHistoryBaselineId: snapshot?.receivedHistory?.baselineId }
     } catch (error) {
       if (doc) try { Automerge.free(doc) } catch { /* Preserve the read error if the native instance already failed. */ }
       throw error
     }
   }
 
-  private async loadAdmittedDocument(workspaceId: string, reusable?: Automerge.Doc<WorkspaceDocumentV2>):
+  private async loadWarmAdmittedDocument(workspaceId: string):
     Promise<LoadedWorkspaceDocument | undefined> {
     const warm = await this.delta.loadWarmDocument(workspaceId)
     if (warm) {
       this.rememberDocument(workspaceId)
-      const { doc, heads, frontier } = warm
+      const { doc, heads, ...verifiedDelta } = warm
+      const { frontier } = verifiedDelta
       try {
         const saved = typeof indexedDB === "undefined" ? undefined : await this.readRevisionRecord(workspaceId)
         const admission = saved?.startupAdmission
         const startupAdmission = admission && admission.basisHash === frontier.basisHash &&
           Array.isArray(admission.heads) && admission.heads.join() === heads.join()
           ? { ...admission, revision: saved!.revision } : undefined
-        return { doc, heads, startupAdmission }
+        return { doc, heads, startupAdmission, verifiedDelta }
       } catch (error) {
         Automerge.free(doc)
         throw error
       }
     }
+  }
+
+  private async loadAdmittedDocument(workspaceId: string, reusable?: Automerge.Doc<WorkspaceDocumentV2>):
+    Promise<LoadedWorkspaceDocument | undefined> {
     const admitted = await (await this.delta.journal()).readAdmittedProjection(workspaceId)
     if (!admitted) return
     const { basis, delta, startupAdmission } = admitted
@@ -372,7 +393,7 @@ export class WorkspaceStorage extends StorageTransactionAccess {
       this.delta.remember(delta, doc)
       this.rememberDocument(workspaceId)
     } else this.rememberDocument(workspaceId, doc)
-    return { doc, heads: startupAdmission.heads, startupAdmission }
+    return { doc, heads: startupAdmission.heads, startupAdmission, verifiedDelta: delta }
   }
 
   async readWorkspaceOwner(workspaceId: string): Promise<string | undefined> {
@@ -397,16 +418,19 @@ export class WorkspaceStorage extends StorageTransactionAccess {
     workspaceId: string,
     doc: Automerge.Doc<WorkspaceDocumentV2>
   ): Promise<void> {
-    checkStorageFailureHook()
-    const includedHashes = Automerge.getChangesMetaSince(doc, []).map(change => change.hash)
-    await this.withWorkspaceTransaction(workspaceId, async context => {
-      const current = await context.loadWorkspaceDoc()
-      if (!current) throw new Error("Workspace not found")
-      try {
-        if (current.heads.join() !== Automerge.getHeads(doc).sort().join()) throw new WorkspaceRevisionConflict()
-        await context.commitWorkspace(current.doc, Automerge.save(current.doc), [], undefined, undefined, undefined, includedHashes)
-      } finally { Automerge.free(current.doc) }
-    })
+    if (typeof window === "undefined") {
+      checkStorageFailureHook()
+      const includedHashes = Automerge.getChangesMetaSince(doc, []).map(change => change.hash)
+      return this.withWorkspaceTransaction(workspaceId, async context => {
+        const current = await context.loadWorkspaceDoc()
+        if (!current) throw new Error("Workspace not found")
+        try {
+          if (current.heads.join() !== Automerge.getHeads(doc).sort().join()) throw new WorkspaceRevisionConflict()
+          await context.commitWorkspace(current.doc, Automerge.save(current.doc), [], undefined, undefined, undefined, includedHashes)
+        } finally { Automerge.free(current.doc) }
+      })
+    }
+    throw new Error("Native workspace compaction requires a worker")
   }
 
   async listChanges(workspaceId: string): Promise<StoredChange[]> {
@@ -481,3 +505,14 @@ export class WorkspaceStorage extends StorageTransactionAccess {
 }
 
 export const defaultStorage = new WorkspaceStorage()
+
+/** Worker operations bind the personal catalog to the profile captured by the caller. */
+export class WorkspaceIdentityStorage extends WorkspaceStorage {
+  constructor(private readonly personId?: string) { super() }
+
+  override loadPersonalRoot(rootId?: string) {
+    if (rootId) return super.loadPersonalRoot(rootId)
+    if (!this.personId) throw new Error("Identity is unavailable for workspace storage")
+    return this.loadPersonalRootForIdentity(this.personId)
+  }
+}

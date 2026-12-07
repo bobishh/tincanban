@@ -22,9 +22,9 @@ export type CommandSigningContext = (purpose: "actor-binding" | "change-proof",
 
 export async function executeCommand(
   doc: Automerge.Doc<WorkspaceDocumentV2>, command: Command, profile: LocalProfile, actorId?: string,
-  authorityGrantHash?: string, signingContext?: CommandSigningContext,
+  authorityGrantHash?: string, signingContext?: CommandSigningContext, transactionId?: string,
 ): Promise<ExecuteResult> {
-  return executeCommandInternal(doc, command, profile, true, actorId, authorityGrantHash, signingContext)
+  return executeCommandInternal(doc, command, profile, true, actorId, authorityGrantHash, signingContext, transactionId)
 }
 
 /** Consumes a private document handle. Caller must release it once, including on failure. */
@@ -37,7 +37,8 @@ export async function executeOwnedCommand(
 }
 
 async function executeCommandInternal(doc: Automerge.Doc<WorkspaceDocumentV2>, command: Command, profile: LocalProfile,
-  copy: boolean, actorId?: string, authorityGrantHash?: string, signingContext?: CommandSigningContext): Promise<ExecuteResult> {
+  copy: boolean, actorId?: string, authorityGrantHash?: string, signingContext?: CommandSigningContext,
+  transactionId: string = crypto.randomUUID()): Promise<ExecuteResult> {
   if (command.kind === "recordApplicationSource" || command.kind === "createItemWithApplicationSource") {
     try {
       command = structuredClone(command)
@@ -45,7 +46,6 @@ async function executeCommandInternal(doc: Automerge.Doc<WorkspaceDocumentV2>, c
     }
     catch (error) { return err("invalid_input", error instanceof Error ? error.message : "Invalid application source") }
   }
-  const transactionId = crypto.randomUUID()
   const beforeHeads = Automerge.getHeads(doc).sort()
   const nowIso = new Date().toISOString()
   const prepared = command.kind === "setCardLayout"
@@ -77,13 +77,12 @@ export async function executeReviewedWorkspaceChange(
   patch: { root: Partial<Pick<WorkspaceDocumentV2, "title" | "archivedAt" | "migration" | "leads" | "documents" | "templates" | "artifacts">>;
     entities: Array<{ id: string; value?: WorkspaceEntity | null; changes?: Record<string, unknown>; removedKeys?: string[] }> },
   profile: LocalProfile, authorityGrantHash?: string,
-  signingContext?: CommandSigningContext,
+  signingContext?: CommandSigningContext, transactionId: string = crypto.randomUUID(),
 ): Promise<ExecuteResult> {
   if (patch.entities.some(change => doc.entities[change.id]?.kind === "application_source" ||
     change.id.startsWith("application-source:") && Boolean(doc.entities[change.id]))) {
     return err("permission_denied", "Application source records are immutable")
   }
-  const transactionId = crypto.randomUUID()
   const beforeHeads = Automerge.getHeads(doc).sort()
   const changedEntityIds = patch.entities.map(change => change.id).sort()
   const metadata = { ...commandMetadata(transactionId, "reviewQuarantinedChange", changedEntityIds, profile, authorityGrantHash),

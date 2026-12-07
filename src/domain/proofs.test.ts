@@ -8,8 +8,10 @@ import {
   bootstrapIdentity,
   resetIdentityStorageForTest,
   sha256Base64Url,
+  toBase64Url,
 } from "./identity"
 import {
+  certHashDefault,
   validateCertificateChain,
   createDelegatedCertificate,
   createWorkspaceGenesis,
@@ -78,6 +80,26 @@ describe("Cryptographic proofs, authority, and certificate chains (Requirement 2
         .toEqual([alpha.certificate.payload.deviceId, beta.certificate.payload.deviceId].sort())
       expect((await reopened.listGrants()).map(value => value.payload.grantId).sort())
         .toEqual([alphaGrant.payload.grantId, betaGrant.payload.grantId].sort())
+    } finally { await deleteLocal(key) }
+  })
+
+  it("Given a worker with a warm proof store, when enrollment saves a delegated signer's issuer in another realm, then resolve the new chain", async () => {
+    const key = "tincanban.v1.proof_store"
+    await deleteLocal(key)
+    try {
+      const owner = await bootstrapIdentity("Owner")
+      const workerStore = new ProofStore()
+      expect(await workerStore.listCertificates()).toEqual([])
+      const { publicKey } = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]) as CryptoKeyPair
+      const rawKey = new Uint8Array(await crypto.subtle.exportKey("raw", publicKey))
+      const issuerHash = await certHashDefault(owner.certificate)
+      const leaf = await createDelegatedCertificate(owner.privateKeys.devicePrivateKey, owner.device.deviceId,
+        owner.identity.personId, await sha256Base64Url(rawKey), toBase64Url(rawKey), issuerHash)
+      await new ProofStore().putCertificate(issuerHash, owner.certificate)
+
+      const certificates = await workerStore.listCertificates(leaf)
+      expect((await validateCertificateChain(leaf, owner.identity.publicKey, certificates)).ok).toBe(true)
+      expect(await workerStore.listCertificates()).toEqual(certificates)
     } finally { await deleteLocal(key) }
   })
 

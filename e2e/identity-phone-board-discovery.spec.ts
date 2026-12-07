@@ -640,16 +640,13 @@ function attribute(record: LogRecord, key: string): unknown {
 
 async function retainedBoardAccess(page: Page, workspaceId: string) {
   return page.evaluate(async id => {
-    const { defaultStorage } = await import("/src/storage.ts")
     const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-    const { workspaceRole } = await import("/src/sync/changeAuthorization.ts")
-    const A = await import("/@id/@automerge/automerge/slim")
-    const saved = await defaultStorage.loadWorkspaceDoc(id)
+    const { readStoredWorkspaceAccess } = await import("/src/sync/workspaceDocumentWorkerClient.ts")
+    const { readFixtureWorkspace } = await import("/e2e/support/nativeDocument.ts")
+    const saved = await readFixtureWorkspace(id)
     if (!saved) return null
-    try {
-      return { workspaceId: saved.doc.id, ownerPersonId: saved.doc.ownerPersonId,
-        role: await workspaceRole(saved.doc, await bootstrapIdentity()) }
-    } finally { A.free(saved.doc) }
+    return { workspaceId: saved.doc.id, ownerPersonId: saved.doc.ownerPersonId,
+      role: (await readStoredWorkspaceAccess(id, await bootstrapIdentity()))?.role }
   }, workspaceId)
 }
 

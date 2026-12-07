@@ -22,6 +22,7 @@ export type ScopeRequestBody = { scopeId: number } & (
   | { kind: "create"; workspaceId: string; secret: string }
   | { kind: "call"; method: ScopeMethod; args: unknown[] }
   | { kind: "validate"; workspaceId: string; document: Uint8Array }
+  | { kind: "authorization-export"; document: Uint8Array; authorization: unknown }
   | { kind: "free" }
 )
 export type ScopeRequest = ScopeRequestBody & { id: number }

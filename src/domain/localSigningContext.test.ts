@@ -37,7 +37,7 @@ it("Given identity changes after preparation, when signing, then reject the old 
   await expect(signWithContext(context, { kind: "owner-request", scopeId: "scope" })).rejects.toThrow(/changed|identity/)
 })
 
-it("Given another tab replaces the durable profile while this tab keeps its SDK cache, when resolving a signer, then reject the stale profile", async () => {
+it("Given a worker caches the previous identity, when storage adopts a new profile, then only the stored profile can sign", async () => {
   const values = new Map<string, string>()
   const otherTab = new BrowserIdentityStore({
     storageKey: "other-tab-profile",
@@ -48,13 +48,15 @@ it("Given another tab replaces the durable profile while this tab keeps its SDK 
       removeItem: key => { values.delete(key) },
     },
   })
-  await otherTab.bootstrap("Other device identity")
+  const replacementProfile = await otherTab.bootstrap("Other device identity") as LocalProfile
   const replacement = values.get("other-tab-profile")
   if (!replacement) throw new Error("Test identity was not persisted")
   await writeLocal("tincanban.local_profile.v1", replacement)
 
   await expect(resolveLocalSigningContext(profile, "owner-request", { scopeId: "scope" }))
     .rejects.toThrow(/saved identity.*changed/i)
+  const current = await resolveLocalSigningContext(replacementProfile, "owner-request", { scopeId: "scope" })
+  expect(current.personId).toBe(replacementProfile.identity.personId)
 })
 
 it("Given durable identity storage is absent or malformed, when resolving a signer, then fail closed without replacing it", async () => {

@@ -1,10 +1,11 @@
+import { workspaceEditorHeads, workspaceEditorOperationCount } from "../workspaceEditorDocument"
 import { createDeviceAccessRefresh } from "./privateDeviceAccessRefresh"
 import { createReplicationState, clearReplicationSessionState, reportDeviceSyncProblem, type PrivateReplicationState } from "./privateReplicationState"
 import { createPrivateReplicationActions } from "./privateReplicationActions"
 import { createPrivateReplicaUserActions } from "./privateReplicaUserActions"
 import { startPrivateReplicationTriggers } from "./privateReplicationTriggers"
 import { computed, onBeforeUnmount, shallowRef, watch, type Ref } from "vue"
-import { getHeads, stats, type Doc } from "@automerge/automerge/slim"
+import type { Doc } from "@automerge/automerge/slim"
 import { inspectHistoryPressure } from "./peerHistoryArchiveClient"
 import type { useTincanban } from "../state"
 import { subscribeIdentityDevicePreferences } from "./identityDevicePreferenceEvents"
@@ -169,12 +170,11 @@ function createActiveHistoryCompaction(input: { workspaceId: () => string; archi
   }
   async function hasOperationPressure(workspaceId: string, baselineId: string | null): Promise<boolean> {
     const doc = input.activeDocument()
-    // Automerge stats reads counters from the open handle without traversing history.
-    if (doc?.id !== workspaceId || stats(doc).numOps < activeHistoryOperationLimit) return false
+    if (doc?.id !== workspaceId || workspaceEditorOperationCount(doc) < activeHistoryOperationLimit) return false
     const prior = operationPressure.get(doc)
     const inspection = prior?.baselineId === baselineId ? prior : {
       baselineId,
-      exceedsLimit: inspectHistoryPressure({ workspaceId, heads: getHeads(doc).sort(), baselineId,
+      exceedsLimit: inspectHistoryPressure({ workspaceId, heads: workspaceEditorHeads(doc).sort(), baselineId,
         operationLimit: activeHistoryOperationLimit }).then(result => {
         if (result === "stale" && operationPressure.get(doc) === inspection) operationPressure.delete(doc)
         return result === "above-limit"

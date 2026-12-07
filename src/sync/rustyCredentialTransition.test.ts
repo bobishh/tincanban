@@ -29,7 +29,7 @@ it("Given an incompatible automation, when starting device removal, then fail be
   vi.spyOn(await import("./workspaceReplicaWorkers"), "discoverWorkspaceReplicaWorkers")
     .mockRejectedValue(new Error("Automation uses another storage epoch"))
   const app = { getCurrentProfile: () => profile,
-    readWorkspaceDoc: async () => ({ id: config.workspaceId, ownerPersonId: profile.identity.personId }),
+    readWorkspaceSummary: async () => ({ id: config.workspaceId, ownerPersonId: profile.identity.personId }),
   }
   const { revokeRustyIdentityDevice } = await import("./rustyCredentialTransition")
   await expect(revokeRustyIdentityDevice(app as never, config.origin, "removed-device", () => {}))

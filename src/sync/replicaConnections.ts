@@ -10,7 +10,7 @@ import type { LocalProfile } from "../domain/identity"
 import { assertReplicaCredentialsUnfrozen } from "./replicaCredentialFreeze"
 import { requireIdentityAuthorityView } from "./identityAuthorityStore"
 import { readIdentityRustyServicePin } from "./identityRustyServiceCatalog"
-import { retainHistoryForReplicaDisconnect } from "./historyBaselineStartup"
+import { retainHistoryForReplicaDisconnect } from "./peerHistoryArchiveClient"
 import { registerLocalWorkspaceOwners } from "./localWorkspaceOwnerRegistration"
 
 /** Board setup is separate from the loop that schedules workspace and private identity replicas. */

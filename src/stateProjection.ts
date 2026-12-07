@@ -1,5 +1,6 @@
 import { hasEntityKind } from "./domain/model"
 import type * as Automerge from "@automerge/automerge/slim";
+import type { Preset } from "./domain/seeds"
 import { isEntityVisible } from "./domain/ancestry";
 import { archivedItemsForBoard, isArchiveColumn } from "./domain/archive";
 import {
@@ -86,9 +87,9 @@ function projectArtifacts(doc: Automerge.Doc<WorkspaceDocumentV2>): Artifact[] {
     }));
 }
 
-export function projectWorkspace(
-  doc: Automerge.Doc<WorkspaceDocumentV2>,
-): Workspace {
+export type WorkspaceView = { meta: { id: string; title: string; presetKey: Preset }; workspace: Workspace }
+
+export function projectWorkspaceView(doc: Automerge.Doc<WorkspaceDocumentV2>): WorkspaceView {
   const board = Object.values(doc.entities).find(
     (entity): entity is Board => hasEntityKind(entity, "board"),
   );
@@ -102,10 +103,10 @@ export function projectWorkspace(
         isItem(entity) && (isEntityVisible(doc.entities, entity.id) || archivedIds.has(entity.id)),
     )
     .map(item => projectItemPriority(board, item, board?.cardPresentation?.narrativeFieldId));
-  return {
+  return { meta: { id: doc.id, title: doc.title, presetKey: board?.preset?.key ?? "blank" }, workspace: {
     items,
     documents: projectDocuments(doc),
     templates: projectTemplates(doc),
     artifacts: projectArtifacts(doc),
-  };
+  } };
 }

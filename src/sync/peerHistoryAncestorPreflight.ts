@@ -34,7 +34,11 @@ export async function preflightPeerHistoryAncestors(input: {
       if (!id) return captureVerifiedHistoryAncestors(input.candidate, parents)
       if (depth === 256 || visited.has(id)) throw new Error("Peer history ancestry exceeds its bound or contains a cycle")
       visited.add(id)
-      await input.reader.authorizeHistoryAncestor?.(child)
+      const { authorizeHistoryAncestor, authorizeVerifiedHistoryAncestor } = input.reader
+      if (authorizeVerifiedHistoryAncestor) {
+        const { workspaceId, baselineId } = (child.envelope() as { payload: { workspaceId: string; baselineId: string } }).payload
+        await authorizeVerifiedHistoryAncestor({ workspaceId, baselineId, previousBaselineId: id, signedJson: child.originalJson() })
+      } else await authorizeHistoryAncestor?.(child)
       const descriptor = await input.reader.readBaseline(input.workspaceId, id)
       input.ensureCurrent()
       if (!descriptor || descriptor.baselineId !== id) throw new Error("Earlier history is incomplete: keep its source device connected")

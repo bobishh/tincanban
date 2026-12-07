@@ -94,21 +94,29 @@ export abstract class StorageDeltaAccess {
   async readWorkspaceBaselineId(workspaceId: string): Promise<string | null> {
     const progress = await this.readHistoryProgressRow(workspaceId)
     if (validHistoryProgress(progress, workspaceId)) return progress.baselineId
-    return (await readWorkspaceBasisSnapshot(workspaceId))?.receivedHistory?.baselineId ?? null
+    if (typeof window === "undefined") return (await readWorkspaceBasisSnapshot(workspaceId))?.receivedHistory?.baselineId ?? null
+    const { readHistoryBaselineIdInWorker } = await import("./sync/workspaceDocumentWorkerClient")
+    return readHistoryBaselineIdInWorker(workspaceId)
   }
 
   /** Initialize one small sentinel from the current snapshot; later reads are metadata-only. */
   async ensureHistoryProgress(workspaceId: string): Promise<StoredHistoryProgress> {
     const existing = await this.readHistoryProgressRow(workspaceId)
     if (validHistoryProgress(existing, workspaceId)) return structuredClone(existing)
-    return this.withHistoryProgressMutation(workspaceId, () => this.ensureHistoryProgressLocked(workspaceId))
+    if (typeof window === "undefined") {
+      return this.withHistoryProgressMutation(workspaceId, () => this.ensureHistoryProgressLocked(workspaceId))
+    }
+    const { readHistoryProgressInWorker } = await import("./sync/workspaceDocumentWorkerClient")
+    return readHistoryProgressInWorker(workspaceId, "initialize")
   }
 
   /** Read or conservatively derive progress without persisting metadata. Used inside a live transaction. */
   async historyProgressForRead(workspaceId: string): Promise<StoredHistoryProgress> {
     const existing = await this.readHistoryProgressRow(workspaceId)
     if (validHistoryProgress(existing, workspaceId)) return structuredClone(existing)
-    return this.deriveHistoryProgress(workspaceId)
+    if (typeof window === "undefined") return this.deriveHistoryProgress(workspaceId)
+    const { readHistoryProgressInWorker } = await import("./sync/workspaceDocumentWorkerClient")
+    return readHistoryProgressInWorker(workspaceId, "read")
   }
 
   private async readHistoryProgressRow(workspaceId: string): Promise<StoredHistoryProgress | undefined> {
@@ -284,16 +292,15 @@ export abstract class StorageDeltaAccess {
     return this.delta.append(frontier, delta, doc, expectedRevision, ensureCurrent)
   }
   async hasCausalEvidence(workspaceId: string) {
-    return Boolean(await this.delta.frontier(workspaceId) || await this.loadCausalEvidence(workspaceId))
+    return Boolean(await this.delta.frontier(workspaceId) || (await readWorkspaceBasisSnapshot(workspaceId))?.causalEvidence)
   }
-  async hasUnresolvedCausalChanges(workspaceId: string) {
+  async readCausalReviewHint(workspaceId: string): Promise<boolean | undefined> {
     const frontier = await this.delta.frontier(workspaceId)
     if (frontier && !frontier.invalidated) return false
     if (!frontier?.invalidated && typeof indexedDB !== "undefined") {
       const result = (await this.readRevisionRecord(workspaceId))?.startupAdmission?.needsReview
       if (typeof result === "boolean") return result
     }
-    return Boolean((await this.loadCausalEvidence(workspaceId))?.decisions.some(decision => decision.status.type !== "admitted"))
   }
 
   async loadCausalBytes(workspaceId: string): Promise<Uint8Array | undefined> {

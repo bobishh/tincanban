@@ -1,12 +1,11 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue"
-import { hasEntityKind, type Board, type WorkspaceDocumentV2 } from "../domain/model"
 import type { useTincanban } from "../state"
 import { boardRouteUrl, isBoardAddressPath, parseBoardRoute, readBoardRouteHint, rememberBoardRouteHint } from "./boardRoute"
 import { pairingLocationClearedEvent } from "../sync/deviceSyncInviteView"
 import { publicBoardOrigin } from "../public/publicBoardLink"
 
 type WorkspaceAddressApi = Pick<ReturnType<typeof useTincanban>, "ready" | "availableWorkspaces" | "activeWorkspace" |
-  "activeBoard" | "docVersion" | "getCurrentProfile" | "withWorkspaceDoc" | "switchWorkspace">
+  "activeBoard" | "docVersion" | "getCurrentProfile" | "readWorkspaceSummary" | "switchWorkspace">
 
 interface BoardAddressLocation { pathname: string; search: string; hash: string }
 export interface BoardAddressHistory {
@@ -16,14 +15,13 @@ export interface BoardAddressHistory {
   addEventListener(type: "popstate", listener: () => void): void
   removeEventListener(type: "popstate", listener: () => void): void
 }
-
 export interface BoardAddressRuntime {
   getAvailableWorkspaces(): readonly { id: string }[]
   getActiveWorkspaceId(): string
   getActiveBoard(): { id: string; title: string } | null
   getIdentityId(): string | null
   getHintedWorkspaceId?(boardId: string): string | null
-  withWorkspaceDoc: WorkspaceAddressApi["withWorkspaceDoc"]
+  readWorkspaceSummary(workspaceId: string): Promise<{ id: string; boardId: string | null }>
   switchWorkspace(workspaceId: string): Promise<void>
   onUnavailable?(boardId: string): void
 }
@@ -87,8 +85,8 @@ export function createBoardAddressController(runtime: BoardAddressRuntime, histo
 
   async function hasEligibleBoard(workspaceId: string, route: NonNullable<ReturnType<typeof parseBoardRoute>>, identityId: string): Promise<boolean> {
     try {
-      return await runtime.withWorkspaceDoc(workspaceId, document => isCurrentEligibleIdentity(identityId, workspaceId) &&
-        document.id === workspaceId && boardIn(document)?.id === route.boardId)
+      const summary = await runtime.readWorkspaceSummary(workspaceId)
+      return isCurrentEligibleIdentity(identityId, workspaceId) && summary.id === workspaceId && summary.boardId === route.boardId
     } catch { return false /* A stale local catalog entry is not an eligible target. */ }
   }
 
@@ -150,7 +148,7 @@ export function useBoardAddress(app: WorkspaceAddressApi) {
     getActiveBoard: () => app.activeBoard.value,
     getIdentityId: () => app.getCurrentProfile()?.identity.personId ?? null,
     getHintedWorkspaceId: boardId => readBoardRouteHint(boardId),
-    withWorkspaceDoc: (workspaceId, read) => app.withWorkspaceDoc(workspaceId, read),
+    readWorkspaceSummary: app.readWorkspaceSummary,
     switchWorkspace: app.switchWorkspace,
     onUnavailable: boardId => { unavailableBoardId.value = boardId },
   }, browserHistory())
@@ -237,8 +235,4 @@ function browserHistory(): BoardAddressHistory {
     addEventListener: (type, listener) => window.addEventListener(type, listener),
     removeEventListener: (type, listener) => window.removeEventListener(type, listener),
   }
-}
-
-function boardIn(document: WorkspaceDocumentV2): Board | undefined {
-  return Object.values(document.entities).find((entity): entity is Board => hasEntityKind(entity, "board"))
 }

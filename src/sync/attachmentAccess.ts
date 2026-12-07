@@ -1,10 +1,8 @@
 import type { BlobDescriptor } from "@meta-uber/mesh-blob"
-import type * as Automerge from "@automerge/automerge/slim"
 import type { useTincanban } from "../state"
-import type { WorkspaceDocumentV2 } from "../domain/model"
-import { canonicalizeJson } from "../domain/identity"
+import type { LocalProfile } from "../domain/identity"
 import { assertSigningContextCurrent } from "../domain/signingContext"
-import { workspaceBlobDescriptor } from "../app/workspaceMetadata"
+import { assertWorkspaceAttachment } from "../app/workspaceMetadata"
 import { authorityValidationFingerprint, readWorkspaceSigningAuthority, workspaceRole } from "./changeAuthorization"
 import type { BlindReplicaConfig } from "./blindReplication"
 import { getPrivateReplicaProgress } from "./privateReplicaRepository"
@@ -16,7 +14,8 @@ type AttachmentApp = Pick<ReturnType<typeof useTincanban>, "withWorkspaceDoc" | 
 export async function createAttachmentAccessGuard(app: AttachmentApp, config: BlindReplicaConfig,
   descriptor: BlobDescriptor, mode: "read" | "upload", ensureCurrent: () => void = () => {}): Promise<() => Promise<void>> {
   const connection = structuredClone(config)
-  const requested = structuredClone(descriptor)
+  const { blobId, name, mediaType, size, hash } = descriptor
+  const requested = { blobId, name, mediaType, size, hash }
   const active = app.getCurrentProfile()
   if (!active) throw new Error("Attachment identity is unavailable")
   const profile = { ...active, identity: structuredClone(active.identity), device: structuredClone(active.device),
@@ -32,19 +31,27 @@ export async function createAttachmentAccessGuard(app: AttachmentApp, config: Bl
       throw new Error("Attachment identity changed during transfer")
     }
   }
-  const readDocument = async <T>(read: (doc: Automerge.Doc<WorkspaceDocumentV2>) => T | Promise<T>): Promise<T> => {
+  const readReference = async (signer?: LocalProfile, stored?: Awaited<ReturnType<typeof readWorkspaceSigningAuthority>>) => {
     guardIdentity()
     await getPrivateReplicaProgress(personId, connection)
-    return app.withWorkspaceDoc(connection.workspaceId, async doc => {
-      guardIdentity()
-      const matches = workspaceBlobDescriptor(doc, requested.blobId, reference => descriptorIdentity(reference) === descriptorIdentity(requested))
-      if (doc.id !== connection.workspaceId || !matches) throw new Error("Attachment reference is missing or changed")
-      const result = await read(doc)
-      guardIdentity()
-      return result
-    })
+    let result
+    if (typeof window === "undefined") {
+      result = await app.withWorkspaceDoc(connection.workspaceId, async doc => {
+        guardIdentity()
+        assertWorkspaceAttachment(doc, connection.workspaceId, requested)
+        const role = signer ? await workspaceRole(doc, signer, stored) : undefined
+        return { id: doc.id, ownerPersonId: doc.ownerPersonId, role }
+      })
+    } else {
+      const { readStoredAttachmentAccess } = await import("./workspaceDocumentWorkerClient")
+      const authorization = signer && stored ? { profile: { identity: signer.identity, device: signer.device, certificate: signer.certificate },
+        authorityFingerprint: authorityValidationFingerprint(stored.authority) } : undefined
+      result = await readStoredAttachmentAccess(connection.workspaceId, requested, authorization)
+    }
+    guardIdentity()
+    return result
   }
-  const doc = await readDocument(doc => ({ id: doc.id, ownerPersonId: doc.ownerPersonId }))
+  const doc = await readReference()
   const { context } = await workspaceSigningContext(doc, profile, `attachment-${mode}`, "workspaceId", undefined, {
     readAuthority: async () => {
       guardIdentity()
@@ -53,7 +60,11 @@ export async function createAttachmentAccessGuard(app: AttachmentApp, config: Bl
       return authority
     },
     authorityFingerprint: authorityValidationFingerprint,
-    workspaceRole: (_captured, signer, stored) => readDocument(current => workspaceRole(current, signer, stored)),
+    workspaceRole: async (_captured, signer, stored) => {
+      const { role } = await readReference(signer, stored)
+      if (!role) throw new Error("Attachment signing permission is unavailable")
+      return role
+    },
   })
   return async () => {
     guardIdentity()
@@ -61,8 +72,4 @@ export async function createAttachmentAccessGuard(app: AttachmentApp, config: Bl
     await getPrivateReplicaProgress(personId, connection)
     guardIdentity()
   }
-}
-
-function descriptorIdentity(value: BlobDescriptor): string {
-  return canonicalizeJson([value.blobId, value.name, value.mediaType, value.size, value.hash ?? ""])
 }

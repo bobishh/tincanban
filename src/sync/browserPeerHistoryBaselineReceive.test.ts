@@ -2,7 +2,7 @@ import { afterEach, beforeAll, expect, it, vi } from "vitest"
 import { readFile } from "node:fs/promises"
 import * as Automerge from "@automerge/automerge/slim"
 import { buildArchiveIndex } from "@meta-uber/mesh-replication/history-archive"
-import type { HistoryCatalogue } from "./archivedSnapshotCoverage"
+import type { HistoryCatalogue } from "./archiveCatalogueCoverage"
 import { WorkspaceUnavailableError } from "../workspaceAvailability"
 
 const mocks = vi.hoisted(() => ({
@@ -72,7 +72,7 @@ async function setup(input: { activeId: string; incomingId: string; sourceHeads:
   const descriptor = { version: 1 as const, sourceKind: "authenticated-peer-plaintext" as const, signedJson: "e30",
     baselineId: input.incomingId, documentDigest: "D".repeat(43), documentLength: 4 }
   return { previous, candidate, localHeads, workspaceBytes, tincanban, reader, descriptor,
-    receive: () => receivePeerBrowserHistoryBaseline({ workspaceId: "board", workspaceBytes, authorization: {}, descriptor,
+    receive: () => receivePeerBrowserHistoryBaseline({ workspaceId: "board", descriptor,
       baselineDocument: new Uint8Array(4), reader, tincanban: tincanban as never, ensureCurrent: () => {} }) }
 }
 

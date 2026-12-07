@@ -158,13 +158,12 @@ async function localReconnectState(page: Page) {
 async function participantReconnectSourceReady(page: Page, workspaceId: string): Promise<boolean> {
   return page.evaluate(async id => {
     const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-    const { defaultStorage } = await import("/src/storage.ts")
     const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
     const { peerStore } = await import("/src/sync/peerStore.ts")
     const profile = await bootstrapIdentity()
     const [configurations, credential, authority, stored] = await Promise.all([
       getReplicaConfigurations(profile.identity.personId), peerStore.getWorkspaceCredential(id), peerStore.getWorkspaceAuthority(id),
-      defaultStorage.loadWorkspaceDoc(id),
+      (await import("/e2e/support/nativeDocument.ts")).readFixtureWorkspace(id),
     ])
     const config = configurations.find(value => value.workspaceId === id && !value.removalPending && value.boardAccess)
     const access = config?.boardAccess
@@ -183,12 +182,11 @@ async function participantReconnectSourceReady(page: Page, workspaceId: string):
 async function participantReconnectSourceReadyWithoutRusty(page: Page, workspaceId: string): Promise<boolean> {
   return page.evaluate(async id => {
     const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-    const { defaultStorage } = await import("/src/storage.ts")
     const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
     const { peerStore } = await import("/src/sync/peerStore.ts")
     const profile = await bootstrapIdentity()
     const [credential, authority, stored, configurations] = await Promise.all([
-      peerStore.getWorkspaceCredential(id), peerStore.getWorkspaceAuthority(id), defaultStorage.loadWorkspaceDoc(id),
+      peerStore.getWorkspaceCredential(id), peerStore.getWorkspaceAuthority(id), (await import("/e2e/support/nativeDocument.ts")).readFixtureWorkspace(id),
       getReplicaConfigurations(profile.identity.personId),
     ])
     return Boolean(credential && authority && stored?.doc.id === id && stored.doc.ownerPersonId === credential.ownerPersonId &&
@@ -308,7 +306,7 @@ test(`Given a participant copy and a current owner Identity device ${storageDesc
       const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
       const profile = await bootstrapIdentity()
       const [root, workspaces] = await Promise.all([defaultStorage.loadPersonalRoot(), defaultStorage.listWorkspaces()])
-      const stored = await defaultStorage.loadWorkspaceDoc(workspaceId)
+      const stored = await (await import("/e2e/support/nativeDocument.ts")).readFixtureWorkspace(workspaceId)
       const replicas = await getReplicaConfigurations(profile.identity.personId)
       return {
         ids: workspaces.filter(workspace => workspace.id === workspaceId).map(workspace => workspace.id),

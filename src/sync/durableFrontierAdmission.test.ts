@@ -15,6 +15,7 @@ import type { WorkspaceChangeAuthorization } from "./workspaceChangeProofStore"
 import type { WorkspaceDocumentV2 } from "../domain/model"
 import { clearMeshTrace, meshTraceSnapshot } from "./meshTrace"
 import { recentIncomingPackets } from "../stateIncomingPacketCache"
+import type { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import * as admissionClient from "./workspaceAdmissionClient"
 import * as scopeClient from "./meshScopeClient"
 
@@ -345,7 +346,7 @@ async function divergentPeerPacket(app: ReturnType<typeof useTincanban>) {
 }
 
 function receivedBasis(baselineId: string | null) {
-  return { envelope: () => ({ payload: { baselineId, genesisHash: "frontier-genesis" } }) } as Parameters<ReturnType<typeof useTincanban>["mergeAuthorizedWorkspace"]>[4]
+  return { envelope: () => ({ payload: { baselineId, genesisHash: "frontier-genesis" } }) } as WasmVerifiedReceivedHistoryBaseline
 }
 
 async function admitCurrentBoard() {

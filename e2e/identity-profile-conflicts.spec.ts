@@ -156,7 +156,7 @@ test("Given edited profile choices and a notified signed revision, when save use
   await expect(names.getByRole("button", { name: "Choose name: Latest imported name", exact: true })).toBeVisible()
 
   await settings.getByRole("button", { name: "Save profile", exact: true }).click()
-  await expect(settings.getByRole("alert")).toBeVisible()
+  await expect(settings.getByRole("alert").filter({ hasText: "Profile changed on another device" })).toBeVisible()
   await expect(settings.getByRole("textbox", { name: "Name", exact: true })).toHaveValue("Conflict Candidate")
   await expect(photos.getByRole("button", { name: "Choose photo: No photo", exact: true })).toHaveAttribute("aria-pressed", "true")
 })

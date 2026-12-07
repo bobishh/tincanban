@@ -249,9 +249,9 @@ async function prepareConflictAuthority(app: ReturnType<typeof useTincanban>, pr
     const ownerWorkspaceIds = [...new Set([workspaceId, ...capture.previousVariants.flatMap(config => config.purpose === 'identity' ? [] : [config.workspaceId])])]
     const contexts: Array<Awaited<ReturnType<typeof workspaceOwnerSigningContext>>> = []
     for (const id of ownerWorkspaceIds) {
-      const document = await app.readWorkspaceDoc(id)
+      const workspace = await app.readWorkspaceSummary(id)
       guardIdentity()
-      if (!document || document.id !== id || document.ownerPersonId !== personId) throw new Error('Only the current Owner can recover this connection')
+      if (!workspace || workspace.id !== id || workspace.ownerPersonId !== personId) throw new Error('Only the current Owner can recover this connection')
       contexts.push(await workspaceOwnerSigningContext(profile, id, 'rusty-credential-conflict-recovery', { origin, scopeId }))
     }
     const guard = async () => { guardIdentity(); for (const context of contexts) await assertSigningContextCurrent(context); guardIdentity() }

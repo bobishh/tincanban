@@ -45,7 +45,7 @@ import { uploadRustyBlob, downloadRustyBlob } from "@meta-uber/mesh-replication/
 import { createAttachmentIndexRepository } from "./attachmentIndexRepository"
 import { privateReplicaBinding } from "./privateReplicaRepository"
 import { fetchRustyAttachment } from "./rustyAttachmentDelivery"
-import { recordGenesisAuthority } from "./changeAuthorization"
+import { recordGenesisAuthority, workspaceRole } from "./changeAuthorization"
 import { blindHash, canonicalBlindJson, encodeBlindBytes } from "./blindClient"
 import { ensureWorkspaceReplicaWriter } from "./workspaceReplicaWriter"
 import { confirmRustyAttachmentCoverage } from "./attachmentCoverage"
@@ -875,7 +875,8 @@ test("Given a Native-derived original-history catalogue, when data and locator c
     const freshConfig = { ...receiveConfig, ...newAccess, contentKey: toBase64Url(newKey) }
     const portable = await storeWorkspaceHistoryLineage({ personId: profile.identity.personId, config: freshConfig,
       activeBaselineId: ownerProposal.baselineId, trustedScopeAuthority, ensureCurrent: () => {}, guard: async () => {},
-      remote: createArchiveRemote(newAccess, { fetch, ensureCurrent: () => {} }), fetchFor: () => fetch })
+      remote: createArchiveRemote(newAccess, { fetch, ensureCurrent: () => {} }),
+      download: (source, id) => createArchiveRemote(source, { fetch, ensureCurrent: () => {} }).download(id) })
     const localObjects = new Map<string, Uint8Array>()
     const localProposal = current.capture.writePeerHistoryProposal(current.rebase, scopeAuthoritySnapshot,
       (id: string, bytes: Uint8Array) => { localObjects.set(id, bytes) }, () => {}) as typeof ownerProposal
@@ -1072,7 +1073,8 @@ test("Given a Native-derived original-history catalogue, when data and locator c
     archiveAvailable = true
     expect(await createPeerHistoryBackupRepository(profile.identity.personId, target, () => {}).read(ownerProposal.baselineId)).toEqual(portable)
     const coldReader = createPeerHistoryBackupReader({ workspaceId: context.workspaceId, personId: profile.identity.personId,
-      activeId: Promise.resolve(ownerProposal.baselineId), ensureCurrent: () => {}, guard: async () => {}, fetchFor: () => targetFetch })
+      activeId: Promise.resolve(ownerProposal.baselineId), ensureCurrent: () => {}, guard: async () => {},
+      download: (source, id) => createArchiveRemote(source, { fetch: targetFetch, ensureCurrent: () => {} }).download(id) })
     const coldArchive = await coldReader.readBaseline(ownerProposal.baselineId)
     expect(coldArchive?.signedJson).toEqual(signedBaselineBytes)
     expect(await coldArchive?.read(current.catalogue.root.objectId, rootBinding)).toEqual(await portableReader.read(current.catalogue.root.objectId, 64 * 1024, rootBinding))
@@ -1086,7 +1088,8 @@ test("Given a Native-derived original-history catalogue, when data and locator c
     const replacementRemote = createArchiveRemote(replacement, { fetch, ensureCurrent: () => {} })
     const replacementArchive = await storeWorkspaceHistoryLineage({ personId: profile.identity.personId, config: replacement,
       activeBaselineId: ownerProposal.baselineId, trustedScopeAuthority, ensureCurrent: () => {}, guard: async () => {},
-      remote: replacementRemote, fetchFor: () => targetFetch })
+      remote: replacementRemote,
+      download: (source, id) => createArchiveRemote(source, { fetch: targetFetch, ensureCurrent: () => {} }).download(id) })
     const entry = replacementArchive.entries[0]!
     const replacementReader = createLocatedArchiveStore({ scopeId: replacement.scopeId, keyEpoch: 1, key: replacementKey }, entry.root,
       { download: replacementRemote.download, ensureCurrent: () => {} })
@@ -1425,10 +1428,13 @@ test("Given a floor-1 workspace scope, when its owner completes the real writer 
       ...before, generation: before.generation + 1, cursor: 1, lastUploaded: admittedId,
     })
     expect(await getPrivateReplicaProgress(profile.identity.personId, config)).toMatchObject({ cursor: 1, lastUploaded: admittedId })
-    const app = { getCurrentProfile: () => profile, readWorkspaceDoc: async (id: string) => {
+    const readWorkspaceDoc = async (id: string) => {
       if (id !== workspaceId) throw new Error("Unexpected native workspace read")
       return workspace!
-    } }
+    }
+    const app = { getCurrentProfile: () => profile, readWorkspaceDoc,
+      readWorkspaceSummary: async (id: string) => ({ id, ownerPersonId: (await readWorkspaceDoc(id)).ownerPersonId }),
+      getWorkspaceRole: async (id: string) => workspaceRole(await readWorkspaceDoc(id), profile) }
     const wireBodies: string[] = []
     const send = globalThis.fetch.bind(globalThis)
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {

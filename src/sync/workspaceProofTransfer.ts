@@ -1,7 +1,9 @@
 import * as Automerge from "@automerge/automerge/slim"
 import { inspectPairingFrame } from "@meta-uber/mesh-pairing"
-import { meshRustRuntime, type RustMeshScopeFrameEffect, type RustMeshScopeRuntime } from "@meta-uber/mesh-replication/runtime"
+import { meshRustRuntime, type RustMeshScopeFrameEffect } from "@meta-uber/mesh-replication/runtime"
+import type { MeshScopeExecutor } from "@meta-uber/mesh-runtime"
 import { fromBase64Url } from "../domain/identity"
+import { createBackgroundMeshScope, exportBackgroundWorkspaceProofs } from "./meshScopeClient"
 import { readProofPage, writeProofPage, clearProofPages } from "./proofPageCache"
 import type { DuplexStream, SyncConnection } from "./transport"
 import type { WorkspaceSetStore } from "./workspaceSet"
@@ -11,10 +13,10 @@ type RequestEffect = Extract<RustMeshScopeFrameEffect, { kind: "proofRequest" }>
 const MAX_PROOF_FRAME_BYTES = 256 * 1024
 
 export function workspaceProofTransfer(store: WorkspaceSetStore, ids: string[]) {
-  const sources = new Map<string, RustMeshScopeRuntime>()
+  const sources = new Map<string, MeshScopeExecutor>()
   return {
     closeProofSources() {
-      for (const runtime of sources.values()) runtime.free?.()
+      for (const runtime of sources.values()) void releaseProofScope(runtime)
       sources.clear()
     },
     async serveProofPage(frame: Uint8Array, stream: DuplexStream, secret: string,
@@ -25,18 +27,18 @@ export function workspaceProofTransfer(store: WorkspaceSetStore, ids: string[]) 
       const runtime = sourceRuntime(sources, key, id, secret)
       try {
         await ensureCurrent()
-        const effect = runtime.receiveFrame(frame)
+        const effect = await runtime.receiveFrame(frame)
         if (effect?.kind !== "proofSource") throw new Error("Invalid proof request")
         const payload = Uint8Array.from(effect.payload)
-        const response = runtime.provideCachedProofPage(payload)
+        const response = await runtime.provideCachedProofPage(payload)
           ?? await prepareSourcePage(store, id, runtime, payload, ensureCurrent)
         await ensureCurrent()
         await stream.send(Uint8Array.from(response))
         await stream.closeSend()
         return true
       } catch (error) {
-        runtime.free?.()
         sources.delete(key)
+        await releaseProofScope(runtime)
         try { await stream.reset?.() } catch { /* Preserve the authorization failure. */ }
         throw error
       }
@@ -60,19 +62,19 @@ function requestWorkspace(frame: Uint8Array, secret: string, ids: string[]): str
   if (!id || !ids.includes(id)) throw new Error("Proof workspace outside invitation scope")
   return id
 }
-function sourceRuntime(sources: Map<string, RustMeshScopeRuntime>, key: string, id: string, secret: string): RustMeshScopeRuntime {
+function sourceRuntime(sources: Map<string, MeshScopeExecutor>, key: string, id: string, secret: string): MeshScopeExecutor {
   const cached = sources.get(key)
   if (cached) return cached
   if (sources.size >= 4) {
     const oldest = sources.keys().next().value!
-    sources.get(oldest)?.free?.()
+    void releaseProofScope(sources.get(oldest)!)
     sources.delete(oldest)
   }
-  const runtime = meshRustRuntime().createMeshScopeRuntime(id, secret)
+  const runtime = createBackgroundMeshScope(id, secret)
   sources.set(key, runtime)
   return runtime
 }
-async function prepareSourcePage(store: WorkspaceSetStore, id: string, runtime: RustMeshScopeRuntime, payload: Uint8Array,
+async function prepareSourcePage(store: WorkspaceSetStore, id: string, runtime: MeshScopeExecutor, payload: Uint8Array,
   ensureCurrent: () => void | Promise<void>) {
   if (!store.readAuthorization) throw new Error("Proof workspace outside invitation scope")
   await ensureCurrent()
@@ -90,40 +92,45 @@ async function localDocument(store: WorkspaceSetStore, id: string): Promise<Uint
   }
 }
 async function resolveEntry(entry: Entry, store: WorkspaceSetStore, connection: SyncConnection | undefined, secret: string): Promise<unknown> {
-  const runtime = meshRustRuntime().createMeshScopeRuntime(entry.id, secret)
+  const runtime = createBackgroundMeshScope(entry.id, secret)
   try {
-    let effect = runtime.beginAuthorizationTransfer(fromBase64Url(entry.bytes), await localDocument(store, entry.id), entry.authorization)
+    let effect = await runtime.beginAuthorizationTransfer(fromBase64Url(entry.bytes), await localDocument(store, entry.id), entry.authorization)
     for (let rounds = 0; rounds < 4096; rounds++) {
       if (effect.kind === "documentReceive") return effect.proof
       if (effect.kind === "proofPageReceived") {
         await writeProofPage(entry.id, effect.cacheKey, Uint8Array.from(effect.payload)).catch(() => {})
-        effect = runtime.continueProofReceive()
+        effect = await runtime.continueProofReceive()
         continue
       }
       if (effect.kind !== "proofRequest") throw new Error("Unexpected proof transfer state")
       effect = await receivePage(runtime, entry.id, effect, connection)
     }
     throw new Error("Proof transfer exceeded page limit")
-  } finally { runtime.free?.() }
+  } finally { await releaseProofScope(runtime) }
 }
-async function receivePage(runtime: RustMeshScopeRuntime, id: string, effect: RequestEffect, connection?: SyncConnection): Promise<RustMeshScopeFrameEffect> {
+async function receivePage(runtime: MeshScopeExecutor, id: string, effect: RequestEffect, connection?: SyncConnection): Promise<RustMeshScopeFrameEffect> {
   const cached = await readProofPage(id, effect.cacheKey).catch(() => undefined)
   if (cached) {
-    try { return runtime.acceptProofPage(cached) }
+    try { return await runtime.acceptProofPage(cached) }
     catch { await clearProofPages(id).catch(() => {}) }
   }
   if (!connection) throw new Error("Workspace authorization pages required before admission")
   const frame = await readProofResponse(connection, Uint8Array.from(effect.frame))
-  const next = runtime.receiveFrame(frame)
+  const next = await runtime.receiveFrame(frame)
   if (!next) throw new Error("Missing proof page response")
   return next
 }
 function isManifest(value: unknown): boolean {
   return Boolean(value && typeof value === "object" && "kind" in value && value.kind === "workspace-authorization-manifest")
 }
-export function exportWorkspaceProofs(document: Uint8Array, value: unknown): unknown {
+export async function exportWorkspaceProofs(document: Uint8Array, value: unknown): Promise<unknown> {
   if (!value || typeof value !== "object" || !("authority" in value) || (!("records" in value) && !("pages" in value))) return value
-  return meshRustRuntime().state.authorizationExport(document, value)
+  return exportBackgroundWorkspaceProofs(document, value)
+}
+
+async function releaseProofScope(runtime: MeshScopeExecutor) {
+  try { await runtime.free?.() }
+  catch { /* A stopped worker already released its scopes. */ }
 }
 async function readProofResponse(connection: SyncConnection, frame: Uint8Array): Promise<Uint8Array> {
   let timer: ReturnType<typeof setTimeout> | undefined
