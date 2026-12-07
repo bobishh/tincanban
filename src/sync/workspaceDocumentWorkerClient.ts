@@ -8,6 +8,7 @@ import { WorkspaceBoundaryPendingError } from "../workspaceAvailability"
 import type { WorkspaceAdmissionSource } from "../product-replica"
 import type { WorkerHistoryBasis } from "./workspaceBasisAdmission"
 import type { WorkspaceExportProgress, WorkspaceExportSummary } from "../domain/workspaceBundle"
+import type { WorkspaceRecoveryRequest } from "./workspaceRecoveryWorkerOperations"
 import type { WorkspaceDocumentInspection, WorkspaceDocumentInspectionResults,
   WorkspaceDocumentJob, WorkspaceDocumentOperation, WorkspaceDocumentReply, WorkspaceDocumentResult,
   WorkspaceSnapshotAccess } from "./workspaceDocumentInspection"
@@ -75,9 +76,9 @@ export async function readStoredWorkspaceOwner(workspaceId: string): Promise<str
   return typeof result === "string" ? result : undefined
 }
 
-export async function readStoredWorkspaceRole(workspaceId: string, { identity, device, certificate }: LocalProfile) {
+export async function readStoredWorkspaceRole(workspaceId: string, { identity, device, certificate }: LocalProfile): Promise<WorkspaceRole | null> {
   const result = await runDocumentJob({ kind: "stored-role", workspaceId, profile: { identity, device, certificate } })
-  if (typeof result === "string" || result === null) return result
+  if (result === null || result === "owner" || result === "editor" || result === "visitor" || result === "automation") return result
   throw new Error("Workspace role worker returned an unexpected result")
 }
 
@@ -134,12 +135,23 @@ export async function importWorkspaceBundleInWorker(file: File) {
   throw new Error("Workspace import worker returned an unexpected result")
 }
 
+export async function verifyWorkspaceRecoveryInWorker(request: WorkspaceRecoveryRequest) {
+  if (typeof window === "undefined") {
+    const { inspectWorkspaceRecoveryFile } = await import("./workspaceRecoveryWorkerOperations")
+    return inspectWorkspaceRecoveryFile(request)
+  }
+  const result = await runDocumentJob(request)
+  if (result && typeof result === "object" && ("preview" in result || "restoration" in result)) return result
+  throw new Error("Workspace recovery worker returned an unexpected result")
+}
+
 function runDocumentJob(request: WorkspaceDocumentOperation, onProgress?: (progress: WorkspaceExportProgress) => void) {
   const target = documentWorker()
   clearTimeout(idleTimer)
   return new Promise<WorkspaceDocumentResult>((resolve, reject) => {
     const id = ++nextId
-    const timeout = request.kind === "workspace-bundle-export" || request.kind === "workspace-bundle-import" ? 300_000 : 60_000
+    const timeout = request.kind === "workspace-bundle-export" || request.kind === "workspace-bundle-import" ||
+      request.kind === "workspace-recovery-admission" ? 300_000 : 60_000
     const timer = setTimeout(() => retire(target, new Error("Workspace document operation timed out")), timeout)
     pending.set(id, { resolve, reject, timer, onProgress })
     const job: WorkspaceDocumentJob = { id, request }

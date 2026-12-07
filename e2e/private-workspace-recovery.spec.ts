@@ -2,6 +2,19 @@ import { expect, test } from "./support/coverage"
 import { createJobSearchWorkspace } from "./support/workspaces"
 
 test("Given a private workspace recovery file, when created then inspected and restored, then words appear only after creation and replacement stays explicit", async ({ page }) => {
+  await page.addInitScript(() => {
+    const send = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (message, options?: Transferable[] | StructuredSerializeOptions) {
+      if (message?.request?.kind === "stored-attachments") sessionStorage.setItem("recovery-attachments-worker", "used")
+      if (message?.request?.kind === "workspace-recovery-admission" && sessionStorage.getItem("fail-recovery-worker")) {
+        sessionStorage.removeItem("fail-recovery-worker")
+        this.dispatchEvent(new ErrorEvent("error", { message: "Recovery history worker stopped" }))
+        return
+      }
+      if (Array.isArray(options)) send.call(this, message, { transfer: options })
+      else send.call(this, message, options)
+    }
+  })
   await page.goto("/")
   await createJobSearchWorkspace(page, "Private recovery board")
   await page.getByRole("button", { name: "Settings", exact: true }).click()
@@ -13,6 +26,7 @@ test("Given a private workspace recovery file, when created then inspected and r
   const downloadEvent = page.waitForEvent("download")
   await backups.getByRole("button", { name: "Create private recovery backup", exact: true }).click()
   const file = await (await downloadEvent).path()
+  expect(await page.evaluate(() => sessionStorage.getItem("recovery-attachments-worker"))).toBe("used")
   const words = await backups.getByLabel("Recovery words", { exact: true }).inputValue()
   expect(words.trim().length).toBeGreaterThan(0)
   await backups.locator('input[type="file"]').setInputFiles(file!)
@@ -21,8 +35,12 @@ test("Given a private workspace recovery file, when created then inspected and r
   await expect(backups.getByRole("alert")).toBeVisible()
   await expect(backups.getByRole("button", { name: "Restore recovered workspace", exact: true })).toHaveCount(0)
   await backups.getByLabel("Recovery words to inspect").fill(words)
+  await page.evaluate(() => sessionStorage.setItem("fail-recovery-worker", "true"))
   await backups.getByRole("button", { name: "Inspect recovery file", exact: true }).click()
   const preview = backups.getByRole("region", { name: "Recovery preview" })
+  await expect(backups.getByRole("alert")).toContainText("Recovery history worker stopped")
+  await expect(preview).toHaveCount(0)
+  await backups.getByRole("button", { name: "Retry inspection", exact: true }).click()
   await expect(preview.getByText(/Workspace:\s*Private recovery board/)).toBeVisible()
   await expect(backups.getByText(/complete backup/i)).toBeVisible()
   const replace = backups.getByLabel("Replace an existing local copy of this workspace")

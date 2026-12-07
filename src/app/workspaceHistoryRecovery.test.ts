@@ -4,7 +4,7 @@ const ports = vi.hoisted(() => ({ open: vi.fn(), decode: vi.fn(), admit: vi.fn()
 vi.mock("../sync/historyRecoveryFile", () => ({ openHistoryRecoveryFile: ports.open, createHistoryRecoveryFileWriter: vi.fn() }))
 vi.mock("../sync/workspaceHistoryRecoveryDecode", () => ({ decodeWorkspaceRecoveryEvidence: ports.decode }))
 vi.mock("../sync/peerHistoryRecoveryCoverage", () => ({ verifyDecodedPeerHistoryRecoveryCoverage: ports.coverage }))
-vi.mock("../sync/workspaceHistoryRecoveryAdmission", () => ({ admitWorkspaceHistoryRecovery: ports.admit, recoveryProjectionAccess: vi.fn() }))
+vi.mock("../sync/workspaceHistoryRecoveryAdmission", () => ({ admitWorkspaceHistoryRecovery: ports.admit }))
 vi.mock("../sync/workspaceHistoryRecoveryProjection", () => ({ prepareWorkspaceHistoryRecoveryProjection: vi.fn(), resumeWorkspaceHistoryRecoveryProjection: ports.activate }))
 
 import { inspectPrivateWorkspaceRecovery, restorePrivateWorkspaceRecovery } from "./workspaceHistoryRecovery"

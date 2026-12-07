@@ -16,6 +16,7 @@ import { encodeWorkspaceReplica, fingerprintIncomingReplica, type WorkspaceRepli
 import type { WorkerHistoryBasis } from "./workspaceBasisAdmission"
 import type { WorkspaceExportProgress } from "../domain/workspaceBundle"
 import type { WorkspaceBundleExportRequest, exportStoredWorkspaceBundles, importWorkspaceBundle } from "./workspaceBundleWorkerOperations"
+import type { WorkspaceRecoveryRequest, inspectWorkspaceRecoveryFile } from "./workspaceRecoveryWorkerOperations"
 
 export type WorkspaceDocumentInspection =
   | { kind: "metadata"; bytes: Uint8Array }
@@ -55,6 +56,7 @@ export type WorkspaceSnapshotAccess = WorkspaceDocumentInspectionResults["metada
 export type WorkspaceDocumentInspectionResult = WorkspaceDocumentInspectionResults[WorkspaceDocumentInspection["kind"]]
 export type WorkspaceDocumentOperation = WorkspaceDocumentInspection
   | WorkspaceBundleExportRequest
+  | WorkspaceRecoveryRequest
   | { kind: "workspace-bundle-import"; file: File }
   | { kind: "snapshot-access"; bytes: Uint8Array; profile: Pick<LocalProfile, "identity" | "device" | "certificate"> }
   | { kind: "stored-bytes"; workspaceId: string }
@@ -69,6 +71,7 @@ export type WorkspaceDocumentOperation = WorkspaceDocumentInspection
 export type WorkspaceDocumentResult = WorkspaceDocumentInspectionResult | WorkspaceSnapshotAccess |
   WorkspaceAdmissionResult | Uint8Array | string | boolean | HistoryEntry[] | BlobDescriptor[] | null
   | Awaited<ReturnType<typeof exportStoredWorkspaceBundles>> | Awaited<ReturnType<typeof importWorkspaceBundle>>
+  | Awaited<ReturnType<typeof inspectWorkspaceRecoveryFile>>
 export type WorkspaceDocumentJob = { id: number; request: WorkspaceDocumentOperation }
 export type WorkspaceDocumentReply = { id: number; result: WorkspaceDocumentResult }
   | { id: number; progress: WorkspaceExportProgress }

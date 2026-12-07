@@ -19,6 +19,11 @@ const projectHistory = createEntityHistoryProjection()
 
 async function runDocumentOperation(request: WorkspaceDocumentOperation, onProgress: (progress: WorkspaceExportProgress) => void):
   Promise<WorkspaceDocumentResult> {
+  if (request.kind === "workspace-recovery-admission") {
+    await initializePolicyBrowserRuntime()
+    const { inspectWorkspaceRecoveryFile } = await import("./workspaceRecoveryWorkerOperations")
+    return inspectWorkspaceRecoveryFile(request)
+  }
   if (request.kind === "workspace-bundle-export") {
     const { exportStoredWorkspaceBundles } = await import("./workspaceBundleWorkerOperations")
     return exportStoredWorkspaceBundles(request, onProgress)

@@ -15,7 +15,7 @@ import { capturePeerHistoryBaselineDescriptor } from "../sync/workspaceSetHistor
 import { readLocal, writeLocal } from "../localDb"
 import { withLocalStateWriteLock } from "../localStateLock"
 import { defaultStorage } from "../storage"
-import { recoveryProjectionAccess } from "../sync/workspaceHistoryRecoveryAdmission"
+import { recoveryProjectionAccess } from "../sync/workspaceRecoveryAccess"
 import { inspectDocument, readSnapshotAccess } from "../sync/workspaceDocumentWorkerClient"
 import type { WorkspaceWriteAuthorityEvidence } from "../product-replica"
 import type { DurableMesh } from "../sync/durableMesh"

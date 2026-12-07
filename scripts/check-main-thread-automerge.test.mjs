@@ -94,16 +94,18 @@ test("headless-only calls pass while browser and unrestricted calls fail", () =>
   deepEqual(operations.map(({ operation, line }) => [operation, line]), [["load", 4], ["load", 5]]);
 });
 
-test("the bundle worker implementation cannot be imported from the browser even under an alias", () => {
+test("the bundle and recovery worker implementations cannot be imported from the browser under an alias", () => {
   const browser = findWorkerBypasses("src/app/newHelper.ts", `
     import type { WorkspaceExportSummary } from "../domain/workspaceBundle"
     import * as bundles from "../domain/workspaceBundle"
     const zip = () => import("../sync/workspaceBundleWorkerOperations")
+    const recover = () => import("../sync/workspaceRecoveryWorkerOperations")
     const send = () => import("../sync/workspaceDocumentWorkerClient")
   `);
   const worker = findWorkerBypasses("src/sync/workspaceBundleWorkerOperations.ts", `
     import { buildWorkspaceBundle } from "../domain/workspaceBundle"
   `);
-  deepEqual(browser.map(({ operation }) => operation), ["workspace-document-worker-bypass", "workspace-document-worker-bypass"]);
+  deepEqual(browser.map(({ operation }) => operation), ["workspace-document-worker-bypass",
+    "workspace-document-worker-bypass", "workspace-document-worker-bypass"]);
   deepEqual(worker, []);
 });
