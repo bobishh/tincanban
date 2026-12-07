@@ -11,7 +11,7 @@ beforeEach(() => {
 })
 function fixture() {
   const selectedItemId = ref<string | null>("item"), activeWorkspace = reactive({ id: "board" }), scope = effectScope()
-  const history = scope.run(() => useArchivedItemHistory({ tincanban: { activeWorkspace } as never, selectedItemId }))!
+  const history = scope.run(() => useArchivedItemHistory({ tincanban: { activeWorkspace, docVersion: ref(0) } as never, selectedItemId }))!
   return { history, selectedItemId, scope }
 }
 
@@ -56,7 +56,9 @@ it("Given a pending history read, when selection changes, then discard its late 
 it("Given a job-search lead, when earlier history is requested then selection changes, then read that lead and discard its stale page", async () => {
   const selectedItemId = ref<string | null>("lead")
   const scope = effectScope()
-  const history = scope.run(() => useArchivedItemHistory({ tincanban: { activeWorkspace: reactive({ id: "board" }) } as never, selectedItemId }))!
+  const history = scope.run(() => useArchivedItemHistory({ tincanban: {
+    activeWorkspace: reactive({ id: "board" }), docVersion: ref(0),
+  } as never, selectedItemId }))!
   let complete!: (page: unknown) => void
   ports.load.mockImplementation(() => new Promise(resolve => { complete = resolve }))
   const pending = history.loadEarlierItemHistory()

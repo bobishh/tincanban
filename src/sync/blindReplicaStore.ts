@@ -1,6 +1,6 @@
-import { load, getHeads, free } from "@automerge/automerge/slim"
 import type { useTincanban } from "../state"
 import { exportAuthorizationBundle } from "./changeAuthorization"
+import { inspectDocument } from "./workspaceDocumentWorkerClient"
 import { exportChat, receiveChat } from "../chat/service"
 import { meshTrace } from "./meshTrace"
 import { traceDiagnosticOperation } from "./telemetry"
@@ -119,8 +119,10 @@ export function createBlindReplica(config: BlindReplicaConfig, tincanban: Return
     readChat: async id => { guardIdentity(); const chat = await exportChat(id); return { ...chat, typing: [] } },
     mergeChat: async (id, chat) => { guardIdentity(); await receiveChat(id, chat, true) },
     documentRevision: async bytes => {
-      const doc = load(bytes)
-      try { return getHeads(doc).sort().join(",") } finally { free(doc) }
+      guardIdentity()
+      const { heads } = await inspectDocument({ kind: "metadata", bytes })
+      guardIdentity()
+      return heads.join(",")
     },
     ...checkpointHooks(tincanban, config, guardIdentity),
     diagnostic: (event, detail) => meshTrace(event, detail, event.endsWith("failed") ? "warn" : "info"),

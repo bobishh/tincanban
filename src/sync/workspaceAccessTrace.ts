@@ -26,7 +26,7 @@ function errorClass(error: unknown): string {
 }
 
 /** Opt-in diagnostics: bounded identifiers and counts only. */
-export function traceWorkspaceAccessSnapshot(doc: WorkspaceDocumentV2, profile: LocalProfile, authority: Authority | null,
+export function traceWorkspaceAccessSnapshot(doc: WorkspaceDocumentV2, profile: Pick<LocalProfile, "identity" | "device">, authority: Authority | null,
   role: WorkspaceRole | "unavailable", validation: "valid" | "invalid" | "missing" | "error", error?: unknown) {
   const catalog = authority?.catalog as {
     deviceRevocations?: Array<{ record?: { payload?: { personId?: string; deviceId?: string } } }>

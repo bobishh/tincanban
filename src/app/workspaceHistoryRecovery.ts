@@ -1,7 +1,5 @@
-import * as Automerge from "@automerge/automerge/slim"
 import { identitySeedFromPrivateKey } from "@meta-uber/mesh-identity"
 import { canonicalizeJson, isCurrentIdentityProfile, toBase64Url, type LocalProfile } from "../domain/identity"
-import type { WorkspaceDocumentV2 } from "../domain/model"
 import type { useAppCore } from "./useAppCore"
 import { readStoredAttachment, writeStoredAttachmentStream } from "../attachments"
 import { defaultStorage } from "../storage"
@@ -23,6 +21,7 @@ import { decodeWorkspaceRecoveryEvidence } from "../sync/workspaceHistoryRecover
 import { admitWorkspaceHistoryRecovery, recoveryProjectionAccess } from "../sync/workspaceHistoryRecoveryAdmission"
 import { restoreWorkspaceRecoveryJournal } from "../sync/workspaceHistoryRecoveryJournal"
 import { retainWorkspaceRecoveryObjects } from "../sync/workspaceHistoryRecoveryObjects"
+import { inspectDocument } from "../sync/workspaceDocumentWorkerClient"
 import { retainWorkspaceRecoveryArchives } from "../sync/workspaceHistoryRecoveryArchives"
 import { prepareWorkspaceHistoryRecoveryProjection, resumeWorkspaceHistoryRecoveryProjection } from "../sync/workspaceHistoryRecoveryProjection"
 import { listWorkspaceAttachments } from "../sync/workspaceAttachments"
@@ -198,10 +197,7 @@ export async function restorePrivateWorkspaceRecovery(core: Core, preview: Priva
     const admitted = await admitWorkspaceHistoryRecovery({ workspaceId: preview.workspaceId, decoded: retained.decoded,
       records: retained.opened.records, currentAuthority: current.authority, ensureCurrent: guard })
     guard()
-    const document = Automerge.load<WorkspaceDocumentV2>(admitted.snapshot.bytes)
-    let title: string
-    try { title = document.title }
-    finally { Automerge.free(document) }
+    const { title } = await inspectDocument({ kind: "metadata", bytes: admitted.snapshot.bytes })
     const control = retained.decoded.auxiliary.get("workspace-control/access") as {
       authority: Awaited<ReturnType<typeof peerStore.getWorkspaceAuthority>>;
       credential: Awaited<ReturnType<typeof peerStore.getWorkspaceCredential>>;

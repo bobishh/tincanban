@@ -1,4 +1,3 @@
-import * as Automerge from "@automerge/automerge/slim";
 import { refreshIdentityPresentation } from "./domain/identity";
 import { commitAndPersist, dismissCausalChange, reconcile, restoreCausalChange, reviewCausalChange, whenReady } from "./statePersistence";
 import { stateRuntime } from "./stateContext";
@@ -40,10 +39,6 @@ export function createTincanbanActions() {
     getCurrentProfile: () => stateRuntime.currentProfile,
     refreshIdentity,
     reconcile,
-    getAutomergeBytes: () =>
-      stateRuntime.activeDoc
-        ? Automerge.save(stateRuntime.activeDoc)
-        : new Uint8Array(),
     ...createSyncActions(),
   };
 }

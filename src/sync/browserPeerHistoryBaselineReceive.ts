@@ -1,4 +1,4 @@
-import * as Automerge from "@automerge/automerge/slim"
+import { inspectDocument } from "./workspaceDocumentWorkerClient"
 import { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import type { StoredWorkspaceSnapshot } from "../storageJournal"
 import { readWorkspaceBasisSnapshot, readWorkspaceSnapshot } from "../storageJournal"
@@ -8,6 +8,7 @@ import { decodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
 import type { PeerHistoryBaselineDescriptor, PeerHistoryObjectReader } from "./workspaceSet"
 import { verifyPeerReceivedHistoryBaseline } from "./peerHistoryBaselineReceiver"
 import { createReceivedHistoryBaselineRepository } from "./receivedHistoryBaselineRepository"
+import { rememberPendingPeerEvidence, releasePendingPeerEvidence } from "./receivedHistoryCandidate"
 import type { useTincanban } from "../state"
 import { peerStore } from "./peerStore"
 import { preflightPeerHistoryAncestors } from "./peerHistoryAncestorPreflight"
@@ -46,9 +47,8 @@ async function readLocalSnapshot(workspaceId: string, tincanban: ReturnType<type
     if (!(error instanceof WorkspaceUnavailableError) || await readWorkspaceSnapshot(workspaceId)) throw error
     return { bytes: new Uint8Array(), heads: [], revision }
   }
-  const doc = Automerge.load(bytes)
-  try { return { bytes, heads: Automerge.getHeads(doc).sort(), revision } }
-  finally { Automerge.free(doc) }
+  const { heads } = await inspectDocument({ kind: "metadata", bytes })
+  return { bytes, heads, revision }
 }
 
 type ReceiveInput = { workspaceId: string; workspaceBytes: Uint8Array; authorization: unknown; descriptor: PeerHistoryBaselineDescriptor;
@@ -172,6 +172,8 @@ export async function receivePeerBrowserHistoryBaseline(input: {
       trustedScopeAuthority, ensureCurrent: guard })
     const heads = await verifyLocalReceiveState(captured, candidate, ancestors)
     verifiedReceives.set(candidate, { ancestors, heads })
+    const previousId = previous ? readPeerBaselinePayload(previous).baselineId : undefined
+    rememberPendingPeerEvidence(candidate, trustedScopeAuthority, previousId === captured.descriptor.baselineId ? undefined : previousId)
     retained = true
     return candidate
   } finally {
@@ -219,4 +221,5 @@ export async function activatePeerBrowserHistoryBaseline(input: {
   })
   guard()
   await defaultStorage.acceptVerifiedReceivedHistoryBaseline(input.candidate, guard)
+  releasePendingPeerEvidence(input.candidate)
 }

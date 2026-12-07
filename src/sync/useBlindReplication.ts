@@ -4,7 +4,8 @@ import { createPrivateReplicationActions } from "./privateReplicationActions"
 import { createPrivateReplicaUserActions } from "./privateReplicaUserActions"
 import { startPrivateReplicationTriggers } from "./privateReplicationTriggers"
 import { computed, onBeforeUnmount, shallowRef, watch, type Ref } from "vue"
-import { getChangesMetaSince, stats, type Doc } from "@automerge/automerge/slim"
+import { getHeads, stats, type Doc } from "@automerge/automerge/slim"
+import { inspectHistoryPressure } from "./peerHistoryArchiveClient"
 import type { useTincanban } from "../state"
 import { subscribeIdentityDevicePreferences } from "./identityDevicePreferenceEvents"
 import { createPrivateReplicaRuntime } from "./privateReplicaLoop"
@@ -148,7 +149,7 @@ const activeHistoryOperationLimit = 250_000
 
 function createActiveHistoryCompaction(input: { workspaceId: () => string; archiving: Ref<boolean>; reserved: () => boolean;
   live: (owner: string, epoch: number) => boolean; activeDocument: App["getActiveDoc"] }) {
-  const operationPressure = new WeakMap<Doc<unknown>, { baselineId: string | null; exceedsLimit: boolean }>()
+  const operationPressure = new WeakMap<Doc<unknown>, { baselineId: string | null; exceedsLimit: Promise<boolean> }>()
   let pending: Promise<void> | undefined
   const canCompact = (owner: string, epoch: number) => input.live(owner, epoch) && !input.archiving.value && !input.reserved() && !pending && !hasActiveTextEditor()
   async function compact(owner: string, epoch: number, compactWorkspace: (workspaceId: string) => Promise<unknown>, onSettled: () => void) {
@@ -159,40 +160,33 @@ function createActiveHistoryCompaction(input: { workspaceId: () => string; archi
     const progress = await defaultStorage.ensureHistoryProgress(workspaceId)
     if (!canCompact(owner, epoch) || input.workspaceId() !== workspaceId) return
     if (!progress.transitionId && progress.admittedChanges < HISTORY_ACTIVE_CHANGE_LIMIT &&
-      progress.encodedBytes < HISTORY_ACTIVE_BYTE_LIMIT && !hasOperationPressure(workspaceId, progress.baselineId)) return
+      progress.encodedBytes < HISTORY_ACTIVE_BYTE_LIMIT && !await hasOperationPressure(workspaceId, progress.baselineId)) return
+    if (!canCompact(owner, epoch) || input.workspaceId() !== workspaceId) return
     pending = compactWorkspace(workspaceId).then(() => undefined, () => undefined).finally(() => {
       pending = undefined
       onSettled()
     })
   }
-  function hasOperationPressure(workspaceId: string, baselineId: string | null): boolean {
-    // Measure the already-open document without loading other workspaces during sync.
+  async function hasOperationPressure(workspaceId: string, baselineId: string | null): Promise<boolean> {
     const doc = input.activeDocument()
-    if (doc?.id !== workspaceId) return false
+    // Automerge stats reads counters from the open handle without traversing history.
+    if (doc?.id !== workspaceId || stats(doc).numOps < activeHistoryOperationLimit) return false
     const prior = operationPressure.get(doc)
-    if (prior?.baselineId === baselineId) return prior.exceedsLimit
-    const operations = stats(doc).numOps
-    const exceedsLimit = operations >= activeHistoryOperationLimit &&
-      operations - historyOperationAllowance(doc, baselineId) >= activeHistoryOperationLimit
-    operationPressure.set(doc, { baselineId, exceedsLimit })
-    return exceedsLimit
+    const inspection = prior?.baselineId === baselineId ? prior : {
+      baselineId,
+      exceedsLimit: inspectHistoryPressure({ workspaceId, heads: getHeads(doc).sort(), baselineId,
+        operationLimit: activeHistoryOperationLimit }).then(result => {
+        if (result === "stale" && operationPressure.get(doc) === inspection) operationPressure.delete(doc)
+        return result === "above-limit"
+      }, error => {
+        if (operationPressure.get(doc) === inspection) operationPressure.delete(doc)
+        throw error
+      }),
+    }
+    operationPressure.set(doc, inspection)
+    return await inspection.exceedsLimit && input.activeDocument() === doc
   }
   return { pending: () => pending, compact }
-}
-
-function historyOperationAllowance(doc: Doc<unknown>, baselineId: string | null): number {
-  const changes = getChangesMetaSince(doc, [])
-  // A bulk import can account for most operations in the current board.
-  // For uncheckpointed history, use operations outside the largest change as the trigger.
-  if (baselineId === null) {
-    return changes.reduce((largest, change) => Math.max(largest, change.maxOp - change.startOp + 1), 0)
-  }
-  const roots = changes.filter(change => change.deps.length === 0)
-  const root = roots[0]
-  // The persisted basis and the visible document can advance at different times.
-  // Only subtract a recognized compact genesis; otherwise wait for them to agree.
-  if (roots.length !== 1 || !root?.message?.includes('"kind":"workspace-history-basis"')) return Infinity
-  return root.maxOp - root.startOp + 1
 }
 
 /** Automatic archive work waits while the user is editing; replica delivery keeps running. */

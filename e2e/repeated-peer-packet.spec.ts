@@ -11,7 +11,7 @@ test("Given a detailed board and a committed peer packet, When duplicates repeat
     const { defaultStorage } = await import("/src/storage.ts")
     const trace = await import("/src/sync/meshTrace.ts")
     const doc = app.getActiveDoc()!
-    const bytes = app.getAutomergeBytes()
+    const bytes = await app.readWorkspaceBytes(doc.id)
     const authorization = await exportDocumentAuthorizationBundle(doc, app.getCurrentProfile()!)
     await app.mergeAuthorizedWorkspace(doc.id, bytes, authorization)
     await app.executeCommandAsync({ kind: "setEntityArchived", entityId: "performance-card-0", archived: true })

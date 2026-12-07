@@ -1,20 +1,15 @@
-import * as Automerge from "@automerge/automerge/slim"
 import { BLOB_CHUNK_BYTES, type BlobDescriptor } from "@meta-uber/mesh-blob"
 import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
-import { canonicalizeJson, fromBase64Url } from "../domain/identity"
-import type { WorkspaceDocumentV2 } from "../domain/model"
-import { listWorkspaceAttachments } from "./workspaceAttachments"
+import { canonicalizeJson } from "../domain/identity"
+import { inspectDocument } from "./workspaceDocumentWorkerClient"
 import { verifyWorkspaceDeparture, type WorkspaceDeparture } from "./meshRecords"
 import type { WorkspaceSetStore } from "./workspaceSet"
 
 type Delivery = { version: 1; departure: WorkspaceDeparture; blobs: BlobDescriptor[] }
 
-function documentFiles(bytes: string): { heads: string[]; files: Map<string, BlobDescriptor> } {
-  const doc = Automerge.load<WorkspaceDocumentV2>(fromBase64Url(bytes))
-  try {
-    const descriptors = listWorkspaceAttachments(doc)
-    return { heads: Automerge.getHeads(doc).sort(), files: new Map(descriptors.map(value => [canonicalizeJson(value), value])) }
-  } finally { Automerge.free(doc) }
+async function documentFiles(bytes: string): Promise<{ heads: string[]; files: Map<string, BlobDescriptor> }> {
+  const { heads, files } = await inspectDocument({ kind: "departure-files", bytes })
+  return { heads, files: new Map(files.map(value => [canonicalizeJson(value), value])) }
 }
 
 /** Freeze the sender's actual file obligations; absent bytes do not become invented delivery receipts. */
@@ -23,7 +18,7 @@ export async function prepareDepartureSnapshot(snapshot: Uint8Array, departure: 
   const workspaceId = departure.record.payload.workspaceId
   const entries = meshRustRuntime().state.decodeWorkspaceSet(snapshot, [workspaceId])
   const entry = entries[0]!
-  const files = documentFiles(entry.bytes).files
+  const { files } = await documentFiles(entry.bytes)
   const available: BlobDescriptor[] = []
   for (const descriptor of files.values()) if (await blob?.read(descriptor)) available.push(descriptor)
   entry.mesh = { ...(entry.mesh as object), pendingDepartureDelivery: { version: 1, departure, blobs: available } }
@@ -39,7 +34,7 @@ export async function receiveDepartureFiles(snapshot: Uint8Array, workspaceId: s
     if (!delivery) continue
     if (delivery.version !== 1 || !Array.isArray(delivery.blobs)) throw new Error("Invalid departure delivery")
     const departure = verifyWorkspaceDeparture(delivery.departure, workspaceId)
-    const document = documentFiles(entry.bytes)
+    const document = await documentFiles(entry.bytes)
     if (departure.record.payload.personId !== remotePersonId ||
       canonicalizeJson([...departure.record.payload.workspaceHeads].sort()) !== canonicalizeJson(document.heads)) {
       throw new Error("Departure delivery differs from the signed final heads")

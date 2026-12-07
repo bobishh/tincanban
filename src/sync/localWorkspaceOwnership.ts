@@ -1,8 +1,8 @@
-import * as Automerge from "@automerge/automerge/slim"
 import { createPairingSecret } from "@meta-uber/mesh-pairing"
 import { canonicalizeJson, sha256Base64Url, type LocalProfile } from "../domain/identity"
 import { type DeviceAuthorizationApproval } from "@meta-uber/mesh-identity"
-import type { DeviceCertificate, WorkspaceDocumentV2, WorkspaceGrant } from "../domain/model"
+import type { DeviceCertificate, WorkspaceGrant } from "../domain/model"
+import { inspectDocument, readSnapshotAccess } from "./workspaceDocumentWorkerClient"
 import type { WorkspaceSetStore } from "./workspaceSet"
 import { defaultStorage, type WorkspaceAuthorityMutationContext } from "../storage"
 import { workspaceRole } from "./changeAuthorization"
@@ -79,9 +79,8 @@ async function readTargetOwnerReference(workspaceId: string, target: Pick<LocalP
     throw new Error("Transferred workspace owner authority is unavailable")
   }
   const bytes = await workspaceStore.read(workspaceId)
-  const doc = Automerge.load<WorkspaceDocumentV2>(bytes)
-  try { if (doc.id !== workspaceId) throw new Error("Transferred workspace document binding changed") }
-  finally { Automerge.free(doc) }
+  const { id } = await inspectDocument({ kind: "metadata", bytes })
+  if (id !== workspaceId) throw new Error("Transferred workspace document binding changed")
   return { workspaceId, ownerGrantHash: await sha256Base64Url(new TextEncoder().encode(canonicalizeJson(ownerGrant))) }
 }
 
@@ -106,13 +105,10 @@ async function readSourceOwnedCredential(workspaceId: string, input: LocalOwners
   if (!owner || owner.ownerPersonId !== sourceProfile.identity.personId || owner.ownerPublicKey !== sourceProfile.identity.publicKey) {
     throw new Error("Current local workspace owner authority is unavailable")
   }
-  const doc = Automerge.load<WorkspaceDocumentV2>(bytes)
-  try {
-    if (doc.id !== workspaceId || canonicalizeJson(Automerge.getHeads(doc).sort()) !== canonicalizeJson(heads.slice().sort()) ||
-      await workspaceRole(doc, sourceProfile) !== "owner") {
-      throw new Error("Selected workspace is no longer locally owned")
-    }
-  } finally { Automerge.free(doc) }
+  const snapshot = await readSnapshotAccess(bytes, sourceProfile, doc => workspaceRole(doc, sourceProfile))
+  if (snapshot.id !== workspaceId || snapshot.heads.join() !== heads.slice().sort().join() || snapshot.role !== "owner") {
+    throw new Error("Selected workspace is no longer locally owned")
+  }
   await ensureCurrent()
   if (await store.getPendingOwnershipTransfer(workspaceId)) {
     throw new Error("A workspace ownership transfer is already pending")

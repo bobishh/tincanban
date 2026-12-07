@@ -69,7 +69,7 @@ async function validateStoredAuthority(authority: StoredWorkspaceAuthority | nul
   return { authority, invalid: false }
 }
 
-function uniqueCertificates(profile: LocalProfile, certificates: DeviceCertificate[]) {
+function uniqueCertificates(profile: Pick<LocalProfile, "certificate" | "identity">, certificates: DeviceCertificate[]) {
   const values = [profile.certificate, ...certificates].filter(certificate =>
     certificate?.payload?.personId === profile.identity.personId)
   return [...new Map(values.map(certificate => [certificate.signature, certificate])).values()].sort((a, b) => a.signature.localeCompare(b.signature))
@@ -114,7 +114,9 @@ export async function recordGenesisAuthority(doc: Automerge.Doc<WorkspaceDocumen
 
 type Authorization = WorkspaceChangeAuthorization
 
-export async function workspaceRole(doc: WorkspaceDocumentV2, profile: LocalProfile,
+type AccessProfile = Pick<LocalProfile, "identity" | "device" | "certificate">
+
+export async function workspaceRole(doc: WorkspaceDocumentV2, profile: AccessProfile,
   currentAuthority?: Awaited<ReturnType<typeof storedWorkspaceAuthority>>): Promise<WorkspaceRole> {
   // Signing already read and validated this exact authority within the same guard.
   // Role policy still checks live evidence and its post-await authority fingerprint.
@@ -150,7 +152,7 @@ export async function workspaceRole(doc: WorkspaceDocumentV2, profile: LocalProf
 }
 
 /** Diagnostics are uncommon; keep their classifier and payload out of startup JS. */
-function traceWorkspaceAccess(doc: WorkspaceDocumentV2, profile: LocalProfile, authority: StoredWorkspaceAuthority | null,
+function traceWorkspaceAccess(doc: WorkspaceDocumentV2, profile: AccessProfile, authority: StoredWorkspaceAuthority | null,
   role: WorkspaceRole | "unavailable", validation: "valid" | "invalid" | "missing" | "error", error?: unknown) {
   if (typeof window === "undefined" || !window.location.search.includes("syncTrace=1")) return
   void import("./workspaceAccessTrace").then(({ traceWorkspaceAccessSnapshot }) =>
@@ -173,7 +175,7 @@ export async function localChangeAuthorityGrantHash(workspaceId: string, personI
   return sha256Base64Url(new TextEncoder().encode(canonicalizeJson(grant)))
 }
 
-async function decideWorkspaceRole(doc: WorkspaceDocumentV2, profile: LocalProfile, authority: StoredWorkspaceAuthority,
+async function decideWorkspaceRole(doc: WorkspaceDocumentV2, profile: AccessProfile, authority: StoredWorkspaceAuthority,
   genesisOwner: WorkspaceAuthority): Promise<WorkspaceRole> {
   const catalog = authority.catalog as {
     ownershipTransfers?: WorkspaceOwnershipTransfer[]
@@ -294,9 +296,9 @@ export async function authorizeLocalChanges(doc: Automerge.Doc<WorkspaceDocument
   return authorizations
 }
 export async function exportAuthorizations(bytes: Uint8Array) {
-  const doc = Automerge.load<WorkspaceDocumentV2>(bytes)
-  try { return await records(doc.id) }
-  finally { Automerge.free(doc) }
+  const { inspectDocument } = await import("./workspaceDocumentWorkerClient")
+  const { id } = await inspectDocument({ kind: "metadata", bytes })
+  return records(id)
 }
 
 /**
@@ -305,9 +307,9 @@ export async function exportAuthorizations(bytes: Uint8Array) {
  * not store it as a side effect of validation.
  */
 export async function exportAuthorizationBundle(bytes: Uint8Array, knownProfile?: LocalProfile): Promise<Extract<IncomingAuthorizationBundle, { version: 1 }>> {
-  const doc = Automerge.load<WorkspaceDocumentV2>(bytes)
-  try { return await exportDocumentAuthorizationBundle(doc, knownProfile) }
-  finally { Automerge.free(doc) }
+  const { inspectDocument } = await import("./workspaceDocumentWorkerClient")
+  const document = await inspectDocument({ kind: "metadata", bytes })
+  return exportDocumentAuthorizationBundle(document, knownProfile)
 }
 
 export async function exportDocumentAuthorizationBundle(doc: Pick<WorkspaceDocumentV2, "id" | "ownerPersonId">, knownProfile?: LocalProfile): Promise<{

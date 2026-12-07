@@ -60,21 +60,33 @@ export function captureProfile(tincanban: ReturnType<typeof useTincanban>) {
 
 async function loadCaptureSource(tincanban: ReturnType<typeof useTincanban>, workspaceId: string,
   profile: ReturnType<typeof captureProfile>, ensureCurrent: () => void | Promise<void>) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await stateRuntime.reconcilePromise
+    const source = await readCaptureSource(tincanban, workspaceId, profile, ensureCurrent)
+    if (source) return source
+  }
+  throw new Error("The board changed during history preparation. Try again.")
+}
+
+async function readCaptureSource(tincanban: ReturnType<typeof useTincanban>, workspaceId: string,
+  profile: ReturnType<typeof captureProfile>, ensureCurrent: () => void | Promise<void>) {
   const doc = tincanban.getActiveDoc()
   await ensureCurrent()
   if (doc?.id !== workspaceId || await workspaceRole(doc, profile) !== "owner") {
     throw new Error("Only the current workspace owner may compact its history")
   }
+  const revision = await defaultStorage.readWorkspaceRevision(workspaceId)
   const bytes = await tincanban.readWorkspaceBytes(workspaceId)
   await ensureCurrent()
-  const revision = await defaultStorage.readWorkspaceRevision(workspaceId)
-  if (!await checkpointAdmissionReady(tincanban, workspaceId, bytes)) {
+  const admitted = await checkpointAdmissionReady(tincanban, workspaceId, bytes)
+  const isCapturedRevisionCurrent = async () => await defaultStorage.readWorkspaceRevision(workspaceId) === revision &&
+    tincanban.getActiveDoc() === doc && !stateRuntime.reconcilePromise
+  if (!await isCapturedRevisionCurrent()) return
+  if (!admitted) {
     throw new Error("Workspace history has unresolved or unadmitted changes")
   }
   const authorization = await exportDocumentAuthorizationBundle(doc, profile)
-  if (tincanban.getActiveDoc() !== doc || await defaultStorage.readWorkspaceRevision(workspaceId) !== revision) {
-    throw new Error("The board changed during history preparation. Try again.")
-  }
+  if (!await isCapturedRevisionCurrent()) return
   await ensureCurrent()
   if (authorization.authority.currentOwner.personId !== profile.identity.personId) {
     throw new Error("Workspace owner changed during history capture")

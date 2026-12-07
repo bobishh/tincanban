@@ -1,7 +1,6 @@
-import { load, free } from "@automerge/automerge/slim"
+import { inspectDocument } from "./workspaceDocumentWorkerClient"
 import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
 import { canonicalizeJson, type LocalProfile } from "../domain/identity"
-import type { WorkspaceDocumentV2 } from "../domain/model"
 import type { WorkspaceWriteAuthorityEvidence, IncomingAuthorizationBundle } from "../product-replica"
 import { defaultStorage } from "../storage"
 import { peerStore, type WorkspaceAuthorityRecord } from "./peerStore"
@@ -31,14 +30,12 @@ export async function rememberAdmittedRustyWorkspaceAuthority(config: BlindRepli
   if (!current?.scopeAuthoritySnapshot) return
   const view = meshRustRuntime().state.validateScopeAuthority(current.scopeAuthoritySnapshot, Date.now()) as ScopeView
   const bundle = authorization as IncomingAuthorizationBundle
-  const document = load<WorkspaceDocumentV2>(bytes)
-  let evidence: WorkspaceWriteAuthorityEvidence
-  try {
-    if (document.id !== config.workspaceId) throw new Error("Admitted workspace binding changed")
-    evidence = meshRustRuntime().state.prepareWriteEvidence({ incoming: bundle.authority, known: null,
-      records: bundle.version === 1 ? bundle.records : bundle.pages.flat(),
-      genesisPersonId: view.creator.personId, remoteOwnerPersonId: document.ownerPersonId }) as WorkspaceWriteAuthorityEvidence
-  } finally { free(document) }
+  const document = await inspectDocument({ kind: "metadata", bytes })
+  ensureCurrent()
+  if (document.id !== config.workspaceId) throw new Error("Admitted workspace binding changed")
+  const evidence = meshRustRuntime().state.prepareWriteEvidence({ incoming: bundle.authority, known: null,
+    records: bundle.version === 1 ? bundle.records : bundle.pages.flat(),
+    genesisPersonId: view.creator.personId, remoteOwnerPersonId: document.ownerPersonId }) as WorkspaceWriteAuthorityEvidence
   if (evidence.genesisOwner.publicKey !== view.creator.publicKey || evidence.currentOwner.personId !== view.controller.personId ||
       evidence.currentOwner.publicKey !== view.controller.publicKey || evidence.currentEpoch !== view.controlEpoch) {
     throw new Error("Admitted workspace ownership differs from Rusty's signed controller")

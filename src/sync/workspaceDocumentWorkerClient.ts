@@ -1,0 +1,120 @@
+import type { HistoryEntry } from "../domain/historyTypes"
+import type { BlobDescriptor } from "@meta-uber/mesh-blob"
+import type { Doc } from "@automerge/automerge/slim"
+import type { LocalProfile } from "../domain/identity"
+import type { WorkspaceDocumentV2 } from "../domain/model"
+import type { WorkspaceRole } from "../domain/permissions"
+import { WorkspaceBoundaryPendingError } from "../workspaceAvailability"
+import type { WorkspaceAdmissionSource } from "../product-replica"
+import type { WorkerHistoryBasis } from "./workspaceBasisAdmission"
+import type { WorkspaceDocumentInspection, WorkspaceDocumentInspectionResults,
+  WorkspaceDocumentJob, WorkspaceDocumentOperation, WorkspaceDocumentReply, WorkspaceDocumentResult,
+  WorkspaceSnapshotAccess } from "./workspaceDocumentInspection"
+
+type Job = { resolve(result: WorkspaceDocumentResult): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }
+const pending = new Map<number, Job>()
+let worker: Worker | undefined
+let idleTimer: ReturnType<typeof setTimeout> | undefined
+let nextId = 0
+
+function retire(target: Worker, error?: Error): void {
+  if (worker !== target) return
+  clearTimeout(idleTimer)
+  target.terminate()
+  worker = undefined
+  for (const job of pending.values()) {
+    clearTimeout(job.timer)
+    job.reject(error ?? new Error("Workspace document worker stopped"))
+  }
+  pending.clear()
+}
+
+function documentWorker() {
+  if (worker) return worker
+  const target = new Worker(new URL("./workspaceDocumentWorker.ts", import.meta.url), { type: "module", name: "workspace-document" })
+  worker = target
+  target.onmessage = ({ data }: MessageEvent<WorkspaceDocumentReply>) => {
+    if (worker !== target) return
+    const job = pending.get(data.id)
+    if (!job) return
+    if ("error" in data && data.fatal) { retire(target, new Error(data.error)); return }
+    pending.delete(data.id)
+    clearTimeout(job.timer)
+    if ("error" in data) job.reject(data.boundaryPending ? new WorkspaceBoundaryPendingError() : new Error(data.error))
+    else job.resolve(data.result)
+    if (pending.size === 0) idleTimer = setTimeout(() => retire(target), 30_000)
+  }
+  target.onerror = event => {
+    event.preventDefault()
+    retire(target, new Error(event.message || "Workspace document inspection failed"))
+  }
+  target.onmessageerror = () => retire(target, new Error("Workspace document result could not be decoded"))
+  return target
+}
+
+export async function inspectDocument<Request extends WorkspaceDocumentInspection>(request: Request):
+  Promise<WorkspaceDocumentInspectionResults[Request["kind"]]> {
+  if (typeof window === "undefined") {
+    const { inspectWorkspaceDocument } = await import("./workspaceDocumentInspection")
+    return inspectWorkspaceDocument(request) as Promise<WorkspaceDocumentInspectionResults[Request["kind"]]>
+  }
+  return runDocumentJob(request) as Promise<WorkspaceDocumentInspectionResults[Request["kind"]]>
+}
+
+export async function readWorkspaceBytesInWorker(workspaceId: string) {
+  const result = await runDocumentJob({ kind: "stored-bytes", workspaceId })
+  if (result === null || result instanceof Uint8Array) return result
+  throw new Error("Workspace snapshot worker returned an unexpected result")
+}
+
+export async function readStoredWorkspaceOwner(workspaceId: string): Promise<string | undefined> {
+  const result = await runDocumentJob({ kind: "stored-owner", workspaceId })
+  return typeof result === "string" ? result : undefined
+}
+
+export async function coversStoredWorkspaceFrontier(workspaceId: string, heads: readonly string[]) {
+  return await runDocumentJob({ kind: "stored-frontier", workspaceId, heads }) === true
+}
+
+export async function readStoredItemHistory(workspaceId: string, entityId: string, heads: string[]): Promise<HistoryEntry[] | null> {
+  const result = await runDocumentJob({ kind: "item-history", workspaceId, entityId, heads })
+  return Array.isArray(result) ? result as HistoryEntry[] : null
+}
+
+export async function readStoredWorkspaceAttachments(workspaceId: string): Promise<BlobDescriptor[] | null> {
+  const result = await runDocumentJob({ kind: "stored-attachments", workspaceId })
+  return Array.isArray(result) ? result as BlobDescriptor[] : null
+}
+
+export async function readSnapshotAccess(bytes: Uint8Array, { identity, device, certificate }: LocalProfile,
+  decideHeadlessRole: (doc: Doc<WorkspaceDocumentV2>) => Promise<WorkspaceRole>): Promise<WorkspaceSnapshotAccess> {
+  if (typeof window === "undefined") {
+    const { inspectWorkspaceSnapshotAccess } = await import("./workspaceDocumentInspection")
+    return inspectWorkspaceSnapshotAccess(bytes, decideHeadlessRole)
+  }
+  const result = await runDocumentJob({ kind: "snapshot-access", bytes, profile: { identity, device, certificate } })
+  if (!result || typeof result !== "object" || !("role" in result)) throw new Error("Workspace access worker returned an unexpected result")
+  return result
+}
+
+export async function runBasisAdmissionInWorker(source: Omit<WorkspaceAdmissionSource, "receivedBasis">,
+  coordinates: WorkerHistoryBasis, mode: "admission" | "import") {
+  const result = await runDocumentJob({ kind: "basis-admission", source, coordinates, mode })
+  if (!result || typeof result !== "object" || !("authorizedDocument" in result)) {
+    throw new Error("Workspace admission worker returned an unexpected result")
+  }
+  return result
+}
+
+function runDocumentJob(request: WorkspaceDocumentOperation) {
+  const target = documentWorker()
+  clearTimeout(idleTimer)
+  return new Promise<WorkspaceDocumentResult>((resolve, reject) => {
+    const id = ++nextId
+    const timer = setTimeout(() => retire(target, new Error("Workspace document inspection timed out")), 60_000)
+    pending.set(id, { resolve, reject, timer })
+    const job: WorkspaceDocumentJob = { id, request }
+    try { target.postMessage(job) }
+    catch (error) { retire(target, new Error(String(error))) }
+  })
+}

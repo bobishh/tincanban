@@ -3,6 +3,35 @@ import { createJobSearchWorkspace } from "./support/workspaces"
 
 const intakeHash = "561c9b1cbaa3e9518d18b6e0555c1f8d4d11d3a9f4198978842489ec0da45958"
 
+test("Given a saved card, when its history worker fails, then overview remains available and history can be retried", async ({ page }) => {
+  await page.addInitScript(() => {
+    const post = Worker.prototype.postMessage
+    let failed = false
+    Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+      if (!failed && (message as { request?: { kind?: string } })?.request?.kind === "item-history") {
+        failed = true
+        throw new Error("Cannot send item history job")
+      }
+      Reflect.apply(post, this, [message, ...args])
+    }
+  })
+  await page.goto("/")
+  await createJobSearchWorkspace(page, "History worker")
+  await page.getByRole("button", { name: "Add lead to Lead", exact: true }).click()
+  const form = page.getByRole("dialog", { name: "Add item", exact: true })
+  await form.getByLabel("Company *").fill("History Corp")
+  await form.getByLabel("Role *").fill("Engineer")
+  await form.getByRole("button", { name: "Create item", exact: true }).click()
+  const detail = page.getByRole("dialog", { name: "Item overview", exact: true })
+  await detail.getByRole("tab", { name: "History", exact: true }).click()
+  const history = detail.getByRole("region", { name: "Item history", exact: true })
+  await expect(history.getByRole("alert")).toHaveText("Could not read current history")
+  await detail.getByRole("tab", { name: "Overview", exact: true }).click()
+  await expect(history).toHaveCount(0)
+  await detail.getByRole("tab", { name: "History", exact: true }).click()
+  await expect(history.getByRole("button", { name: "Inspect change", exact: true })).toBeVisible()
+})
+
 for (const width of [390, 1440]) {
   test(`Given a lead at ${width}px, when inspecting history and copying hashes, then a separate history tab preserves full values after clipboard failure`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })

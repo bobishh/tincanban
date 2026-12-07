@@ -52,7 +52,10 @@ const technicalDetails = (entry: HistoryEntry) => [
       </div>
     </template>
     <template v-else>
-      <h3>{{ history.length ? `${history.length} change${history.length === 1 ? '' : 's'}` : "No recorded history" }}</h3>
+      <h3>{{ history.length ? `${history.length} change${history.length === 1 ? '' : 's'}` : "History" }}</h3>
+      <p v-if="currentHistoryLoading" role="status" class="dialog-copy reading-explanation">Reading current history…</p>
+      <p v-else-if="currentHistoryError" role="alert" class="form-error reading-explanation">{{ currentHistoryError }}</p>
+      <p v-else-if="!history.length" class="dialog-copy reading-explanation">No recorded history</p>
       <div v-if="history.length" class="item-history-list">
         <div v-for="(entry, index) in history" :key="entry.hash" class="item-history-entry">
           <div class="item-history-head">

@@ -17,7 +17,7 @@ import { publishCommittedWorkspace, refreshAvailableWorkspaces, refreshCausalRev
 import { addWorkspaceToPersonalRoot, requireProfile, switchWorkspace } from "./stateWorkspaceActions"
 import { defaultStorage, type WorkspaceStorage, type WorkspaceTransactionContext } from "./storage"
 import type { StoredCausalEvidence } from "./storageJournal"
-import { durableAdmittedFrontierCredential, evaluateIncomingWorkspaceAdmission, importIncomingWorkspaceHistory, exportAuthorizationBundle, localWorkspaceAdmissionAuthority, workspaceRole } from "./sync/changeAuthorization"
+import { durableAdmittedFrontierCredential, evaluateIncomingWorkspaceAdmission, importIncomingWorkspaceHistory, exportDocumentAuthorizationBundle, localWorkspaceAdmissionAuthority, workspaceRole } from "./sync/changeAuthorization"
 import { meshTrace } from "./sync/meshTrace"
 import type { ReceivedWorkspaceCommit } from "./sync/workspaceSet"
 import { matchesWorkspaceAdmissionAuthority, packetMatchingVerifiedAuthority } from "./sync/authorityFingerprint"
@@ -470,7 +470,7 @@ export async function importWorkspaceDocument(
   if (existing) {
     try {
       const bytes = Automerge.save(doc)
-      const authorization = await exportAuthorizationBundle(bytes, profile)
+      const authorization = await exportDocumentAuthorizationBundle(doc, profile)
       await mergeAuthorizedWorkspace(doc.id, bytes, authorization, storage)
     } finally { Automerge.free(existing.doc) }
   } else {

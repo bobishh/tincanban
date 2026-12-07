@@ -1,4 +1,3 @@
-import * as Automerge from "@automerge/automerge/slim"
 import type { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { canonicalizeJson } from "@meta-uber/mesh-identity"
 import { toBase64Url } from "../domain/identity"
@@ -320,70 +319,68 @@ class ReceivedHistoryBaselineRepository {
     const ensureActivationCurrent = () => { basisClaim.ensureCurrent(); this.ensureCurrent() }
     const captured = captureReceivedHistoryCandidate(candidate)
     if (captured.workspaceId !== workspaceId) throw new Error("Received history candidate belongs to another workspace")
-    const doc = Automerge.load<{ id: string; title: string; archivedAt?: string | null }>(captured.document)
+    const { inspectDocument } = await import("./workspaceDocumentWorkerClient")
+    const doc = await inspectDocument({ kind: "metadata", bytes: captured.document })
+    if (doc.id !== workspaceId) throw new Error("Received history basis document belongs to another workspace")
+    const database = await openWorkspaceJournal()
+    ensureActivationCurrent()
+    const transaction = database.transaction(["snapshots", "receivedBaselines", "changes", "archivedChanges", "authorizations", "archivedAuthorizations", "frontiers", "revisions", "historyProgress"], "readwrite")
+    const done = transactionDone(transaction)
     try {
-      if (doc.id !== workspaceId) throw new Error("Received history basis document belongs to another workspace")
-      const heads = Automerge.getHeads(doc).sort()
-      const database = await openWorkspaceJournal()
-      ensureActivationCurrent()
-      const transaction = database.transaction(["snapshots", "receivedBaselines", "changes", "archivedChanges", "authorizations", "archivedAuthorizations", "frontiers", "revisions", "historyProgress"], "readwrite")
-      const done = transactionDone(transaction)
-      try {
-        const [snapshot, staged, changes, frontier, authorizationRow, revision, historyProgress] = await Promise.all([
-          requestResult(transaction.objectStore("snapshots").get(workspaceId)) as Promise<StoredWorkspaceSnapshot | undefined>,
-          requestResult(transaction.objectStore("receivedBaselines").get(`${workspaceId}:staged:${stageId}`)) as Promise<StoredReceivedHistoryBaseline | undefined>,
-          requestResult(transaction.objectStore("changes").index("workspaceId").getAll(workspaceId)) as Promise<Array<{ id: string; workspaceId: string; changeHash: string; bytes: Uint8Array; addedAt: string }>>,
-          requestResult(transaction.objectStore("frontiers").get(workspaceId)) as Promise<unknown>,
-          requestResult(transaction.objectStore("authorizations").get(workspaceId)) as Promise<{ records?: unknown[] } | undefined>,
-          requestResult(transaction.objectStore("revisions").get(workspaceId)) as Promise<{ revision?: string } | undefined>,
-          requestResult(transaction.objectStore("historyProgress").get(workspaceId)) as Promise<StoredHistoryProgress | undefined>,
-        ])
-        assertStagedCandidate(staged, captured, stageId)
-        assertStagedSnapshot(snapshot, staged)
-        const parent = staged.previousBaselineId
-          ? await requestResult(transaction.objectStore("receivedBaselines").get(`${workspaceId}:baseline:${staged.previousBaselineId}`)) as StoredReceivedHistoryBaseline | undefined
-          : undefined
-        assertVerifiedParent(staged.previousBaselineId, parent)
-        assertStagedRevision(revision, frontier, snapshot, staged, structuredClone(basisClaim.basis))
-        const nextSnapshot: StoredWorkspaceSnapshot = {
-          id: workspaceId, workspaceId, title: doc.title, archivedAt: doc.archivedAt ?? null, heads,
-          bytes: captured.document.slice(), savedAt: new Date().toISOString(),
-          receivedHistory: { baselineId: captured.baselineId, excludedLocalChangeHashes: [] },
-        }
-        const activatedSnapshotMetadata = snapshotMetadata(nextSnapshot)
-        const activationRevision = crypto.randomUUID()
-        const active: StoredReceivedHistoryBaseline = {
-          ...staged, id: `${workspaceId}:baseline:${captured.baselineId}`, state: "active",
-          baselineId: captured.baselineId, controlJson: captured.controlJson,
-          expectedSnapshot: null,
-          priorSnapshot: snapshot ? structuredClone(snapshot) : null,
-          priorFrontier: frontier ? structuredClone(frontier) : null,
-          priorHistoryProgress: historyProgress ? structuredClone(historyProgress) : undefined,
-          activatedAt: nextSnapshot.savedAt, activationRevision, activatedSnapshotMetadata,
-        }
-        ensureActivationCurrent()
-        archiveActiveChanges(transaction, workspaceId, captured.baselineId, changes)
-        const archivedAuthorizations = transaction.objectStore("archivedAuthorizations")
-        archivedAuthorizations.put({ id: `${workspaceId}:baseline:${captured.baselineId}`, workspaceId,
-          baselineId: captured.baselineId, records: structuredClone(authorizationRow?.records ?? []) })
-        transaction.objectStore("authorizations").put({ id: workspaceId, workspaceId, records: [] })
-        transaction.objectStore("snapshots").put(nextSnapshot)
-        transaction.objectStore("receivedBaselines").put(active)
-        transaction.objectStore("receivedBaselines").delete(staged.id)
-        transaction.objectStore("frontiers").delete(workspaceId)
-        transaction.objectStore("historyProgress").put({ id: workspaceId, workspaceId,
-          baselineId: captured.baselineId, admittedChanges: 0, encodedBytes: 0,
-          ...(historyProgress?.transitionId ? { transitionId: historyProgress.transitionId,
-            transitionPreviousBaselineId: historyProgress.transitionPreviousBaselineId } : {}) })
-        advanceWorkspaceRevision(transaction, workspaceId, { projection: "clear" }, activationRevision)
-        await done
-        ensureActivationCurrent()
-      } catch (error) {
-        try { transaction.abort() } catch { /* Transaction already completed. */ }
-        await done.catch(() => undefined)
-        throw error
+      const [snapshot, staged, changes, frontier, authorizationRow, revision, historyProgress] = await Promise.all([
+        requestResult(transaction.objectStore("snapshots").get(workspaceId)) as Promise<StoredWorkspaceSnapshot | undefined>,
+        requestResult(transaction.objectStore("receivedBaselines").get(`${workspaceId}:staged:${stageId}`)) as Promise<StoredReceivedHistoryBaseline | undefined>,
+        requestResult(transaction.objectStore("changes").index("workspaceId").getAll(workspaceId)) as Promise<Array<{ id: string; workspaceId: string; changeHash: string; bytes: Uint8Array; addedAt: string }>>,
+        requestResult(transaction.objectStore("frontiers").get(workspaceId)) as Promise<unknown>,
+        requestResult(transaction.objectStore("authorizations").get(workspaceId)) as Promise<{ records?: unknown[] } | undefined>,
+        requestResult(transaction.objectStore("revisions").get(workspaceId)) as Promise<{ revision?: string } | undefined>,
+        requestResult(transaction.objectStore("historyProgress").get(workspaceId)) as Promise<StoredHistoryProgress | undefined>,
+      ])
+      assertStagedCandidate(staged, captured, stageId)
+      assertStagedSnapshot(snapshot, staged)
+      const parent = staged.previousBaselineId
+        ? await requestResult(transaction.objectStore("receivedBaselines").get(`${workspaceId}:baseline:${staged.previousBaselineId}`)) as StoredReceivedHistoryBaseline | undefined
+        : undefined
+      assertVerifiedParent(staged.previousBaselineId, parent)
+      assertStagedRevision(revision, frontier, snapshot, staged, structuredClone(basisClaim.basis))
+      const nextSnapshot: StoredWorkspaceSnapshot = {
+        id: workspaceId, workspaceId, title: doc.title, archivedAt: doc.archivedAt, heads: doc.heads,
+        bytes: captured.document.slice(), savedAt: new Date().toISOString(),
+        receivedHistory: { baselineId: captured.baselineId, excludedLocalChangeHashes: [] },
       }
-    } finally { Automerge.free(doc) }
+      const activatedSnapshotMetadata = snapshotMetadata(nextSnapshot)
+      const activationRevision = crypto.randomUUID()
+      const active: StoredReceivedHistoryBaseline = {
+        ...staged, id: `${workspaceId}:baseline:${captured.baselineId}`, state: "active",
+        baselineId: captured.baselineId, controlJson: captured.controlJson,
+        expectedSnapshot: null,
+        priorSnapshot: snapshot ? structuredClone(snapshot) : null,
+        priorFrontier: frontier ? structuredClone(frontier) : null,
+        priorHistoryProgress: historyProgress ? structuredClone(historyProgress) : undefined,
+        activatedAt: nextSnapshot.savedAt, activationRevision, activatedSnapshotMetadata,
+      }
+      ensureActivationCurrent()
+      archiveActiveChanges(transaction, workspaceId, captured.baselineId, changes)
+      const archivedAuthorizations = transaction.objectStore("archivedAuthorizations")
+      archivedAuthorizations.put({ id: `${workspaceId}:baseline:${captured.baselineId}`, workspaceId,
+        baselineId: captured.baselineId, records: structuredClone(authorizationRow?.records ?? []) })
+      transaction.objectStore("authorizations").put({ id: workspaceId, workspaceId, records: [] })
+      transaction.objectStore("snapshots").put(nextSnapshot)
+      transaction.objectStore("receivedBaselines").put(active)
+      transaction.objectStore("receivedBaselines").delete(staged.id)
+      transaction.objectStore("frontiers").delete(workspaceId)
+      transaction.objectStore("historyProgress").put({ id: workspaceId, workspaceId,
+        baselineId: captured.baselineId, admittedChanges: 0, encodedBytes: 0,
+        ...(historyProgress?.transitionId ? { transitionId: historyProgress.transitionId,
+          transitionPreviousBaselineId: historyProgress.transitionPreviousBaselineId } : {}) })
+      advanceWorkspaceRevision(transaction, workspaceId, { projection: "clear" }, activationRevision)
+      await done
+      ensureActivationCurrent()
+    } catch (error) {
+      try { transaction.abort() } catch { /* Transaction already completed. */ }
+      await done.catch(() => undefined)
+      throw error
+    }
   }
 
   /** A confirmed storage CAS refusal leaves the original active basis intact; retain the failed candidate as inactive evidence. */

@@ -84,12 +84,16 @@ const fullAdmissionEntrances = {
   importWorkspaceHistory: {
     "src/product-replica/historicalAutomationAuthority.ts": ["admitHistoricalAutomationAuthority"],
     "src/sync/workspaceAdmissionWorker.ts": ["handleHistoryImport"],
+    "src/sync/workspaceBasisAdmission.ts": ["admitWorkspaceBasis"],
     "src/sync/workspaceAdmissionClient.ts": ["runWorkspaceInitialImport"],
     "src/sync/workspaceHistoryRecoveryAdmission.ts": ["computeRecoveryAdmission"],
     "workers/automation/src/replica.ts": ["activate"],
   },
   handleHistoryImport: {
     "src/sync/workspaceAdmissionWorker.ts": ["handleAdmission"],
+  },
+  admitWorkspaceBasis: {
+    "src/sync/workspaceDocumentWorker.ts": ["runDocumentOperation"],
   },
   runWorkspaceInitialImport: {
     "src/sync/workspaceAdmissionReuse.ts": ["admitImportedWorkspace"],
@@ -126,7 +130,7 @@ function assertFullAdmissionEntrances(path, source) {
       : ts.isBindingElement(node) || ts.isImportSpecifier(node) || ts.isExportSpecifier(node) ? node.propertyName ?? node.name
       : ts.isIdentifier(node) ? node : undefined
     if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier) &&
-        /(?:workspaceHistoryImport|workspaceAdmissionClient|workspaceAdmissionReuse|changeAuthorization|historicalAutomationAuthority|tincanban_browser_policy|mesh-transport\/wasm)(?:\.\w+)?$/.test(node.moduleSpecifier.text)) {
+        /(?:workspaceHistoryImport|workspaceAdmissionClient|workspaceAdmissionReuse|workspaceBasisAdmission|changeAuthorization|historicalAutomationAuthority|tincanban_browser_policy|mesh-transport\/wasm)(?:\.\w+)?$/.test(node.moduleSpecifier.text)) {
       assert.ok(node.exportClause && ts.isNamedExports(node.exportClause), `${path} re-exports a full admission module`)
     }
     if (name && (ts.isIdentifier(name) || ts.isStringLiteral(name)) && Object.hasOwn(fullAdmissionEntrances, name.text)) {
@@ -147,6 +151,7 @@ function assertFullAdmissionEntrances(path, source) {
       const importReference = ts.isImportSpecifier(node) && !node.propertyName && allowed.length > 0
       const importBinding = ts.isBindingElement(node) && !node.propertyName && allowed.includes(enclosing) &&
         (path === "src/sync/workspaceAdmissionClient.ts" && name.text === "importWorkspaceHistory" ||
+         path === "src/sync/workspaceDocumentWorker.ts" && name.text === "admitWorkspaceBasis" ||
          path === "src/sync/changeAuthorization.ts" && name.text === "importReceivedWorkspace")
       assert.ok(declaration || nameOfProperty || directCall || fallbackCall || importReference || importBinding,
         `${path}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1} can access full admission through ${name.text}`)
@@ -178,6 +183,8 @@ test("Full causal admission rejects aliases, re-exports and wrappers outside its
     'const { evaluateCausalAdmission: replay } = native',
     'export { importWorkspaceHistory as sync } from "./workspaceHistoryImport"',
     'export * from "./workspaceHistoryImport"',
+    'export * from "./workspaceBasisAdmission"',
+    'function sync(input) { return admitWorkspaceBasis(input) }',
     'function sync(input) { return importWorkspaceHistory(input, policy) }',
     'function sync(input) { return client.runWorkspaceInitialImport(input) }',
     'async function sync(input) { return (await import("./workspaceHistoryImport")).admitOwnerReconnectHistory(input) }',

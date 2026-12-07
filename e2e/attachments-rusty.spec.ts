@@ -24,6 +24,15 @@ test("Given confirmed Rusty attachment coverage, when the source browser closes,
   let sourceClosed = false
   let rusty: Awaited<ReturnType<typeof startRustyService>> | undefined
   try {
+    await source.addInitScript(() => {
+      const post = Worker.prototype.postMessage
+      Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+        if ((message as { request?: { kind?: string } })?.request?.kind === "replica-publish") {
+          sessionStorage.setItem("rusty-publish-worker", "used")
+        }
+        Reflect.apply(post, this, [message, ...args])
+      }
+    })
     await source.goto(baseURL!)
     await ensureJobSearchWorkspace(source)
     const trustedOwner = await source.evaluate(async () => {
@@ -84,6 +93,7 @@ test("Given confirmed Rusty attachment coverage, when the source browser closes,
     // First connection registers Identity and board scopes before uploading every attachment chunk.
     await expect(rustyPanel.locator(":scope > .rusty-connections").getByText("Synced", { exact: true }))
       .toBeVisible({ timeout: browserName === "webkit" ? 60_000 : 30_000 })
+    expect(await source.evaluate(() => sessionStorage.getItem("rusty-publish-worker"))).toBe("used")
     await source.getByRole("dialog", { name: "Device sync" }).getByRole("button", { name: "Close", exact: true }).click()
     await source.getByRole("button", { name: "Open Northstar Attachment Test — Encrypted file recipient", exact: true }).click()
     const sourceDetail = source.getByRole("dialog", { name: "Item overview" })

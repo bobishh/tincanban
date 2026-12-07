@@ -88,6 +88,39 @@ it("Given separate application clients for one scope, when a client is replaced 
 
 beforeEach(() => { captured.stores.length = 0; background.run.mockReset() })
 
+it("Given a Rusty document revision is needed, when snapshot inspection fails in the browser, then retry in a fresh worker", async () => {
+  const requests: Array<{ id: number; request: { kind: string; bytes: Uint8Array } }> = []
+  let starts = 0
+  class SnapshotWorker {
+    onmessage?: (event: { data: unknown }) => void
+    onerror?: (event: { preventDefault(): void; message: string }) => void
+    constructor() { starts++ }
+    postMessage(message: typeof requests[number]) {
+      requests.push(message)
+      queueMicrotask(() => {
+        if (starts === 1) this.onerror?.({ preventDefault() {}, message: "Inspection unavailable" })
+        else this.onmessage?.({ data: { id: message.id, result: { id: "workspace-a", ownerPersonId: "owner", heads: ["head-a", "head-b"] } } })
+      })
+    }
+    terminate() {}
+  }
+  const app = makeTincanban("owner")
+  createBlindReplica(makeConfig(), app, () => {}, async () => {})
+  const revision = captured.stores[0]!.store.documentRevision as (bytes: Uint8Array) => Promise<string>
+  vi.stubGlobal("window", {})
+  vi.stubGlobal("Worker", SnapshotWorker)
+  try {
+    const bytes = new Uint8Array([1, 2, 3])
+    await expect(revision(bytes)).rejects.toThrow("Inspection unavailable")
+    await expect(revision(bytes)).resolves.toBe("head-a,head-b")
+    expect(starts).toBe(2)
+    expect(requests.map(({ request }) => request)).toEqual([
+      { kind: "metadata", bytes }, { kind: "metadata", bytes },
+    ])
+    expect(bytes.byteLength).toBe(3)
+  } finally { vi.unstubAllGlobals() }
+})
+
 it("Given a slow attachment upload, when snapshot preparation schedules it, then metadata remains independent and repeated ticks share the same background work", async () => {
   const owner = crypto.randomUUID()
   await setReplicaPreference(owner, makeConfig())

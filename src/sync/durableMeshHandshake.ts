@@ -1,7 +1,7 @@
 import { listPendingWorkspaceDepartures } from "../storageWorkspaceDeparture"
 import { routedOwnerWorkspaceIds } from "./durableMeshDialRoutes"
 import { sha256Base64Url, type LocalProfile} from "../domain/identity"
-import * as Automerge from "@automerge/automerge/slim"
+import { inspectDocument } from "./workspaceDocumentWorkerClient"
 import type { DeviceCertificate, WorkspaceGrant } from "../domain/model"
 import { BrowserMeshHandshake, BrowserMeshOutgoingHandshake, BrowserMeshLifecycle, MeshHandshakeCodec, type MeshHandshakePayload } from "@meta-uber/mesh-runtime"
 import { defaultProofStore } from "../domain/proofs"
@@ -127,12 +127,8 @@ export abstract class DurableMeshHandshake extends DurableMeshAuthority {
 
   protected async admitSignedPeer(credential: WorkspaceMeshCredential, handshake: MeshHandshakePayload, remoteEndpointId: string) {
     const bytes = await this.options.workspaceStore.read(credential.workspaceId)
-    const doc = Automerge.load<{ id: string; ownerPersonId: string }>(bytes)
-    let genesisOwnerPersonId: string
-    try {
-      if (doc.id !== credential.workspaceId) throw new Error("Mesh document does not match workspace")
-      genesisOwnerPersonId = doc.ownerPersonId
-    } finally { Automerge.free(doc) }
+    const { id, ownerPersonId: genesisOwnerPersonId } = await inspectDocument({ kind: "metadata", bytes })
+    if (id !== credential.workspaceId) throw new Error("Mesh document does not match workspace")
     const genesisOwner = ownerAuthorities(credential).find(owner => owner.personId === genesisOwnerPersonId)
     if (!genesisOwner) throw new Error("Workspace genesis owner is unavailable")
     return this.rustAuthenticatedSessions().admit(handshake, {

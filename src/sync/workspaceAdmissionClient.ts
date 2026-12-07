@@ -1,5 +1,6 @@
 import type { WorkspaceAdmissionInput, WorkspaceAdmissionResult, WorkspaceAdmissionSource } from "../product-replica"
 import type { WorkspaceAdmissionRequest, WorkspaceAdmissionResponse } from "./workspaceAdmissionWorkerContract"
+import { receivedHistoryBasisIdentity } from "../product-replica/receivedHistoryBasisIdentity"
 import type { WorkspaceAccessInput } from "./workspaceAccessInput"
 import type { WorkspaceRole } from "../domain/permissions"
 import { WorkspaceBoundaryPendingError } from "../workspaceAvailability"
@@ -158,29 +159,54 @@ function installOnlineWarmup() {
 
 export async function runWorkspaceAdmission(input: WorkspaceAdmissionInput): Promise<WorkspaceAdmissionResult> {
   const { history, receivedBasis, ...source } = input
-  // The opaque Native baseline handle cannot cross the browser Worker boundary.
-  // Starting from the compact basis still needs the handle on this side.
-  if (history.kind === "basis" || typeof window === "undefined") {
+  if (typeof window === "undefined") {
     const [{ computeWorkspaceAdmission }, { WasmStateCore }] = await Promise.all([
       import("../product-replica"), import("../vendor/browser-policy/tincanban_browser_policy.js"),
     ])
     return computeWorkspaceAdmission({ ...source, history, receivedBasis }, WasmStateCore)
   }
-  const result = await runPolicyRequest({ ...source, history }, "admission")
+  const result = history.kind === "basis"
+    ? await runAdmissionFromStoredBasis(source, history.basis, "admission")
+    : await runPolicyRequest({ ...source, history }, "admission")
   if (typeof result === "string") throw new Error("Workspace admission response has the wrong type")
   return result
 }
 
 /** Separate request for history with no local verified frontier. */
 export async function runWorkspaceInitialImport(input: WorkspaceAdmissionSource): Promise<WorkspaceAdmissionResult> {
-  if (input.receivedBasis || typeof window === "undefined") {
+  if (typeof window === "undefined") {
     const [{ importWorkspaceHistory }, { WasmStateCore }] = await Promise.all([
       import("../product-replica/workspaceHistoryImport"), import("../vendor/browser-policy/tincanban_browser_policy.js"),
     ])
     return importWorkspaceHistory(input, WasmStateCore)
   }
-  const result = await runPolicyRequest(input, "import")
+  const { receivedBasis, ...source } = input
+  const result = receivedBasis
+    ? await runAdmissionFromStoredBasis(source, receivedBasis, "import")
+    : await runPolicyRequest(source, "import")
   if (typeof result === "string") throw new Error("Workspace import response has the wrong type")
+  return result
+}
+
+async function runAdmissionFromStoredBasis(source: Omit<WorkspaceAdmissionSource, "receivedBasis">,
+  basis: NonNullable<WorkspaceAdmissionSource["receivedBasis"]>, mode: "admission" | "import") {
+  const [{ stateRuntime }, { readPendingPeerEvidence }, { runBasisAdmissionInWorker }] = await Promise.all([
+    import("../stateContext"), import("./receivedHistoryCandidate"), import("./workspaceDocumentWorkerClient"),
+  ])
+  const profile = stateRuntime.currentProfile
+  const coordinates = receivedHistoryBasisIdentity(basis)
+  if (!profile || typeof coordinates?.baselineId !== "string" || typeof coordinates.genesisHash !== "string") {
+    throw new WorkspaceBoundaryPendingError()
+  }
+  const { personId, publicKey: identityKey } = profile.identity
+  const { deviceId, publicKey: deviceKey } = profile.device
+  const certificate = profile.certificate.signature
+  const result = await runBasisAdmissionInWorker(source, { baselineId: coordinates.baselineId,
+    genesisHash: coordinates.genesisHash, personId, pending: readPendingPeerEvidence(basis) }, mode)
+  const current = stateRuntime.currentProfile
+  if (current?.identity.personId !== personId || current.identity.publicKey !== identityKey ||
+    current.device.deviceId !== deviceId || current.device.publicKey !== deviceKey ||
+    current.certificate.signature !== certificate) throw new Error("Identity changed during history admission")
   return result
 }
 

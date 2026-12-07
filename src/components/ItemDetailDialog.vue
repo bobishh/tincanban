@@ -44,6 +44,8 @@ const props = defineProps<{
   execute?: (command: Command) => Promise<void>
   discussBlock?: (itemId: string, fieldId: string) => void
   readHistory?: () => HistoryEntry[]
+  currentHistoryLoading?: boolean
+  currentHistoryError?: string
   historyNames?: Record<string, string>
   historyLoading?: boolean
   historyError?: string
@@ -67,6 +69,7 @@ const emit = defineEmits<{
   (e: "restoreItem", itemId: string): void
   (e: "restoreVersion", changeHash: string): void
   (e: "loadEarlierHistory"): void
+  (e: "historyVisibility", open: boolean): void
   (e: "update:quickNote", value: string): void
   (e: "saveNote"): void
   (e: "updateMarkdown", item: Item, markdown: string): void
@@ -89,6 +92,7 @@ watch(activeTab, () => {
 
 function showTab(tab: CardTab) {
   activeTab.value = tab
+  emit("historyVisibility", tab === "history")
   if (tab !== "history") listView.value = tab
   canvasOpen.value = false
 }
@@ -346,6 +350,7 @@ function discuss(block: CardContentBlock) { props.discussBlock?.(props.item.id, 
     <section v-if="readHistory" v-show="activeTab === 'history'" class="detail-history" :id="`${tabId}-history-panel`"
       role="tabpanel" :aria-labelledby="`${tabId}-history`">
       <ItemHistoryPanel v-if="activeTab === 'history'" :history="readHistory()" :verified-people="historyNames" :read-only="readOnly"
+        :current-history-loading="currentHistoryLoading" :current-history-error="currentHistoryError"
         :history-loading="historyLoading" :history-error="historyError" :history-notice="historyNotice" :history-has-more="historyHasMore"
         :restore-saving="restoreSaving" :restore-error="restoreError" :restore-notice="restoreNotice"
         @restore-version="emit('restoreVersion', $event)" @load-earlier-history="emit('loadEarlierHistory')" />

@@ -10,6 +10,8 @@ import { createAttachmentAccessGuard } from "./attachmentAccess"
 import { AttachmentTransfer } from "./attachmentTransfer"
 import { confirmRustyAttachmentCoverage } from "./attachmentCoverage"
 import { listWorkspaceAttachments } from "./workspaceAttachments"
+import { readStoredWorkspaceAttachments } from "./workspaceDocumentWorkerClient"
+import { WorkspaceUnavailableError } from "../workspaceAvailability"
 import { WorkspaceAttachmentReplication } from "./workspaceAttachmentReplication"
 import type { AttachmentCoverageStatus } from "./attachmentReplicationTypes"
 import type { BlobDescriptor } from "@meta-uber/mesh-blob"
@@ -54,7 +56,14 @@ export function createWorkspaceAttachmentReplication(app: AttachmentApp, configI
   let coverageSupport: Promise<boolean> | undefined
   return new WorkspaceAttachmentReplication(config.workspaceId, {
     current,
-    list: async () => { await current(); return app.withWorkspaceDoc(config.workspaceId, listWorkspaceAttachments) },
+    list: async () => {
+      await current()
+      if (typeof window === "undefined") return app.withWorkspaceDoc(config.workspaceId, listWorkspaceAttachments)
+      const descriptors = await readStoredWorkspaceAttachments(config.workspaceId)
+      if (!descriptors) throw new WorkspaceUnavailableError()
+      await current()
+      return descriptors
+    },
     locators: () => index.read(),
     guard: (descriptor, mode) => createAttachmentAccessGuard(app, config, descriptor, mode, guardIdentity),
     prepared: async descriptor => {

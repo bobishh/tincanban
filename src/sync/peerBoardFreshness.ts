@@ -1,6 +1,4 @@
-import { hasHeads, free } from "@automerge/automerge/slim"
 import { shallowReactive } from "vue"
-import { defaultStorage } from "../storage"
 import { replicaConfirmationLifetime, type BoardFreshness } from "./replicationHealth"
 
 type Peer = { workspaceId: string; deviceId: string; online: boolean; revokedAt?: string | null }
@@ -38,9 +36,7 @@ export function createPeerBoardChecks(covers = coversAdmittedFrontier) {
 
 function peerKey(workspaceId: string, peerId: string) { return `${workspaceId}/${peerId}` }
 
-async function coversAdmittedFrontier(workspaceId: string, heads: readonly string[]): Promise<boolean> {
-  const saved = await defaultStorage.loadWorkspaceDoc(workspaceId)
-  if (!saved) return false
-  try { return hasHeads(saved.doc, [...heads]) }
-  finally { free(saved.doc) }
+async function coversAdmittedFrontier(workspaceId: string, heads: readonly string[]) {
+  const { coversStoredWorkspaceFrontier } = await import("./workspaceDocumentWorkerClient")
+  return coversStoredWorkspaceFrontier(workspaceId, heads)
 }

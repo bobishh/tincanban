@@ -1,4 +1,5 @@
 import { computed, onScopeDispose, ref, shallowRef, watch } from "vue"
+import { getHeads } from "@automerge/automerge/slim"
 import type { AppBoardContext } from "./useAppBoard"
 import type { HistoryEntry } from "../domain/history"
 import type { createWorkspaceArchivedHistorySession } from "./workspaceArchivedHistory"
@@ -54,5 +55,41 @@ export function useArchivedItemHistory(core: Pick<AppBoardContext, "tincanban" |
     return (await currentSession()).readVersion(hash)
   }
   return { selectedHistoryItemId, archivedItemHistory, archivedHistoryLoading, archivedHistoryError, archivedHistoryNotice,
-    archivedHistoryHasMore, loadEarlierItemHistory, readArchivedItemVersion }
+    archivedHistoryHasMore, loadEarlierItemHistory, readArchivedItemVersion, ...useCurrentItemHistory(core) }
+}
+
+function useCurrentItemHistory({ tincanban, selectedItemId }: Pick<AppBoardContext, "tincanban" | "selectedItemId">) {
+  const visible = ref(false)
+  const currentItemHistory = shallowRef<HistoryEntry[]>([])
+  const currentHistoryLoading = ref(false)
+  const currentHistoryError = ref("")
+  const workspaceId = () => tincanban.activeWorkspace.id
+  const version = () => tincanban.docVersion.value
+  watch([workspaceId, selectedItemId], () => {
+    visible.value = false
+    currentItemHistory.value = []
+  }, { flush: "sync" })
+  watch([visible, version], async ([open], _previous, onCleanup) => {
+    currentHistoryLoading.value = false
+    currentHistoryError.value = ""
+    const entityId = selectedItemId.value
+    const doc = open && entityId ? tincanban.getActiveDoc() : null
+    if (!doc || !entityId || doc.id !== workspaceId()) return
+    let current = true
+    onCleanup(() => { current = false })
+    currentHistoryLoading.value = true
+    try {
+      const heads = getHeads(doc).sort()
+      const { readStoredItemHistory } = await import("../sync/workspaceDocumentWorkerClient")
+      if (!current) return
+      const entries = await readStoredItemHistory(workspaceId(), entityId, heads)
+      if (!current) return
+      if (!entries) throw new Error("Stored history changed")
+      currentItemHistory.value = entries
+    } catch {
+      if (current) currentHistoryError.value = "Could not read current history"
+    } finally { if (current) currentHistoryLoading.value = false }
+  })
+  return { currentItemHistory, currentHistoryLoading, currentHistoryError,
+    setCurrentHistoryVisible: (open: boolean) => { visible.value = open } }
 }

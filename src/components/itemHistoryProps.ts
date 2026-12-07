@@ -2,6 +2,8 @@ import type { HistoryEntry } from "../domain/historyTypes"
 
 export interface ItemHistoryProps {
   history: HistoryEntry[]
+  currentHistoryLoading?: boolean
+  currentHistoryError?: string
   readOnly?: boolean
   historyLoading?: boolean
   historyError?: string

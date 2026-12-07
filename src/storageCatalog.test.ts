@@ -6,7 +6,7 @@ import { includesWorkspaceHeads } from "./storageCatalog"
 
 vi.mock("@automerge/automerge/slim", async () => {
   const actual = await vi.importActual<typeof Automerge>("@automerge/automerge/slim")
-  return { ...actual, getAllChanges: vi.fn(actual.getAllChanges) }
+  return { ...actual, getAllChanges: vi.fn(actual.getAllChanges), getChangesMetaSince: vi.fn(actual.getChangesMetaSince) }
 })
 beforeAll(async () => {
   const wasm = await readFile("node_modules/@automerge/automerge/dist/automerge.wasm")
@@ -20,12 +20,18 @@ it("checks ancestor and merged branch heads using metadata without expanding tex
   const second = Automerge.change(Automerge.clone(base), draft => { draft.title = "Second branch" })
   const merged = Automerge.merge(Automerge.clone(first), second)
   const expanded = vi.mocked(Automerge.getAllChanges)
+  const history = vi.mocked(Automerge.getChangesMetaSince)
+  const firstView = Automerge.view(merged, Automerge.getHeads(first))
   expanded.mockClear()
+  history.mockClear()
   try {
     expect(includesWorkspaceHeads(first, Automerge.getHeads(base))).toBe(true)
     expect(includesWorkspaceHeads(first, Automerge.getHeads(second))).toBe(false)
     expect(includesWorkspaceHeads(merged, Automerge.getHeads(first))).toBe(true)
     expect(includesWorkspaceHeads(merged, Automerge.getHeads(second))).toBe(true)
+    expect(includesWorkspaceHeads(firstView, Automerge.getHeads(base))).toBe(true)
+    expect(includesWorkspaceHeads(firstView, Automerge.getHeads(second))).toBe(false)
     expect(expanded.mock.calls.length).toBe(0)
+    expect(history.mock.calls.length).toBe(0)
   } finally { for (const doc of [base, first, second, merged]) Automerge.free(doc) }
 })

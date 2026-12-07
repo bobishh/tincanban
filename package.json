@@ -8,7 +8,7 @@
   ],
   "scripts": {
     "postinstall": "node scripts/patch-otel-response-drain.mjs",
-    "quality": "npm run quality:types && npm run quality:lint && npm run quality:css && npm run quality:layout && npm run quality:ui-surfaces && npm run quality:dead && npm run quality:deps && npm run quality:dup && npm run quality:patterns",
+    "quality": "npm run quality:types && npm run quality:lint && npm run quality:css && npm run quality:layout && npm run quality:ui-surfaces && npm run quality:dead && npm run quality:deps && npm run quality:dup && npm run quality:patterns && npm run quality:history-thread",
     "dev": "vite",
     "build": "vue-tsc -p tsconfig.app.json --noEmit && vite build",
     "preview": "vite preview",
@@ -25,6 +25,7 @@
     "quality:replica": "depcruise src/product-replica workers/automation/src --config .replica-dependency-cruiser.cjs --output-type err-long",
     "quality:dup": "jscpd src --config .jscpd.json",
     "quality:patterns": "ast-grep test --config sgconfig.yml --test-dir quality-rule-tests --skip-snapshot-tests && ast-grep scan src workers/automation/src --config sgconfig.yml --report-style short",
+    "quality:history-thread": "node --test scripts/check-main-thread-automerge.test.mjs && node scripts/check-main-thread-automerge.mjs",
     "quality:size": "node --test scripts/build-budget-files.test.mjs && npm run build && size-limit",
     "verify:meta-mesh": "node scripts/verify-meta-mesh.mjs",
     "test:coverage": "vitest run --coverage",

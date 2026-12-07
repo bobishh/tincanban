@@ -74,7 +74,7 @@ export function selectedIdentityLocalBoardIds(
 }
 
 function isUntouchedDefaultBoard(doc: Automerge.Doc<WorkspaceDocumentV2>): boolean {
-  return Automerge.getAllChanges(doc).length === 1 && matchesDefaultSeed(doc)
+  return Automerge.stats(doc).numChanges === 1 && matchesDefaultSeed(doc)
 }
 
 /** Automatic member-profile publication does not make the starter a preferred board after sign-in. */

@@ -1,4 +1,4 @@
-import { free, getHeads, getMissingDeps, hasHeads, load } from "@automerge/automerge/slim"
+import { inspectDocument } from "./workspaceDocumentWorkerClient"
 import { readArchiveIndex, type ArchiveObjectStore, type ArchiveIndexRoot, type ArchiveTreeContext } from "@meta-uber/mesh-replication/history-archive"
 import { sha256Base64Url } from "../domain/identity"
 import { defaultStorage } from "../storage"
@@ -44,7 +44,8 @@ export async function archiveContainsAdmittedChange(catalogue: HistoryCatalogue,
 export async function isArchivedStorageSnapshot(workspaceId: string, personId: string, bytes: Uint8Array, guard: () => void,
   openLegacyReader?: OpenLegacyArchiveReader): Promise<boolean> {
   return withLocalArchive(workspaceId, personId, guard, async (basis, checkpoint) => {
-    const heads = archivedHeads(bytes, checkpoint)
+    const heads = await inspectDocument({ kind: "archive-frontier", bytes, genesisHash: checkpoint.genesisHash })
+    guard()
     if (!heads) return false
     if (!await archiveCoversHashes(basis, checkpoint, heads, personId, guard, openLegacyReader)) {
       throw new Error("Storage contains an edit outside this board's archived history")
@@ -78,18 +79,6 @@ async function withLocalArchive(workspaceId: string, personId: string, guard: ()
     guard()
     return covered
   } finally { if (!cached) basis.free() }
-}
-
-function archivedHeads(bytes: Uint8Array, payload: Checkpoint): string[] | undefined {
-  const snapshot = load(bytes)
-  try {
-    if (hasHeads(snapshot, [payload.genesisHash])) return undefined
-    const heads = getHeads(snapshot)
-    if (!heads.length || heads.length > 256 || getMissingDeps(snapshot, heads).length) {
-      throw new Error("Storage snapshot does not contain a complete archived frontier")
-    }
-    return heads
-  } finally { free(snapshot) }
 }
 
 async function archiveCoversHashes(basis: WasmVerifiedReceivedHistoryBaseline, checkpoint: Checkpoint, hashes: readonly string[],

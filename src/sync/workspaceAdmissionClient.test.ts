@@ -4,6 +4,10 @@ import type { WorkspaceAdmissionRequest, WorkspaceAdmissionResponse } from "./wo
 
 const workers: FakeWorker[] = []
 const onlineListeners: Array<() => void> = []
+const { submitBasis } = vi.hoisted(() => ({ submitBasis: vi.fn() }))
+vi.mock("./workspaceDocumentWorkerClient", () => ({ runBasisAdmissionInWorker: submitBasis }))
+vi.mock("../stateContext", () => ({ stateRuntime: { currentProfile: { identity: { personId: "person", publicKey: "identity-key" },
+  device: { deviceId: "device", publicKey: "device-key" }, certificate: { signature: "certificate" } } } }))
 class FakeWorker {
   requests: WorkspaceAdmissionRequest[] = []
   onmessage?: (event: MessageEvent<WorkspaceAdmissionResponse>) => void
@@ -30,6 +34,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   workers.length = 0
   onlineListeners.length = 0
+  submitBasis.mockReset()
   vi.stubGlobal("window", { addEventListener: vi.fn((type: string, listener: () => void) => {
     if (type === "online") onlineListeners.push(listener)
   }) })
@@ -65,6 +70,22 @@ it("Given an archived board with a retained frontier, when checking its next cha
   expect(request.input).toMatchObject({ history: source.history })
   expect(request.input).not.toHaveProperty("receivedBasis")
   await expect(checking).resolves.toEqual(result)
+})
+
+it.each(["import", "append"] as const)("Given a verified compact basis for %s, then reopen that exact basis in the worker", async mode => {
+  const { runWorkspaceAdmission, runWorkspaceInitialImport } = await import("./workspaceAdmissionClient")
+  const basis = { envelope: () => ({ payload: { baselineId: "baseline", genesisHash: "genesis" } }),
+  } as unknown as NonNullable<WorkspaceAdmissionInput["receivedBasis"]>
+  const { workspaceId, remote, knownAuthority, authorization, now } = input()
+  const source = { workspaceId, remote, knownAuthority, authorization, now }
+  submitBasis.mockResolvedValue(result)
+  const checking = mode === "import" ? runWorkspaceInitialImport({ ...source, receivedBasis: basis })
+    : runWorkspaceAdmission({ ...source, history: { kind: "basis", basis } })
+  await expect(checking).resolves.toEqual(result)
+  expect(submitBasis).toHaveBeenCalledOnce()
+  expect(submitBasis).toHaveBeenCalledWith(source, { baselineId: "baseline", genesisHash: "genesis", personId: "person" },
+    mode === "import" ? "import" : "admission")
+  expect(workers).toHaveLength(0)
 })
 
 it("Given verified history in a warm worker, When checking access, Then the same worker validates rights without another WASM instance", async () => {

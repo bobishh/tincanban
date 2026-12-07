@@ -1,8 +1,7 @@
-import * as Automerge from "@automerge/automerge/slim"
 import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
 import type { OwnerReconnectAuthenticatedPeer, OwnerReconnectHistoryReader, OwnerReconnectSourceState,
   VerifiedOwnerReconnectWorkspace } from "@meta-uber/mesh-workspace"
-import type { WorkspaceGrant, WorkspaceDocumentV2 } from "../domain/model"
+import type { WorkspaceGrant } from "../domain/model"
 import type { LocalProfile } from "../domain/identity"
 import { canonicalizeJson, fromBase64Url } from "../domain/identity"
 import { workspaceRole, exportAuthorizationBundle } from "../sync/changeAuthorization"
@@ -17,6 +16,7 @@ import { readLocal, writeLocal } from "../localDb"
 import { withLocalStateWriteLock } from "../localStateLock"
 import { defaultStorage } from "../storage"
 import { recoveryProjectionAccess } from "../sync/workspaceHistoryRecoveryAdmission"
+import { inspectDocument, readSnapshotAccess } from "../sync/workspaceDocumentWorkerClient"
 import type { WorkspaceWriteAuthorityEvidence } from "../product-replica"
 import type { DurableMesh } from "../sync/durableMesh"
 
@@ -75,13 +75,12 @@ type ParticipantBoard = {
 }
 type ParticipantStorage = Pick<OwnerReconnectSourceState, "grant" | "replicaConfig" | "ownerStorageProof" | "scopeAuthoritySnapshot">
 
-export function verifiedOwnerReconnectTitle(workspace: unknown): string {
+export async function verifiedOwnerReconnectTitle(workspace: unknown): Promise<string> {
   if (!workspace || typeof workspace !== "object" || Array.isArray(workspace)) throw new Error("Verified board snapshot is malformed")
   const entry = workspace as WorkspaceEntry
   if (typeof entry.bytes !== "string") throw new Error("Verified board snapshot is malformed")
-  const doc = Automerge.load<WorkspaceDocumentV2>(fromBase64Url(entry.bytes))
-  try { return typeof doc.title === "string" && doc.title.trim() ? doc.title : "Untitled board" }
-  finally { Automerge.free(doc) }
+  const { title } = await inspectDocument({ kind: "metadata", bytes: fromBase64Url(entry.bytes) })
+  return typeof title === "string" && title.trim() ? title : "Untitled board"
 }
 
 export async function expectedOwnerForReconnect(input: { workspaceId: string; store: WorkspaceSetStore }): Promise<{ personId: string; publicKey: string }> {
@@ -153,14 +152,11 @@ async function readParticipantBoard(input: Parameters<typeof readOwnerReconnectS
   }
   const document = await input.store.read(input.workspaceId)
   await input.ensureCurrent()
-  const doc = Automerge.load<WorkspaceDocumentV2>(document)
-  let role: Awaited<ReturnType<typeof workspaceRole>>
-  try {
-    if (doc.id !== input.workspaceId || doc.ownerPersonId !== credential.ownerPersonId) {
-      throw new Error("Current board authority does not match this copy")
-    }
-    role = await workspaceRole(doc, input.profile)
-  } finally { Automerge.free(doc) }
+  const { id, ownerPersonId, role } = await readSnapshotAccess(document, input.profile, doc => workspaceRole(doc, input.profile))
+  if (id !== input.workspaceId || ownerPersonId !== credential.ownerPersonId) {
+    throw new Error("Current board authority does not match this copy")
+  }
+  await input.ensureCurrent()
   return { credential, authority, document, role }
 }
 

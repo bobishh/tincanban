@@ -10,6 +10,25 @@ const MAX_SIGNED_BASELINE_BYTES = 256 * 1024
 const MAX_CAPTURED_ENCRYPTED_BYTES = 512 * 1024 * 1024
 type CandidateEnvelope = { payload?: { workspaceId?: unknown; baselineId?: unknown;
   storage?: { keyEpoch?: unknown; authority?: Record<string, unknown> } } }
+const pendingPeerEvidence = new WeakMap<WasmVerifiedReceivedHistoryBaseline, {
+  trustedScopeAuthority: unknown; previousBaselineId?: string
+}>()
+
+export function rememberPendingPeerEvidence(candidate: WasmVerifiedReceivedHistoryBaseline,
+  trustedScopeAuthority: unknown, previousBaselineId?: string) {
+  pendingPeerEvidence.set(candidate, { trustedScopeAuthority: structuredClone(trustedScopeAuthority), previousBaselineId })
+}
+
+export function readPendingPeerEvidence(candidate: WasmVerifiedReceivedHistoryBaseline) {
+  const pending = pendingPeerEvidence.get(candidate)
+  if (!pending) return undefined
+  return { ...pending, signedJson: candidate.originalJson(), document: candidate.document(),
+    objects: candidate.plaintextObjects() as Map<string, Uint8Array> }
+}
+
+export function releasePendingPeerEvidence(candidate: WasmVerifiedReceivedHistoryBaseline) {
+  pendingPeerEvidence.delete(candidate)
+}
 
 function assertCandidateData(signedJson: Uint8Array, document: Uint8Array, controlJson: Uint8Array, objectMap: Map<unknown, unknown>) {
   if (!(signedJson instanceof Uint8Array) || signedJson.length === 0 || signedJson.length > MAX_SIGNED_BASELINE_BYTES ||

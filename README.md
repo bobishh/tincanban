@@ -56,6 +56,12 @@ the headless product and automation boundaries. These checks enforce structural
 contracts; domain ownership and client/server compatibility also require review
 and behavior tests. See [architecture guidance](AGENTS.md).
 
+The main-thread Automerge check runs in `npm run quality:history-thread`.
+It inspects application TypeScript and Vue scripts for bulk Automerge operations,
+known loading wrappers, and imports that bypass the document worker. Existing call sites are recorded by
+file and function while migrating them. Remove the corresponding entry when a
+call moves off the browser main thread.
+
 The UI check limits window, popup and disclosure declarations per source file.
 Run `node scripts/check-ui-surfaces.mjs --list` to see the file and line for each
 declaration.

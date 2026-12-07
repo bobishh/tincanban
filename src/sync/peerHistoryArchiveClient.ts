@@ -1,5 +1,5 @@
 import type { HistoryArchiveRequest, HistoryArchiveResult, HistoryCheckpointRequest, HistoryCheckpointResult,
-  HistoryWorkerRequest, HistoryWorkerResponse } from "./peerHistoryArchiveWorkerContract"
+  HistoryPressureRequest, HistoryPressureResult, HistoryWorkerRequest, HistoryWorkerResponse } from "./peerHistoryArchiveWorkerContract"
 
 export async function buildPeerHistoryArchive(request: HistoryArchiveRequest): Promise<HistoryArchiveResult> {
   const result = await runHistoryWorker({ ...request, kind: "archive" })
@@ -13,8 +13,18 @@ export async function verifyHistoryCheckpoint(request: HistoryCheckpointRequest)
     return checkStoredHistoryCheckpoint(request)
   }
   const result = await runHistoryWorker({ ...request, kind: "checkpoint" })
-  if (typeof result !== "string") throw new Error("History checkpoint worker returned an unexpected result")
-  return result
+  if (result === "covered" || result === "incomplete" || result === "mismatch") return result
+  throw new Error("History checkpoint worker returned an unexpected result")
+}
+
+export async function inspectHistoryPressure(request: HistoryPressureRequest): Promise<HistoryPressureResult> {
+  if (typeof window === "undefined") {
+    const { checkStoredHistoryPressure } = await import("./historyCheckpointVerification")
+    return checkStoredHistoryPressure(request)
+  }
+  const result = await runHistoryWorker({ ...request, kind: "pressure" })
+  if (result === "above-limit" || result === "below-limit" || result === "stale") return result
+  throw new Error("History pressure worker returned an unexpected result")
 }
 
 async function runHistoryWorker(request: HistoryWorkerRequest) {
@@ -22,8 +32,8 @@ async function runHistoryWorker(request: HistoryWorkerRequest) {
     { type: "module", name: "peer-history-archive" })
   let deadline: ReturnType<typeof setTimeout> | undefined
   try {
-    return await new Promise<HistoryArchiveResult | HistoryCheckpointResult>((resolve, reject) => {
-      deadline = setTimeout(() => reject(new Error("History worker timed out")), request.kind === "checkpoint" ? 60_000 : 300_000)
+    return await new Promise<HistoryArchiveResult | HistoryCheckpointResult | HistoryPressureResult>((resolve, reject) => {
+      deadline = setTimeout(() => reject(new Error("History worker timed out")), request.kind === "archive" ? 300_000 : 60_000)
       worker.onmessage = ({ data }: MessageEvent<HistoryWorkerResponse>) => {
         if ("error" in data) reject(new Error(data.error))
         else resolve(data.result)

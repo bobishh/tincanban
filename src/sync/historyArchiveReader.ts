@@ -1,4 +1,5 @@
 import * as Automerge from "@automerge/automerge/slim"
+import { inspectDocument } from "./workspaceDocumentWorkerClient"
 import { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { createLocatedArchiveStore } from "@meta-uber/mesh-replication/history-archive-locators"
 import { captureArchiveEncryptionScope, type ArchiveEncryptionScope, type EncryptedArchiveObject } from "@meta-uber/mesh-replication/history-archive-crypto"
@@ -7,7 +8,7 @@ import { readArchiveIndex, readArchiveBytes, captureArchiveBytesReference,
 import type { HistoryBaselineFetchPort } from "../product-replica"
 import type { PeerHistoryPlaintextFetch } from "../product-replica"
 import { canonicalizeJson, sha256Base64Url } from "../domain/identity"
-import { isItem, validateEntity, workspaceEntityMap, type Item, type WorkspaceDocumentV2 } from "../domain/model"
+import { workspaceEntityMap, type Item } from "../domain/model"
 
 type ArchivedHistoryObservation = { type: "admitted"; role: "owner" | "editor" | "visitor" | "automation" } |
   { type: "pending" | "quarantined"; reason: string }
@@ -91,24 +92,6 @@ function readerApi(context: ReaderContext) {
       await guard()
       const op = createReadOperation(context)
       return loadArchivedItemVersion(context, op, entityId, hash)
-    },
-    async verifyArchivedSnapshot(document: Uint8Array): Promise<void> {
-      const bytes = new Uint8Array(document)
-      await guard()
-      if (!context.scope) throw new Error("Historical Rusty snapshot requires its pinned encrypted archive")
-      const source = Automerge.load(bytes)
-      let hashes: string[]
-      try { hashes = Automerge.getChangesMetaSince(source, []).map(change => change.hash) }
-      finally { Automerge.free(source) }
-      const op = createReadOperation(context)
-      for (const hash of hashes) {
-        const captured = await op.captured(hash)
-        await op.original(`change/${hash}/bytes`, captured.bytes)
-      }
-      await guard()
-      context.basis.verifyArchivedSnapshot(context.scope.scopeId, context.scope.keyEpoch, context.scope.key,
-        bytes, op.objects, context.assertCurrent)
-      await guard()
     },
     dispose: context.dispose,
   }
@@ -297,15 +280,11 @@ async function loadArchivedProofs(context: ReaderContext, op: ReadOperation, has
   } while (after)
 }
 
-function materializeArchivedItem(context: ReaderContext, verified: { document: number[] | Uint8Array; observation: ArchivedHistoryObservation;
-  originalChange: number[] | Uint8Array; originalAuthorizations: Array<number[] | Uint8Array> }, entityId: string, hash: string): ArchivedItemVersion {
-  const document = Automerge.load<WorkspaceDocumentV2>(new Uint8Array(verified.document))
-  try {
-    if (document.id !== context.payload.workspaceId) throw new Error("Archived item source belongs to another workspace")
-    const parsed = validateEntity(document.entities[entityId])
-    if (!parsed.ok || !isItem(parsed.value) || parsed.value.id !== entityId) throw new Error("Selected archived version has no valid item")
-    return { item: structuredClone(parsed.value), changeHash: hash, baselineId: context.payload.baselineId,
-      historyEpoch: context.payload.historyEpoch, observation: verified.observation.type, originalChange: new Uint8Array(verified.originalChange),
-      originalAuthorizations: verified.originalAuthorizations.map(bytes => new Uint8Array(bytes)) }
-  } finally { Automerge.free(document) }
+async function materializeArchivedItem(context: ReaderContext, verified: { document: number[] | Uint8Array; observation: ArchivedHistoryObservation;
+  originalChange: number[] | Uint8Array; originalAuthorizations: Array<number[] | Uint8Array> }, entityId: string, hash: string): Promise<ArchivedItemVersion> {
+  const item = await inspectDocument({ kind: "archived-item", bytes: new Uint8Array(verified.document), workspaceId: context.payload.workspaceId, entityId })
+  await context.guard()
+  return { item, changeHash: hash, baselineId: context.payload.baselineId,
+    historyEpoch: context.payload.historyEpoch, observation: verified.observation.type, originalChange: new Uint8Array(verified.originalChange),
+    originalAuthorizations: verified.originalAuthorizations.map(bytes => new Uint8Array(bytes)) }
 }

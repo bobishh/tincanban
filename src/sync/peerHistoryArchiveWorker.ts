@@ -4,7 +4,7 @@ import { canonicalizeJson } from "../domain/identity"
 import { initializePolicyBrowserRuntime } from "../iroh"
 import { WasmTincanbanAdmission, type WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { reverifyActiveHistoryForWorkspace } from "./historyBaselineStartup"
-import { checkStoredHistoryCheckpoint } from "./historyCheckpointVerification"
+import { checkStoredHistoryCheckpoint, checkStoredHistoryPressure } from "./historyCheckpointVerification"
 import type { HistoryArchiveRequest, HistoryArchiveResult, HistoryWorkerRequest, HistoryWorkerResponse } from "./peerHistoryArchiveWorkerContract"
 
 const scope = globalThis as unknown as {
@@ -22,9 +22,10 @@ scope.onmessage = ({ data }) => {
 }
 
 async function processRequest(request: HistoryWorkerRequest) {
-  if (request.kind === "checkpoint") {
+  if (request.kind !== "archive") {
     await Promise.all([initializeAutomerge(), initializePolicyBrowserRuntime()])
-    scope.postMessage({ result: await checkStoredHistoryCheckpoint(request) })
+    const result = request.kind === "checkpoint" ? await checkStoredHistoryCheckpoint(request) : await checkStoredHistoryPressure(request)
+    scope.postMessage({ result })
     return
   }
   const result = await buildArchive(request)

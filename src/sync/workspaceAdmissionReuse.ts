@@ -57,24 +57,9 @@ export async function retainedAdmissionBase(heads: string[], evidence: StoredCau
     if (canonicalizeJson([...heads].sort()) !== canonicalizeJson(checkpoint.projectionHeads)) return
     return { document: evidence.bytes, heads, decisions: evidence.decisions, records, authorityIdentity: retained.authorityIdentity }
   }
-  return projectedAdmissionBase(evidence, { ...checkpoint, admittedBase: retained }, heads, records)
-}
-
-function projectedAdmissionBase(evidence: StoredCausalEvidence,
-  checkpoint: WorkspaceAdmissionCheckpoint & { admittedBase: NonNullable<WorkspaceAdmissionCheckpoint["admittedBase"]> },
-  heads: string[], records: WorkspaceAdmissionBase["records"]): WorkspaceAdmissionBase | undefined {
-  const raw = Automerge.load<WorkspaceDocumentV2>(evidence.bytes)
-  try {
-    if (Automerge.getHeads(raw).sort().join() !== [...heads].sort().join() ||
-      !Automerge.hasHeads(raw, checkpoint.projectionHeads)) return
-    const accepted = Automerge.clone(Automerge.view(raw, checkpoint.projectionHeads))
-    try {
-      const decisions = evidence.decisions.filter(decision => decision.status.type === "admitted")
-      const admitted = new Set(decisions.map(decision => decision.hash))
-      return { document: Automerge.save(accepted), heads: checkpoint.projectionHeads, decisions, authorityIdentity: checkpoint.admittedBase.authorityIdentity,
-        records: records.filter(record => record.signed.payload.hashes.some(hash => admitted.has(hash))) }
-    } finally { Automerge.free(accepted) }
-  } finally { Automerge.free(raw) }
+  const { inspectDocument } = await import("./workspaceDocumentWorkerClient")
+  return inspectDocument({ kind: "admission-base", bytes: evidence.bytes, heads,
+    projectionHeads: checkpoint.projectionHeads, decisions: evidence.decisions, records, authorityIdentity: retained.authorityIdentity })
 }
 
 export async function bindAdmittedBase(checkpoint: WorkspaceAdmissionCheckpoint, bytes: Uint8Array,

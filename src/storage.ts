@@ -227,7 +227,7 @@ export class WorkspaceStorage extends StorageTransactionAccess {
     if (doc.id !== workspaceId) throw new Error("Workspace commit ID mismatch")
     onPhase?.("snapshot-read")
     const committed = await this.readWorkspaceCommitBasis(workspaceId, expectedBasis)
-    this.assertWorkspaceTransition(committed, doc)
+    await this.assertWorkspaceTransition(committed, doc)
     const snapshot = this.createCommitSnapshot(workspaceId, doc, bytes, causalEvidence, committed)
     const { activeTailChanges, activeTailBytes } = activeHistoryDifference(committed ?? null, doc, snapshot.heads)
     // Reread authorizations before the transaction so standalone proof updates are preserved.
@@ -270,13 +270,11 @@ export class WorkspaceStorage extends StorageTransactionAccess {
     return snapshot
   }
 
-  private assertWorkspaceTransition(previous: StoredWorkspaceSnapshot | undefined, doc: Automerge.Doc<WorkspaceDocumentV2>): void {
+  private async assertWorkspaceTransition(previous: StoredWorkspaceSnapshot | undefined, doc: Automerge.Doc<WorkspaceDocumentV2>): Promise<void> {
     if (!previous || doc.archivedAt || previous.archivedAt === null) return
-    const previousDoc = Automerge.load<WorkspaceDocumentV2>(previous.bytes)
-    try {
-      if (previousDoc.archivedAt && !includesWorkspaceHeads(doc, Automerge.getHeads(previousDoc)))
-        throw new Error("Workspace was archived in another tab")
-    } finally { Automerge.free(previousDoc) }
+    const { inspectDocument } = await import("./sync/workspaceDocumentWorkerClient")
+    const stored = await inspectDocument({ kind: "metadata", bytes: previous.bytes })
+    if (stored.archivedAt && !includesWorkspaceHeads(doc, stored.heads)) throw new Error("Workspace was archived in another tab")
   }
 
   private workspaceCommitUnchanged(committed: StoredWorkspaceSnapshot | undefined, snapshot: StoredWorkspaceSnapshot,

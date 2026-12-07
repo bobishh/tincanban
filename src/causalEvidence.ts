@@ -29,20 +29,25 @@ function assertAutomergeUsable(doc: Automerge.Doc<WorkspaceDocumentV2>, original
   catch { throw originalError }
 }
 
-/** Legacy writes extend raw recovery history, never its prior admission checkpoint. */
-export function extendRawEvidence(evidence: StoredCausalEvidence, changes: StoredChange[]): StoredCausalEvidence {
-  if (!changes.length) return evidence
+/** Skip raw assembly when the saved admission already covers the journal. */
+export function journalNeedsRawEvidence(evidence: StoredCausalEvidence, changes: StoredChange[]): boolean {
   // A full local admission classified every raw hash; only an unknown journal hash needs assembly.
   if (evidence.admissionCheckpoint && !evidence.admissionCheckpoint.incremental) {
     const classified = new Set(evidence.decisions.map(decision => decision.hash))
-    if (changes.every(change => classified.has(change.changeHash))) return evidence
+    return changes.some(change => !classified.has(change.changeHash))
   }
-  let raw = Automerge.load(evidence.bytes)
+  return changes.length > 0
+}
+
+/** Legacy writes extend raw recovery history, never its prior admission checkpoint. */
+export function materializeRawEvidence(bytes: Uint8Array, changes: Array<Pick<StoredChange, "changeHash" | "bytes">>):
+  Uint8Array | undefined {
+  let raw = Automerge.load(bytes)
   try {
     const missing = changes.filter(change => !Automerge.hasHeads(raw, [change.changeHash]))
-    if (!missing.length) return evidence
+    if (!missing.length) return undefined
     ;[raw] = Automerge.applyChanges(raw, missing.map(change => change.bytes))
-    return { ...evidence, bytes: Automerge.save(raw), admissionCheckpoint: undefined }
+    return Automerge.save(raw)
   } finally { Automerge.free(raw) }
 }
 

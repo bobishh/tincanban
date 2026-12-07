@@ -1,5 +1,5 @@
 import { blindHash, inventoryBlindObjects, downloadBlindObject, uploadBlindObject, verifyBlindReceipt, type BlindReceipt, type BlindAccess } from "./blindClient"
-import { decodeBlindBytes, encodeBlindBytes, encryptBlindObject, decryptBlindObject } from "@meta-uber/mesh-replication/rusty-replica"
+import { decodeBlindBytes, encryptBlindObject, decryptBlindObject } from "@meta-uber/mesh-replication/rusty-replica"
 import type { BlindCheckpointRequest, submitBlindCheckpoint } from "./blindCheckpoint"
 import { canonicalizeJson } from "../domain/identityCrypto"
 import { ReplicaEngine, emptyReplicaState, type ReplicaState } from "@meta-uber/mesh-replication/replica-engine"
@@ -10,6 +10,9 @@ import { PendingHistoryUpload, pushWithCheckpointRefresh, uploadWithCheckpointEv
 
 import type { BlindReplicaConfig } from "../product-replica"
 import type { BoardReplicaRead } from "./replicationHealth"
+import { inspectDocument } from "./workspaceDocumentWorkerClient"
+import { archivedWorkspaceReplicaDelta, maximumReplicaPlaintextBytes } from "../product-replica/workspaceReplicaPayload"
+import type { WorkspaceReplicaDraft } from "./workspaceReplicaEncoding"
 export type { BlindReplicaConfig, IdentityReplicaConfig, PrivateReplicaConfig } from "../product-replica"
 export type PrivateReplicaConflictSummary = { origin: string; scopeId: string; workspaceIds: string[]; identityState: boolean }
 export type BlindReplicaStore = {
@@ -50,26 +53,6 @@ export type BlindReplicaStore = {
 }
 type Transport = { inventory: typeof inventoryBlindObjects; download: typeof downloadBlindObject; upload: (access: BlindAccess, object: BlindObject, requestId: string, observedSequence?: number) => Promise<BlindReceipt>; checkpoint?: typeof submitBlindCheckpoint }
 type Snapshot = WorkspaceReplicaSnapshot
-const maximumPlaintextBytes = 16 * 1024 * 1024 - 16
-
-function encodeSnapshotWithinLimit(snapshot: Snapshot): Uint8Array | undefined {
-  const json = canonicalizeJson(snapshot)
-  if (json.length > maximumPlaintextBytes) return undefined
-  const bytes = new TextEncoder().encode(json)
-  return bytes.length <= maximumPlaintextBytes ? bytes : undefined
-}
-
-function encodeSnapshot(snapshot: Snapshot, history: WorkspaceHistorySnapshot | undefined): Uint8Array {
-  const inline = encodeSnapshotWithinLimit(snapshot)
-  if (inline) return inline
-  if (snapshot.historyArchive !== undefined && history && "proofs" in history) {
-    snapshot.version = 4
-    snapshot.history = { kind: "archive-reference", signedJson: history.signedJson }
-    const referenced = encodeSnapshotWithinLimit(snapshot)
-    if (referenced) return referenced
-  }
-  throw new Error("Workspace snapshot exceeds Rusty object limit")
-}
 type ContentParts = { document: string; authority: string; chat: string; attachments?: string; history?: string; revision?: string }
 function changedParts(parts: ContentParts, previous?: ContentParts): string[] {
   if (!previous) return []
@@ -82,7 +65,6 @@ async function readAttachmentLocators(value: unknown): Promise<AttachmentLocator
   if (value === undefined) return []
   return (await import("../product-replica")).parseAttachmentLocators(value)
 }
-
 /** Rusty supplies opaque bytes. Only the existing signed causal admission may merge them. */
 export class BlindReplica {
   private receivedHash: string | undefined
@@ -254,15 +236,12 @@ export class BlindReplica {
     const captured = await this.snapshot()
     const parts = captured.hash === this.capturedHash && this.capturedParts
       ? this.capturedParts
-      : await this.parts(captured.snapshot)
-    const { prepareWorkspaceReplicaDelta } = await import("../product-replica")
-    const { base, delta } = await prepareWorkspaceReplicaDelta(captured.snapshot, this.uploadedDeltaBase)
-    const plaintext = delta && delta.length <= maximumPlaintextBytes ? delta : captured.plaintext
-    this.capturedDeltaBase = base
+      : await this.withDocumentRevision(captured.parts, captured.bytes)
+    this.capturedDeltaBase = captured.base
     this.capturedParts = parts
     this.capturedHash = captured.hash
     this.freshUpload = true
-    return { hash: captured.hash, bytes: plaintext.length, payload: plaintext, identity: this.contentIdentity(this.capturedParts) }
+    return { hash: captured.hash, bytes: captured.plaintext.length, payload: captured.plaintext, identity: this.contentIdentity(parts) }
   }
 
   private contentIdentity(parts: ContentParts): string {
@@ -275,19 +254,29 @@ export class BlindReplica {
   private async receiveSnapshot(object: BlindObject) {
     const plaintext = await this.phase("decrypt", () => openWithReplicaContentKeys(this.config, object.keyEpoch,
       key => decryptBlindObject(object, this.config.scopeId, object.keyEpoch, decodeBlindBytes(key))))
-    if (plaintext.length > maximumPlaintextBytes) throw new Error("Encrypted snapshot exceeds client limit")
-    const { readWorkspaceReplicaSnapshot } = await import("../product-replica")
-    const snapshot = await readWorkspaceReplicaSnapshot(plaintext, this.config.workspaceId, () => this.store.read(this.config.workspaceId),
-      hashes => this.store.coversArchivedDelta?.(this.config.workspaceId, hashes) ?? Promise.resolve(false))
+    if (plaintext.length > maximumReplicaPlaintextBytes) throw new Error("Encrypted snapshot exceeds client limit")
+    const snapshot = await this.decodeSnapshot(plaintext)
     const attachments = await readAttachmentLocators(snapshot.attachments)
     if (attachments.length && !this.store.mergeAttachments) throw new Error("Attachment index reader upgrade required")
     const admission = "archived" in snapshot ? "archived" : await this.admitSnapshotDocument(snapshot)
     if (snapshot.chat != null) await this.phase("chat-merge", () => this.store.mergeChat(this.config.workspaceId, snapshot.chat))
     if (attachments.length) await this.store.mergeAttachments!(this.config.workspaceId, attachments)
     if ("archived" in snapshot || admission === "archived") return { hash: await blindHash(plaintext) }
-    this.receivedHash = await blindHash(new TextEncoder().encode(canonicalizeJson(snapshot)))
-    this.receivedParts = await this.parts(snapshot)
-    return { hash: this.receivedHash, identity: this.contentIdentity(this.receivedParts) }
+    const fingerprint = await inspectDocument({ kind: "replica-fingerprint", snapshot })
+    const parts = await this.withDocumentRevision(fingerprint.parts, decodeBlindBytes(snapshot.document))
+    this.receivedHash = fingerprint.hash
+    this.receivedParts = parts
+    return { hash: fingerprint.hash, identity: this.contentIdentity(parts) }
+  }
+
+  private async decodeSnapshot(plaintext: Uint8Array) {
+    const { workspaceId } = this.config
+    const value = await inspectDocument({ kind: "replica-decode", plaintext, workspaceId })
+    if ("document" in value) return value
+    const result = await inspectDocument({ kind: "replica-merge", delta: value, bytes: await this.store.read(workspaceId) })
+    if ("document" in result) return result
+    if (await this.store.coversArchivedDelta?.(workspaceId, result.missingHeads)) return archivedWorkspaceReplicaDelta(value)
+    throw new Error("Document change dependencies are unavailable")
   }
 
   private admitSnapshotDocument(snapshot: Snapshot) {
@@ -330,21 +319,22 @@ export class BlindReplica {
     const { workspaceId } = this.config
     const history = capturedHistory ? capturedHistory.value : await this.store.readHistoryBaseline?.(workspaceId)
     const bytes = await this.store.read(workspaceId)
-    const snapshot: Snapshot = { version: 1, workspaceId, document: encodeBlindBytes(bytes),
+    const draft: WorkspaceReplicaDraft = { version: 1, workspaceId,
       authorization: await this.store.authorization(bytes, workspaceId), chat: await this.store.readChat(workspaceId) }
     if (history !== undefined) {
-      snapshot.history = history
-      snapshot.version = 2
+      draft.history = history
+      draft.version = 2
       const archive = await this.store.readHistoryArchive?.(workspaceId, history)
-      if (archive) snapshot.historyArchive = archive
+      if (archive) draft.historyArchive = archive
     }
     const attachments = await readAttachmentLocators(await this.store.readAttachments?.(workspaceId))
-    if (attachments.length) snapshot.attachments = attachments
+    if (attachments.length) draft.attachments = attachments
     if ((await this.store.readHistoryBaseline?.(workspaceId))?.signedJson !== history?.signedJson) {
       throw new Error("History changed during storage backup")
     }
-    const plaintext = encodeSnapshot(snapshot, history)
-    return { bytes, snapshot, plaintext, hash: await blindHash(plaintext) }
+    const encoded = await inspectDocument({ kind: "replica-publish", draft, bytes,
+      produceDelta: !capturedHistory, previous: this.uploadedDeltaBase })
+    return { bytes, ...encoded }
   }
 
   private async mayReplaceRetainedSnapshots(): Promise<boolean> {
@@ -376,11 +366,11 @@ export class BlindReplica {
       // An inline owner attestation opens the board but does not contain its original archive.
       const history = await this.store.readHistoryBaseline?.(this.config.workspaceId)
       if (history && !("basis" in history)) return false
-      const { bytes, snapshot, plaintext, hash } = await this.snapshot({ value: history })
+      const { bytes, parts, plaintext, hash } = await this.snapshot({ value: history })
       const object = await encryptBlindObject(this.config.scopeId, this.config.keyEpoch, decodeBlindBytes(this.config.contentKey), plaintext)
       const request = await this.store.prepareCheckpoint!(bytes, object, this.checkpointSequence)
       if (!request) return false
-      this.checkpointPending = { hash, request, bytes: plaintext.length, parts: await this.parts(snapshot) }
+      this.checkpointPending = { hash, request, bytes: plaintext.length, parts: await this.withDocumentRevision(parts, bytes) }
     }
     // Signatures do not override local ownership/admission changes during preparation.
     if (!await allowed(this.checkpointPending.request)) { this.checkpointPending = undefined; return false }
@@ -414,18 +404,9 @@ export class BlindReplica {
     return "completed"
   }
 
-  private async parts(snapshot: Snapshot): Promise<ContentParts> {
-    if (typeof snapshot.document !== "string") throw new Error("Encrypted snapshot does not match this workspace")
-    const [document, authority, chat, revision, history] = await Promise.all([
-      blindHash(new TextEncoder().encode(snapshot.document)),
-      blindHash(new TextEncoder().encode(canonicalizeJson(snapshot.authorization))),
-      blindHash(new TextEncoder().encode(canonicalizeJson(snapshot.chat))),
-      this.documentRevision(decodeBlindBytes(snapshot.document)),
-      historyIdentity(snapshot),
-    ])
-    const attachments = snapshot.attachments?.length ? await blindHash(new TextEncoder().encode(canonicalizeJson(snapshot.attachments))) : undefined
-    return { document, authority, chat, ...(revision !== undefined ? { revision } : {}), ...(attachments !== undefined ? { attachments } : {}),
-      ...(history !== undefined ? { history } : {}) }
+  private async withDocumentRevision(parts: ContentParts, bytes: Uint8Array): Promise<ContentParts> {
+    const revision = await this.documentRevision(bytes)
+    return revision === undefined ? parts : { ...parts, revision }
   }
 
   private async documentRevision(bytes: Uint8Array): Promise<string | undefined> {
@@ -479,10 +460,4 @@ export class BlindReplica {
       return caughtUp && uploaded
     })
   }
-}
-
-function historyIdentity(snapshot: WorkspaceReplicaSnapshot) {
-  if (snapshot.history === undefined) return undefined
-  const history = snapshot.historyArchive === undefined ? snapshot.history : [snapshot.history, snapshot.historyArchive]
-  return blindHash(new TextEncoder().encode(canonicalizeJson(history)))
 }

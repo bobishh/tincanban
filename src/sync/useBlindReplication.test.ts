@@ -301,13 +301,16 @@ it.each([
   const progress = vi.spyOn(defaultStorage, "ensureHistoryProgress").mockResolvedValue({
     id: f.workspace.workspaceId, workspaceId: f.workspace.workspaceId, baselineId, admittedChanges: 2, encodedBytes: 16_000,
   })
+  const loadSaved = vi.spyOn(defaultStorage, "loadWorkspaceDoc").mockImplementation(async () => ({
+    doc: Automerge.clone(doc) as never, heads: Automerge.getHeads(doc),
+  }))
   try {
     const controller = f.start()
     await controller.syncNow()
     await vi.waitFor(() => expect(progress).toHaveBeenCalled())
     if (shouldArchive) await vi.waitFor(() => expect(runtime.compactHistory).toHaveBeenCalledExactlyOnceWith(f.workspace.workspaceId))
     else expect(runtime.compactHistory).not.toHaveBeenCalled()
-  } finally { finished.resolve(); progress.mockRestore(); f.activeDocument.value = null; Automerge.free(doc) }
+  } finally { finished.resolve(); progress.mockRestore(); loadSaved.mockRestore(); f.activeDocument.value = null; Automerge.free(doc) }
 })
 
 it.each(["completes", "fails"] as const)("Given a queued full sync and eligible history, when the archive starts before the queued sync and %s, then resume sync once", async outcome => {

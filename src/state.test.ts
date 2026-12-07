@@ -840,7 +840,7 @@ describe("Repository-backed state and projections (Requirement 1.8)", () => {
 
   it("Given local commit fails, when command is rejected, then no authorization or change leaks", async () => {
     const tincanban = useTincanban()
-    const before = tincanban.getAutomergeBytes()
+    const before = Automerge.save(tincanban.getActiveDoc()!)
     const authorizations = await exportAuthorizations(before)
     setStorageFailureHookForTest(true)
     try {
@@ -1003,12 +1003,12 @@ describe("Repository-backed state and projections (Requirement 1.8)", () => {
 
   it("rejects a document addressed to another workspace without touching the active board", async () => {
     const tincanban = useTincanban()
-    const before = tincanban.getAutomergeBytes()
+    const before = Automerge.save(tincanban.getActiveDoc()!)
     const remote = Automerge.from(createWorkspaceDoc("other", "Remote board", tincanban.getCurrentProfile()!.identity.personId, "blank"))
     await recordGenesisAuthority(remote, tincanban.getCurrentProfile()!)
     const authorization = await exportAuthorizationBundle(Automerge.save(remote), tincanban.getCurrentProfile()!)
     await expect(tincanban.mergeAuthorizedWorkspace("selected", Automerge.save(remote), authorization)).rejects.toThrow(/Invalid workspace/)
-    expect(tincanban.getAutomergeBytes()).toEqual(before)
+    expect(Automerge.save(tincanban.getActiveDoc()!)).toEqual(before)
   })
 
   it("does not allow a peer to replace the owner used to authorize chat", async () => {

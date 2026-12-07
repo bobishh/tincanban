@@ -108,7 +108,8 @@ const {
   computedItemFieldIds, visibleItems, hasFilters, workspacePresenceSummary,
   visibleColumns, clearFilters, statusColumns, archiveMatches, openArchive, cardNotes, cardFields, cardSummaryFields, cardNoteColorCounts, cardNoteSearchMatch, expandFilteredCards, columnColor, columnStatus, itemsForColumn,
   trackBoardScroll, selectedItem, subitemsForSelectedItem,
-  readSelectedItemHistory, editingItem, candidateParentsForMove, archivedHistoryLoading, archivedHistoryError,
+  readSelectedItemHistory, editingItem, candidateParentsForMove, archivedHistoryLoading, archivedHistoryError, currentHistoryLoading,
+  currentHistoryError, setCurrentHistoryVisible,
   archivedHistoryNotice, archivedHistoryHasMore, loadEarlierItemHistory,
 } = app.board
 const { sync, chat, boardFreshness } = app.collaboration.device
@@ -441,7 +442,7 @@ function saveProfile(draft: { name?: string; avatarData?: string | null; revisio
       :discuss-block="chatCanView && canEditItems ? conversations.discuss : undefined"
       :subitems="subitemsForSelectedItem"
       :fields="boardFields.filter(field => field.id !== activeBoard?.cardPresentation?.narrativeFieldId)"
-      :read-history="readSelectedItemHistory" :history-names="historyNames"
+      :read-history="readSelectedItemHistory" :history-names="historyNames" :current-history-loading="currentHistoryLoading" :current-history-error="currentHistoryError"
       :history-loading="archivedHistoryLoading" :history-error="archivedHistoryError"
       :history-notice="archivedHistoryNotice" :history-has-more="archivedHistoryHasMore"
       :archive-error="archiveError"
@@ -457,7 +458,7 @@ function saveProfile(draft: { name?: string; avatarData?: string | null; revisio
       @start-move="handleStartMove"
       @archive-item="handleArchiveItem" @restore-item="handleRestoreItem"
       @restore-version="restoreSelectedItemVersion"
-      @load-earlier-history="loadEarlierItemHistory"
+      @load-earlier-history="loadEarlierItemHistory" @history-visibility="setCurrentHistoryVisible"
       @update:quick-note="quickNoteDraft = $event"
       @save-note="saveQuickNote(selectedItem)"
       @update-markdown="updateItemMarkdown"

@@ -2,6 +2,16 @@ import { expect, test } from "./support/coverage"
 
 test("Given an offline editor change accepted before revocation, when the signed revocation arrives, then the projection retracts and review creates a new authorized change", async ({ page }) => {
   test.setTimeout(90_000)
+  await page.addInitScript(() => {
+    const jobs: string[] = []
+    Object.assign(window, { causalReviewWorkerJobs: jobs })
+    const post = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+      const kind = (message as { request?: { kind?: string } })?.request?.kind
+      if (kind === "causal-preview" || kind === "causal-patch") jobs.push(kind)
+      Reflect.apply(post, this, [message, ...args])
+    }
+  })
   await page.goto("/")
   await expect(page.getByRole("button", { name: "Open workspaces" })).toBeEnabled()
 
@@ -193,6 +203,8 @@ test("Given an offline editor change accepted before revocation, when the signed
   const reviewHistory = page.getByRole("region", { name: "Workspace review history" })
   await expect(reviewHistory).toContainText(fixture.changeHash)
   await expect(reviewHistory.locator("li").filter({ hasText: fixture.changeHash }).getByText("Authorized change saved")).toBeVisible()
+  expect(await page.evaluate(() => (window as Window & { causalReviewWorkerJobs: string[] }).causalReviewWorkerJobs))
+    .toEqual(expect.arrayContaining(["causal-preview", "causal-patch"]))
   await expect(page.getByRole("region", { name: "Workspace change review" })).toContainText(fixture.dependentHash)
   expect(fixture.rawBytes.length).toBeGreaterThan(0)
 })

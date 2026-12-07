@@ -12,16 +12,19 @@ export function partitionCatalog(records: WorkspaceMeta[]) {
 }
 
 export function includesWorkspaceHeads(doc: Automerge.Doc<WorkspaceDocumentV2>, heads: Heads): boolean {
-  const changes = new Map(Automerge.getChangesMetaSince(doc, []).map(change => [change.hash, change.deps] as const))
-  const reachable = new Set<string>()
-  const pending = [...Automerge.getHeads(doc)]
-  while (pending.length) {
+  const backend = Automerge.getBackend(doc)
+  const pending = [...Automerge.getHeads(doc)].sort()
+  if (pending.join() === backend.getHeads().sort().join()) return heads.every(hash => backend.getChangeMetaByHash(hash) !== null)
+  // A historical view shares its backend with newer and divergent changes.
+  const seen = new Set<string>(), missing = new Set(heads)
+  while (missing.size && pending.length) {
     const hash = pending.pop()!
-    if (reachable.has(hash)) continue
-    reachable.add(hash)
-    pending.push(...(changes.get(hash) ?? []))
+    if (seen.has(hash)) continue
+    seen.add(hash)
+    if (missing.delete(hash) && missing.size === 0) return true
+    pending.push(...(backend.getChangeMetaByHash(hash)?.deps ?? []))
   }
-  return heads.every(hash => reachable.has(hash))
+  return missing.size === 0
 }
 
 /** The committed journal is the only catalog source. */

@@ -5,7 +5,7 @@ import { StorageDeltaRepository } from "./storageDeltaRepository"
 import type { StoredWorkspaceDelta, WorkspaceDeltaFrontier } from "./workspaceDeltaJournal"
 import { openWorkspaceJournal, readWorkspaceSnapshot, readWorkspaceBasisSnapshot, readLocalJournalReference, updateLocalJournal,
   requestResult, transactionDone, type StoredWorkspaceSnapshot, type StoredCausalEvidence, type StoredChange, type StoredHistoryProgress } from "./storageJournal"
-import { cloneCausalEvidence, extendRawEvidence } from "./causalEvidence"
+import { cloneCausalEvidence, journalNeedsRawEvidence } from "./causalEvidence"
 import { canonicalizeJson, sha256Base64Url } from "./domain/identityCrypto"
 import { advanceWorkspaceRevision, HISTORY_ACTIVE_BYTE_LIMIT, HISTORY_ACTIVE_CHANGE_LIMIT,
   type StoredWorkspaceRevision, type WorkspaceStartupAdmission } from "./storageJournalRecords"
@@ -305,7 +305,13 @@ export abstract class StorageDeltaAccess {
     const evidence = cloneCausalEvidence(snapshot?.causalEvidence)
     if (!evidence) return null
     const frontier = await this.delta.frontier(workspaceId)
-    return frontier && !frontier.invalidated ? evidence : extendRawEvidence(evidence, await this.listChanges(workspaceId))
+    if (frontier && !frontier.invalidated) return evidence
+    const journal = await this.listChanges(workspaceId)
+    if (!journal.length || !journalNeedsRawEvidence(evidence, journal)) return evidence
+    const changes = journal.map(({ changeHash, bytes }) => ({ changeHash, bytes }))
+    const { inspectDocument } = await import("./sync/workspaceDocumentWorkerClient")
+    const extended = await inspectDocument({ kind: "raw-evidence", bytes: evidence.bytes, changes })
+    return extended ? { ...evidence, bytes: extended, admissionCheckpoint: undefined } : evidence
   }
 
   protected async clearDeltaRows(transaction: IDBTransaction, workspaceId: string) {

@@ -141,9 +141,8 @@ export const restoreItemVersion: CommandHandler<"restoreItemVersion"> = (doc, co
     historical = archivedItemVersion(command)
     if (!historical) return err("invalid_input", "Archived item version or source binding is invalid")
   } else {
-    const change = Automerge.getChangesMetaSince(doc, []).find(entry => entry.hash === command.changeHash)
-    if (!change) return err("not_found", "Recorded item version is unavailable")
-    historical = workspaceEntitiesAtHeads(doc, [change.hash])[command.entityId]
+    if (!Automerge.hasHeads(doc, [command.changeHash])) return err("not_found", "Recorded item version is unavailable")
+    historical = workspaceEntitiesAtHeads(doc, [command.changeHash])[command.entityId]
   }
   if (!isItem(historical)) return err("not_found", "Recorded item version is unavailable")
   const parent = historical.placement.parentId ? doc.entities[historical.placement.parentId] : undefined
