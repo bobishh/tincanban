@@ -6,6 +6,7 @@ import type { HistoryEntry } from "../domain/historyTypes"
 import { isItem, validateEntity, type Item, type WorkspaceDocumentV2 } from "../domain/model"
 import type { WorkspaceRole } from "../domain/permissions"
 import type { StoredChange } from "../storageJournalRecords"
+import { activeHistoryDifference } from "../storageCommitSupport"
 import type { WorkspaceAdmissionBase, WorkspaceAdmissionSource, WorkspaceAdmissionResult } from "../product-replica"
 import { decodeWorkspaceReplicaPayload, mergeWorkspaceReplicaDelta, type WorkspaceDeltaBase,
   type WorkspaceReplicaDelta, type WorkspaceReplicaSnapshot } from "../product-replica/workspaceReplicaPayload"
@@ -16,6 +17,8 @@ import type { WorkerHistoryBasis } from "./workspaceBasisAdmission"
 
 export type WorkspaceDocumentInspection =
   | { kind: "metadata"; bytes: Uint8Array }
+  | { kind: "stored-admission-metadata"; bytes: Uint8Array }
+  | { kind: "history-difference"; bytes: Uint8Array; workspaceId: string; previousHeads: string[]; heads: string[] }
   | { kind: "archive-frontier"; bytes: Uint8Array; genesisHash: string }
   | { kind: "departure-files"; bytes: string }
   | { kind: "archived-item"; bytes: Uint8Array; workspaceId: string; entityId: string }
@@ -31,6 +34,8 @@ export type WorkspaceDocumentInspection =
 
 export type WorkspaceDocumentInspectionResults = {
   metadata: { id: string; ownerPersonId: string; title: string; archivedAt: string | null; heads: string[] }
+  "stored-admission-metadata": { id: string; ownerPersonId: string; heads: string[] }
+  "history-difference": ReturnType<typeof activeHistoryDifference>
   "archive-frontier": string[] | undefined
   "departure-files": { heads: string[]; files: BlobDescriptor[] }
   "archived-item": Item
@@ -49,7 +54,9 @@ export type WorkspaceDocumentInspectionResult = WorkspaceDocumentInspectionResul
 export type WorkspaceDocumentOperation = WorkspaceDocumentInspection
   | { kind: "snapshot-access"; bytes: Uint8Array; profile: Pick<LocalProfile, "identity" | "device" | "certificate"> }
   | { kind: "stored-bytes"; workspaceId: string }
+  | { kind: "stored-admitted-bytes"; workspaceId: string }
   | { kind: "stored-owner"; workspaceId: string }
+  | { kind: "stored-role"; workspaceId: string; profile: Pick<LocalProfile, "identity" | "device" | "certificate"> }
   | { kind: "stored-attachments"; workspaceId: string }
   | { kind: "stored-frontier"; workspaceId: string; heads: readonly string[] }
   | { kind: "item-history"; workspaceId: string; entityId: string; heads: string[] }
@@ -73,7 +80,7 @@ export async function inspectWorkspaceDocument(request: WorkspaceDocumentInspect
 }
 
 type DocumentByteRequest = Extract<WorkspaceDocumentInspection, { kind: "metadata" | "departure-files" |
-  "archived-item" | "archive-frontier" | "admission-base" }>
+  "archived-item" | "archive-frontier" | "admission-base" | "stored-admission-metadata" | "history-difference" }>
 
 function inspectDocumentBytes(request: DocumentByteRequest): WorkspaceDocumentInspectionResult {
   const doc = load<WorkspaceDocumentV2>(typeof request.bytes === "string" ? fromBase64Url(request.bytes) : request.bytes)
@@ -81,6 +88,13 @@ function inspectDocumentBytes(request: DocumentByteRequest): WorkspaceDocumentIn
     switch (request.kind) {
       case "metadata": return { id: doc.id, ownerPersonId: doc.ownerPersonId, title: doc.title,
         archivedAt: doc.archivedAt ?? null, heads: getHeads(doc).sort() }
+      case "stored-admission-metadata": return { id: doc.id, ownerPersonId: doc.ownerPersonId, heads: getHeads(doc).sort() }
+      case "history-difference": {
+        if (doc.id !== request.workspaceId || getHeads(doc).sort().join() !== request.heads.join()) {
+          throw new Error("Stored workspace bytes do not match the commit frontier")
+        }
+        return activeHistoryDifference({ heads: request.previousHeads }, doc, request.heads)
+      }
       case "departure-files": return { heads: getHeads(doc).sort(), files: listWorkspaceAttachments(doc) }
       case "archived-item": return readArchivedItem(doc, request)
       case "archive-frontier": return readArchiveFrontier(doc, request.genesisHash)

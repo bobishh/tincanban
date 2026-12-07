@@ -8,7 +8,7 @@ test("Given an offline editor change accepted before revocation, when the signed
     const post = Worker.prototype.postMessage
     Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
       const kind = (message as { request?: { kind?: string } })?.request?.kind
-      if (kind === "causal-preview" || kind === "causal-patch") jobs.push(kind)
+      if (kind === "causal-preview" || kind === "causal-patch" || kind === "stored-admission-metadata" || kind === "history-difference") jobs.push(kind)
       Reflect.apply(post, this, [message, ...args])
     }
   })
@@ -204,7 +204,7 @@ test("Given an offline editor change accepted before revocation, when the signed
   await expect(reviewHistory).toContainText(fixture.changeHash)
   await expect(reviewHistory.locator("li").filter({ hasText: fixture.changeHash }).getByText("Authorized change saved")).toBeVisible()
   expect(await page.evaluate(() => (window as Window & { causalReviewWorkerJobs: string[] }).causalReviewWorkerJobs))
-    .toEqual(expect.arrayContaining(["causal-preview", "causal-patch"]))
+    .toEqual(expect.arrayContaining(["causal-preview", "causal-patch", "stored-admission-metadata", "history-difference"]))
   await expect(page.getByRole("region", { name: "Workspace change review" })).toContainText(fixture.dependentHash)
   expect(fixture.rawBytes.length).toBeGreaterThan(0)
 })

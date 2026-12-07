@@ -5,7 +5,8 @@ import type { WorkspaceDocumentV2 } from "./domain/model"
 import { WorkspaceRevisionConflict, type WorkspaceStorage, type WorkspaceTransactionContext } from "./storage"
 import { createDeltaBasis, type WorkspaceDeltaFrontier } from "./workspaceDeltaJournal"
 import { basisRecords, mergeAuthorizationRecords } from "./sync/workspaceChangeProofStore"
-import { localWorkspaceAdmissionAuthority, storedWorkspaceAdmissionIsCurrent } from "./sync/changeAuthorization"
+import { localWorkspaceAdmissionAuthority, storedWorkspaceAdmissionIsCurrent,
+  storedWorkspaceAdmissionSourceIsCurrent } from "./sync/changeAuthorization"
 import { admissionPolicy, hasOnlyStoredAdmissionProofs } from "./sync/workspaceAdmissionCheckpoint"
 import { assertLocalCommandTransition } from "./sync/localCommandTransition"
 import { prepareWorkspaceDelta } from "./workspaceDeltaJournal"
@@ -62,14 +63,14 @@ async function validateDeltaAdmission(doc: Automerge.Doc<WorkspaceDocumentV2>, t
     if (!await canRestoreDeltaAdmission(doc, transaction, checked, current.credentialFingerprint)) return
   } else if (!matchesBasis(previous, frontier)) {
     const receivedBasis = await transaction.getVerifiedReceivedHistoryBaseline()
-    const basisDoc = Automerge.load<WorkspaceDocumentV2>(checked.basis.bytes)
-    try {
-      const proofs = await basisRecords(doc.id)
-      const evidence = checked.basis.causalEvidence!
-      const bundle = { version: 1 as const, records: mergeAuthorizationRecords(proofs,
-        evidence.authorizationEvidence as typeof proofs ?? []), authority: current.authority }
-      if (!await storedWorkspaceAdmissionIsCurrent(basisDoc, evidence, bundle, proofs, receivedBasis)) return
-    } finally { Automerge.free(basisDoc) }
+    const { inspectDocument } = await import("./sync/workspaceDocumentWorkerClient")
+    const basis = await inspectDocument({ kind: "metadata", bytes: checked.basis.bytes })
+    if (basis.id !== doc.id) return
+    const proofs = await basisRecords(doc.id)
+    const evidence = checked.basis.causalEvidence!
+    const bundle = { version: 1 as const, records: mergeAuthorizationRecords(proofs,
+      evidence.authorizationEvidence as typeof proofs ?? []), authority: current.authority }
+    if (!await storedWorkspaceAdmissionSourceIsCurrent(basis, basis.heads, evidence, bundle, proofs, receivedBasis)) return
   }
   if ((await localWorkspaceAdmissionAuthority(doc, profile)).fingerprint !== current.fingerprint) return
   rememberDeltaAdmission(frontier)

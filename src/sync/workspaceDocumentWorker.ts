@@ -4,7 +4,7 @@ import { createEntityHistoryProjection } from "../domain/history"
 import { initializePolicyBrowserRuntime } from "../iroh"
 import { defaultStorage } from "../storage"
 import { WorkspaceBoundaryPendingError } from "../workspaceAvailability"
-import { readStoredWorkspaceBytes } from "./historyCheckpointVerification"
+import { readStoredAdmittedWorkspaceBytes, readStoredWorkspaceBytes } from "./historyCheckpointVerification"
 import { listWorkspaceAttachments } from "./workspaceAttachments"
 import { inspectWorkspaceDocument, inspectWorkspaceSnapshotAccess, type WorkspaceDocumentJob, type WorkspaceDocumentOperation,
   type WorkspaceDocumentReply, type WorkspaceDocumentResult } from "./workspaceDocumentInspection"
@@ -29,14 +29,25 @@ async function runDocumentOperation(request: WorkspaceDocumentOperation): Promis
   if ("bytes" in request || "evidence" in request || request.kind === "replica-fingerprint" || request.kind === "replica-decode") {
     return inspectWorkspaceDocument(request)
   }
+  return readStoredDocument(request)
+}
+
+async function readStoredDocument(request: Extract<WorkspaceDocumentOperation,
+  { kind: "stored-bytes" | "stored-admitted-bytes" | "stored-owner" | "stored-role" | "stored-attachments" | "stored-frontier" | "item-history" }>):
+  Promise<WorkspaceDocumentResult> {
   await initializePolicyBrowserRuntime()
   if (request.kind === "stored-bytes") return readStoredWorkspaceBytes(request.workspaceId)
+  if (request.kind === "stored-admitted-bytes") return readStoredAdmittedWorkspaceBytes(request.workspaceId)
   if (request.kind === "stored-owner") return await defaultStorage.readWorkspaceOwner(request.workspaceId) ?? null
   const saved = await defaultStorage.loadWorkspaceDoc(request.workspaceId)
   if (!saved) return null
   try {
     if (request.kind === "stored-frontier") return hasHeads(saved.doc, [...request.heads])
     if (request.kind === "stored-attachments") return listWorkspaceAttachments(saved.doc)
+    if (request.kind === "stored-role") {
+      const { workspaceRole } = await import("./changeAuthorization")
+      return await workspaceRole(saved.doc, request.profile)
+    }
     if (saved.doc.id !== request.workspaceId || saved.heads.join() !== request.heads.join()) return null
     return projectHistory(saved.doc, request.entityId)
   } finally { free(saved.doc) }

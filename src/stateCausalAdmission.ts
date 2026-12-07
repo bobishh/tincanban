@@ -3,8 +3,8 @@ import * as Automerge from "@automerge/automerge/slim"
 import type { WorkspaceDocumentV2 } from "./domain/model"
 import { validateWorkspaceDoc } from "./domain/model"
 import { sha256Base64Url } from "./domain/identityCrypto"
-import { exportDocumentAuthorizationBundle, evaluateIncomingWorkspaceAdmission, importIncomingWorkspaceHistory, recoverStoredWorkspaceAdmission, localWorkspaceAdmissionAuthority, storedWorkspaceAdmissionIsCurrent, workspaceAuthorityIsInvalid } from "./sync/changeAuthorization"
-import { admissionPolicy, WorkspaceAdmissionFrontierUnavailable } from "./sync/workspaceAdmissionCheckpoint"
+import { exportDocumentAuthorizationBundle, importIncomingWorkspaceHistory, recoverStoredWorkspaceAdmission, localWorkspaceAdmissionAuthority, storedWorkspaceAdmissionIsCurrent, workspaceAuthorityIsInvalid } from "./sync/changeAuthorization"
+import { admissionPolicy } from "./sync/workspaceAdmissionCheckpoint"
 import { mergeAuthorizationRecords, type WorkspaceChangeAuthorization } from "./sync/workspaceChangeProofStore"
 import type { LocalProfile } from "./domain/identity"
 import { defaultStorage, type WorkspaceTransactionContext } from "./storage"
@@ -126,52 +126,47 @@ async function admitStoredWorkspaceHistory(storage: typeof defaultStorage, loade
   receivedBasis: Awaited<ReturnType<WorkspaceTransactionContext["getVerifiedReceivedHistoryBaseline"]>>,
   evidence: Awaited<ReturnType<WorkspaceTransactionContext["loadCausalEvidence"]>>,
   authorization: Awaited<ReturnType<typeof exportDocumentAuthorizationBundle>>) {
-  let raw: Automerge.Doc<WorkspaceDocumentV2> | undefined
-  let projection: Automerge.Doc<WorkspaceDocumentV2> | undefined
+  const rawBytes = evidence?.bytes ?? await loadStoredAdmissionBytes(storage, loaded.doc)
+  const records = (evidence?.authorizationEvidence ?? []) as WorkspaceChangeAuthorization[]
+  const base = evidence?.admissionCheckpoint?.incremental
+    ? await retainedWorkspaceDeltaBase(loaded.doc, transaction,
+      (await localWorkspaceAdmissionAuthority(loaded.doc, stateRuntime.currentProfile ?? undefined)).credentialFingerprint)
+    : undefined
+  const admission = await phase("admit-tail", () => recoverStoredWorkspaceAdmission(loaded.doc.id, rawBytes, authorization,
+    records, receivedBasis, evidence ?? undefined, base))
+  const sameProjection = loaded.heads.join() === [...admission.authorizedHeads].sort().join()
+  const projection = sameProjection ? loaded.doc : Automerge.load<WorkspaceDocumentV2>(admission.authorizedDocument)
   let returnedProjection = false
   try {
-    const rawBytes = evidence ? new Uint8Array(evidence.bytes) : Automerge.save(loaded.doc)
-    const rawDocument = Automerge.load<WorkspaceDocumentV2>(rawBytes)
-    raw = rawDocument
-    const records = (evidence?.authorizationEvidence ?? []) as WorkspaceChangeAuthorization[]
-    const base = evidence?.admissionCheckpoint?.incremental
-      ? await retainedWorkspaceDeltaBase(loaded.doc, transaction,
-        (await localWorkspaceAdmissionAuthority(loaded.doc, stateRuntime.currentProfile ?? undefined)).credentialFingerprint)
-      : undefined
-    const admission = await phase("admit-tail", () => evaluateIncomingWorkspaceAdmission(rawDocument, rawDocument, authorization,
-      records, receivedBasis, evidence ?? undefined, base)).catch(error => {
-        if (!(error instanceof WorkspaceAdmissionFrontierUnavailable)) throw error
-        return phase("recover-admission", () => recoverStoredWorkspaceAdmission(rawDocument, authorization, records, receivedBasis))
-      })
-    projection = Automerge.load<WorkspaceDocumentV2>(admission.authorizedDocument)
     const migrated = await migrateOwnedWorkspace(projection, stateRuntime.currentProfile, (source, profile) =>
       phase("migrate-workspace", () => commitVerifiedWorkspaceMigration(source, profile, storage, transaction, {
         document: admission.authorizedDocument, heads: admission.authorizedHeads, decisions: admission.decisions,
         records: admission.verifiedAuthorizations, authorityIdentity: admission.authorityIdentity!,
         credentialFingerprint: admission.credentialFingerprint,
       })))
-    if (migrated !== projection) {
-      Automerge.free(projection)
-      projection = migrated
-      returnedProjection = true
-      return { doc: migrated, changed: true }
-    }
+    if (migrated !== projection) return { doc: migrated, changed: true }
     assertAdmissionProjection(projection, loaded.doc.ownerPersonId)
-    const result = await phase("commit", () => transaction.commitWorkspace(projection!, Automerge.save(projection!),
+    const result = await phase("commit", () => transaction.commitWorkspace(projection, admission.authorizedDocument,
       admission.verifiedAuthorizations as WorkspaceChangeAuthorization[], undefined, {
         bytes: admission.rawBytes,
         decisions: admission.decisions,
         authorizationEvidence: admission.authorizationEvidence,
         admissionCheckpoint: admission.admissionCheckpoint,
       }, onCommitPhase))
-    const documentChanged = !sameWorkspaceHeads(projection!, loaded.doc)
     await rememberStartupAdmission(storage, projection, admission.decisions.some(decision => decision.status.type !== "admitted"))
     returnedProjection = true
-    return { doc: projection!, changed: documentChanged || result.proofChanged || result.causalChanged }
+    return { doc: projection, changed: !sameProjection || result.proofChanged || result.causalChanged }
   } finally {
-    if (raw) Automerge.free(raw)
-    if (projection && !returnedProjection) Automerge.free(projection)
+    if (!sameProjection && !returnedProjection) Automerge.free(projection)
   }
+}
+
+async function loadStoredAdmissionBytes(storage: typeof defaultStorage, doc: Automerge.Doc<WorkspaceDocumentV2>) {
+  if (storage !== defaultStorage || typeof window === "undefined") return Automerge.save(doc)
+  const { readWorkspaceBytesInWorker } = await import("./sync/workspaceDocumentWorkerClient")
+  const bytes = await readWorkspaceBytesInWorker(doc.id)
+  if (!bytes) throw new Error("Stored workspace history is unavailable")
+  return bytes
 }
 
 function assertAdmissionProjection(doc: Automerge.Doc<WorkspaceDocumentV2>, ownerPersonId: string) {

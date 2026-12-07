@@ -77,10 +77,7 @@ async function readWorkspaceOwner(id: string, storage = defaultStorage): Promise
   const owner = await effectiveWorkspaceOwner(id, "")
   if (owner) return owner
   const active = stateRuntime.activeDoc
-  if (active?.id === id) return active.ownerPersonId
-  if (storage !== defaultStorage || typeof window === "undefined") return storage.readWorkspaceOwner(id)
-  const { readStoredWorkspaceOwner } = await import("./sync/workspaceDocumentWorkerClient")
-  return readStoredWorkspaceOwner(id)
+  return active?.id === id ? active.ownerPersonId : storage.readWorkspaceOwner(id)
 }
 
 async function readWorkspaceDocLease(id: string, storage: WorkspaceStorage = defaultStorage): Promise<{

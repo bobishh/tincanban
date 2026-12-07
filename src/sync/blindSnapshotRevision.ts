@@ -5,7 +5,6 @@ import { canonicalizeJson } from "../domain/identity"
 import { localWorkspaceAdmissionAuthority } from "./changeAuthorization"
 import { admissionPolicy } from "./workspaceAdmissionCheckpoint"
 import { WorkspaceUnavailableError } from "../workspaceAvailability"
-import { readStoredWorkspaceOwner } from "./workspaceDocumentWorkerClient"
 
 /** Bind unchanged polling to durable raw evidence, current rights and bounded chat export. */
 export function createBlindSnapshotRevision(app: Pick<ReturnType<typeof useTincanban>, "getCurrentProfile">) {
@@ -14,8 +13,7 @@ export function createBlindSnapshotRevision(app: Pick<ReturnType<typeof useTinca
     const revision = await defaultStorage.readWorkspaceRevision(id)
     if (!revision) return undefined
     if (cachedRoot?.id !== id || cachedRoot.revision !== revision) {
-      const ownerPersonId = await (typeof window === "undefined"
-        ? defaultStorage.readWorkspaceOwner(id) : readStoredWorkspaceOwner(id))
+      const ownerPersonId = await defaultStorage.readWorkspaceOwner(id)
       if (ownerPersonId === undefined) throw new WorkspaceUnavailableError()
       cachedRoot = { id, ownerPersonId, revision }
     }

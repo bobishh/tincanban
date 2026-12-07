@@ -565,6 +565,7 @@ test("Given a compacted shared board, when its editor removes it offline, then d
     {
       for (const [label, page] of [["owner", owner], ["editor", editor]] as const) {
         const diagnostics = await page.evaluate(async () => ({
+          alerts: [...document.querySelectorAll('[role="alert"]')].map(element => element.textContent?.trim()),
           trace: (await import("/src/sync/meshTrace.ts")).meshTraceSnapshot(),
           pending: await (await import("/src/storageWorkspaceDeparture.ts")).listPendingWorkspaceDepartures(),
         })).catch(error => ({ error: String(error) }))

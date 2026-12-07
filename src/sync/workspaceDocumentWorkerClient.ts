@@ -61,8 +61,8 @@ export async function inspectDocument<Request extends WorkspaceDocumentInspectio
   return runDocumentJob(request) as Promise<WorkspaceDocumentInspectionResults[Request["kind"]]>
 }
 
-export async function readWorkspaceBytesInWorker(workspaceId: string) {
-  const result = await runDocumentJob({ kind: "stored-bytes", workspaceId })
+export async function readWorkspaceBytesInWorker(workspaceId: string, source: "raw" | "admitted" = "raw") {
+  const result = await runDocumentJob({ kind: source === "admitted" ? "stored-admitted-bytes" : "stored-bytes", workspaceId })
   if (result === null || result instanceof Uint8Array) return result
   throw new Error("Workspace snapshot worker returned an unexpected result")
 }
@@ -70,6 +70,12 @@ export async function readWorkspaceBytesInWorker(workspaceId: string) {
 export async function readStoredWorkspaceOwner(workspaceId: string): Promise<string | undefined> {
   const result = await runDocumentJob({ kind: "stored-owner", workspaceId })
   return typeof result === "string" ? result : undefined
+}
+
+export async function readStoredWorkspaceRole(workspaceId: string, { identity, device, certificate }: LocalProfile) {
+  const result = await runDocumentJob({ kind: "stored-role", workspaceId, profile: { identity, device, certificate } })
+  if (typeof result === "string" || result === null) return result
+  throw new Error("Workspace role worker returned an unexpected result")
 }
 
 export async function coversStoredWorkspaceFrontier(workspaceId: string, heads: readonly string[]) {

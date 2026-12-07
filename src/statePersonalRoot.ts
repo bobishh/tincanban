@@ -60,9 +60,16 @@ export async function initializePersonalRootCatalog(storage: WorkspaceStorage, p
         if (!isCurrentIdentityProfile(profile)) throw new Error("Identity changed before registering added boards")
       },
       workspaceStore: { read: async workspaceId => {
-        const loaded = await storage.loadWorkspaceDoc(workspaceId)
-        if (!loaded) throw new Error("Added board is unavailable; its ownership registration remains pending")
-        try { return save(loaded.doc) } finally { free(loaded.doc) }
+        const unavailable = () => new Error("Added board is unavailable; its ownership registration remains pending")
+        if (typeof window === "undefined") {
+          const loaded = await storage.loadWorkspaceDoc(workspaceId)
+          if (!loaded) throw unavailable()
+          try { return save(loaded.doc) } finally { free(loaded.doc) }
+        }
+        const { readWorkspaceBytesInWorker } = await import("./sync/workspaceDocumentWorkerClient")
+        const bytes = await readWorkspaceBytesInWorker(workspaceId, "admitted")
+        if (!bytes) throw unavailable()
+        return bytes
       } },
       registerOwnerReference: reference => registerWorkspaceInCurrentRoot(storage, profile, reference.workspaceId, reference.ownerGrantHash),
     })

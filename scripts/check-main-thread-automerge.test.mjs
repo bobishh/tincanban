@@ -73,3 +73,22 @@ test("Vue scripts, dynamic namespace imports and reexports cannot introduce a by
   deepEqual(vue.map(({ operation }) => operation), ["load"]);
   deepEqual(bypasses.map(({ operation }) => operation), ["namespace-import", "load"]);
 });
+
+test("TypeScript generics before a load do not hide the rest of the module", () => {
+  const operations = findBulkAutomergeOperations("src/sync/newHelper.ts", `
+    import { load } from "@automerge/automerge/slim"
+    const identity = <T>(value: T) => value
+    export const decode = (bytes: Uint8Array) => load(bytes)
+  `);
+  deepEqual(operations.map(({ operation }) => operation), ["load"]);
+});
+
+test("headless-only calls pass while browser and unrestricted calls fail", () => {
+  const operations = findBulkAutomergeOperations("src/sync/newHelper.ts", `
+    import { load } from "@automerge/automerge/slim"
+    if (typeof window === "undefined") load(testBytes)
+    if (typeof window !== "undefined") load(browserBytes)
+    load(unrestrictedBytes)
+  `);
+  deepEqual(operations.map(({ operation, line }) => [operation, line]), [["load", 4], ["load", 5]]);
+});

@@ -192,6 +192,26 @@ async function admitImportedWorkspace(source: WorkspaceAdmissionSource, frontier
   return (await import("./workspaceAdmissionClient")).runWorkspaceInitialImport(source)
 }
 
+export async function admitStoredWorkspaceEvidence(workspaceId: string, rawBytes: Uint8Array, heads: string[],
+  admission: IncomingWorkspaceAdmissionContext, readCredential: () => Promise<IncomingWorkspaceAdmissionContext["credential"]>,
+  receivedBasis?: WasmVerifiedReceivedHistoryBaseline, storedEvidence?: StoredCausalEvidence,
+  localBase?: WorkspaceAdmissionBase & { credentialFingerprint: string }) {
+  const { credential, frozenCredential, combinedBundle, knownAuthority, context } = admission
+  const startedAt = performance.now()
+  meshTrace("workspace.admission.started", { workspaceId, epoch: credential?.epoch ?? null })
+  const base = await retainedAdmissionBase(heads, storedEvidence, frozenCredential, localBase)
+  const frontier = verifiedAdmissionFrontier(base, receivedBasis)
+  const source = { workspaceId, remote: rawBytes, receivedBasis, authorization: combinedBundle, knownAuthority, now: Date.now() }
+  const plan = await admitImportedWorkspace(source, frontier).catch(error => {
+    if (!base || !(error instanceof WorkspaceAdmissionFrontierUnavailable)) throw error
+    return admitImportedWorkspace(source, verifiedAdmissionFrontier(undefined, receivedBasis))
+  })
+  traceCheckedAdmission(workspaceId, startedAt, plan, false, Boolean(base))
+  const checkpoint = await incomingAdmissionCheckpoint(rawBytes, context, plan)
+  traceAdmissionAuthority(workspaceId, credential, await readCredential(), frozenCredential, startedAt, plan)
+  return admittedEvidence(plan, rawBytes, frozenCredential, checkpoint)
+}
+
 async function checkWorkspaceAdmission(local: Automerge.Doc<WorkspaceDocumentV2> | undefined,
   remote: Automerge.Doc<WorkspaceDocumentV2>,
   { credential, frozenCredential, knownAuthority, combinedBundle, context }: IncomingWorkspaceAdmissionContext,
@@ -220,7 +240,12 @@ async function checkWorkspaceAdmission(local: Automerge.Doc<WorkspaceDocumentV2>
   traceAdmissionAuthority(remote.id, credential, currentCredential, frozenCredential, startedAt, plan)
   await assertLearnedIdentityAuthoritiesUnchanged(learnedIdentityAuthorities)
   if (reuseKey && !reused) rememberWorkspaceAdmission(remote.id, reuseKey, plan, rawBytes)
-  return { ...plan, authorizedDocument: plan.authorizedDocument.slice(), rawBytes, credentialFingerprint: frozenCredential,
+  return admittedEvidence(plan, rawBytes, frozenCredential, admissionCheckpoint)
+}
+
+function admittedEvidence(plan: WorkspaceAdmissionResult, rawBytes: Uint8Array, credentialFingerprint: string,
+  admissionCheckpoint: WorkspaceAdmissionCheckpoint | undefined) {
+  return { ...plan, authorizedDocument: plan.authorizedDocument.slice(), rawBytes, credentialFingerprint,
     admissionCheckpoint, authorizationEvidence: plan.verifiedAuthorizations }
 }
 

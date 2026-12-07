@@ -29,7 +29,7 @@ export async function assertParticipantStorageAccess(app: Pick<ReturnType<typeof
   for (const current of [credential, authority]) {
     assertMembership(current, profile, credential.localGrant, authority.ownerPersonId, config.boardAccess.authorization.signerKeyId)
   }
-  const role = await app.withWorkspaceDoc(config.workspaceId, doc => workspaceRole(doc, profile)).catch(cause => {
+  const role = await readParticipantRole(app, config.workspaceId, profile).catch(cause => {
     if (!(cause instanceof WorkspaceUnavailableError)) throw cause
     const grant = credential.localGrant as WorkspaceGrant
     const expected = config.boardAccess!.authorization.payload.workspaceGrant
@@ -39,4 +39,12 @@ export async function assertParticipantStorageAccess(app: Pick<ReturnType<typeof
   })
   if (role !== "owner" && role !== "editor" && role !== "visitor") throw new Error("Participant storage role is unavailable")
   await verifyBoardStorageAccess(config, config.workspaceId, authority, role, profile.identity.personId, profile.identity.publicKey)
+}
+
+async function readParticipantRole(app: Parameters<typeof assertParticipantStorageAccess>[0], workspaceId: string, profile: LocalProfile) {
+  if (typeof window === "undefined") return app.withWorkspaceDoc(workspaceId, doc => workspaceRole(doc, profile))
+  const { readStoredWorkspaceRole } = await import("./workspaceDocumentWorkerClient")
+  const role = await readStoredWorkspaceRole(workspaceId, profile)
+  if (role === null) throw new WorkspaceUnavailableError()
+  return role
 }

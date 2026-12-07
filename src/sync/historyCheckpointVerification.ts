@@ -28,7 +28,10 @@ export async function checkStoredHistoryCheckpoint({ workspaceId, ownerPersonId,
 
 export async function readStoredWorkspaceBytes(workspaceId: string): Promise<Uint8Array | null> {
   const bytes = await defaultStorage.loadCausalBytes(workspaceId)
-  if (bytes) return bytes.slice()
+  return bytes ? bytes.slice() : readStoredAdmittedWorkspaceBytes(workspaceId)
+}
+
+export async function readStoredAdmittedWorkspaceBytes(workspaceId: string): Promise<Uint8Array | null> {
   const saved = await defaultStorage.loadWorkspaceDoc(workspaceId)
   if (!saved) return null
   try { return save(saved.doc) }

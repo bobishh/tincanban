@@ -229,7 +229,7 @@ export class WorkspaceStorage extends StorageTransactionAccess {
     const committed = await this.readWorkspaceCommitBasis(workspaceId, expectedBasis)
     await this.assertWorkspaceTransition(committed, doc)
     const snapshot = this.createCommitSnapshot(workspaceId, doc, bytes, causalEvidence, committed)
-    const { activeTailChanges, activeTailBytes } = activeHistoryDifference(committed ?? null, doc, snapshot.heads)
+    const { activeTailChanges, activeTailBytes } = await this.measureHistoryTail(committed, doc, snapshot)
     // Reread authorizations before the transaction so standalone proof updates are preserved.
     onPhase?.("proof-read")
     const previousProofs = await records(workspaceId)
@@ -245,6 +245,15 @@ export class WorkspaceStorage extends StorageTransactionAccess {
     ensureContextCurrent()
     return { committed, snapshot, activeTailChanges, activeTailBytes, previousProofs,
       causalChanged, checkpointChanged, incomingProofChanged, savedCommand }
+  }
+
+  private async measureHistoryTail(previous: StoredWorkspaceSnapshot | undefined, doc: Automerge.Doc<WorkspaceDocumentV2>,
+    snapshot: StoredWorkspaceSnapshot) {
+    if (!previous || previous.heads.join() === snapshot.heads.join()) return { activeTailChanges: 0, activeTailBytes: 0 }
+    if (typeof window === "undefined") return activeHistoryDifference(previous, doc, snapshot.heads)
+    const { inspectDocument } = await import("./sync/workspaceDocumentWorkerClient")
+    return inspectDocument({ kind: "history-difference", bytes: snapshot.bytes, workspaceId: snapshot.workspaceId,
+      heads: snapshot.heads, previousHeads: previous.heads })
   }
 
   private createCommitSnapshot(
@@ -369,6 +378,10 @@ export class WorkspaceStorage extends StorageTransactionAccess {
   async readWorkspaceOwner(workspaceId: string): Promise<string | undefined> {
     const saved = typeof indexedDB === "undefined" ? undefined : await this.readRevisionRecord(workspaceId)
     if (typeof saved?.projectionOwner === "string" && saved.projectionOwner) return saved.projectionOwner
+    if (typeof window !== "undefined") {
+      const { readStoredWorkspaceOwner } = await import("./sync/workspaceDocumentWorkerClient")
+      return readStoredWorkspaceOwner(workspaceId)
+    }
     const loaded = await this.loadWorkspaceDoc(workspaceId)
     if (loaded) {
       try {

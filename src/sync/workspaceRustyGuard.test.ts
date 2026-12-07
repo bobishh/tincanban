@@ -5,8 +5,9 @@ import * as storageAccess from "./workspaceRustyAccess"
 import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
 import type { BlindReplicaConfig } from "./blindReplication"
 import { WorkspaceUnavailableError } from "../workspaceAvailability"
+import * as workspaceDocuments from "./workspaceDocumentWorkerClient"
 
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 function fixture() {
   const grant = { payload: { kind: "workspace-grant", version: 1, workspaceId: "shared", personId: "editor", role: "editor", grantId: "grant", accessEpoch: 2 }, signature: "signed", signerKeyId: "owner-device" }
@@ -52,4 +53,20 @@ it("Given revoked editor membership, when a first board download is requested, t
   vi.mocked(state.isGrantRevoked).mockReturnValue(true)
   await expect(assertParticipantStorageAccess(app as never, config)).rejects.toThrow(/revoked/i)
   expect(withWorkspaceDoc).not.toHaveBeenCalled()
+})
+
+it("Given a browser with a retained board, when a Rusty poll checks access, then verify the admitted role through the document worker", async () => {
+  const { app, config, verify, withWorkspaceDoc } = fixture()
+  vi.stubGlobal("window", {})
+  const readRole = vi.spyOn(workspaceDocuments, "readStoredWorkspaceRole").mockResolvedValue("editor")
+  await expect(assertParticipantStorageAccess(app as never, config)).resolves.toBeUndefined()
+  expect(readRole).toHaveBeenCalledWith("shared", app.getCurrentProfile())
+  expect(withWorkspaceDoc).not.toHaveBeenCalled()
+  expect(verify).toHaveBeenCalledOnce()
+
+  const failure = new Error("Document worker failed")
+  readRole.mockRejectedValueOnce(failure)
+  await expect(assertParticipantStorageAccess(app as never, config)).rejects.toBe(failure)
+  expect(withWorkspaceDoc).not.toHaveBeenCalled()
+  expect(verify).toHaveBeenCalledOnce()
 })

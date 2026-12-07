@@ -114,6 +114,9 @@ const fullAdmissionEntrances = {
   recoverStoredWorkspaceAdmission: {
     "src/stateCausalAdmission.ts": ["admitStoredWorkspaceHistory"],
   },
+  admitStoredWorkspaceEvidence: {
+    "src/sync/changeAuthorization.ts": ["recoverStoredWorkspaceAdmission"],
+  },
   admitHistoricalAutomationAuthority: {
     "workers/automation/src/replica.ts": ["recoverAutomationAdmissionCheckpoint"],
   },
@@ -152,6 +155,7 @@ function assertFullAdmissionEntrances(path, source) {
       const importBinding = ts.isBindingElement(node) && !node.propertyName && allowed.includes(enclosing) &&
         (path === "src/sync/workspaceAdmissionClient.ts" && name.text === "importWorkspaceHistory" ||
          path === "src/sync/workspaceDocumentWorker.ts" && name.text === "admitWorkspaceBasis" ||
+         path === "src/sync/changeAuthorization.ts" && name.text === "admitStoredWorkspaceEvidence" ||
          path === "src/sync/changeAuthorization.ts" && name.text === "importReceivedWorkspace")
       assert.ok(declaration || nameOfProperty || directCall || fallbackCall || importReference || importBinding,
         `${path}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1} can access full admission through ${name.text}`)

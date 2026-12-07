@@ -423,12 +423,18 @@ export async function importIncomingWorkspaceHistory(remote: Automerge.Doc<Works
   return importReceivedWorkspace(undefined, remote, context, () => incomingCredential(remote.id), receivedBasis)
 }
 
-/** Recover a saved projection after its own committed frontier could not be opened. */
-export async function recoverStoredWorkspaceAdmission(doc: Automerge.Doc<WorkspaceDocumentV2>, raw: unknown,
-  priorEvidenceRecords: Authorization[], receivedBasis?: WasmVerifiedReceivedHistoryBaseline) {
-  const [{ importReceivedWorkspace }, context] = await Promise.all([import("./workspaceAdmissionReuse"),
-    workspaceAdmissionContext(doc, raw, priorEvidenceRecords, true, undefined, receivedBasis)])
-  return importReceivedWorkspace(doc, doc, context, () => incomingCredential(doc.id), receivedBasis)
+/** Reclassify saved raw evidence without opening its full document in the UI. */
+export async function recoverStoredWorkspaceAdmission(workspaceId: string, bytes: Uint8Array, raw: unknown,
+  priorEvidenceRecords: Authorization[], receivedBasis?: WasmVerifiedReceivedHistoryBaseline, evidence?: StoredCausalEvidence,
+  localBase?: WorkspaceAdmissionBase & { credentialFingerprint: string }) {
+  const [{ admitStoredWorkspaceEvidence }, { inspectDocument }] = await Promise.all([
+    import("./workspaceAdmissionReuse"), import("./workspaceDocumentWorkerClient"),
+  ])
+  const document = await inspectDocument({ kind: "stored-admission-metadata", bytes })
+  if (document.id !== workspaceId) throw new Error("Stored evidence belongs to a different workspace")
+  const context = await workspaceAdmissionContext(document, raw, priorEvidenceRecords, true, undefined, receivedBasis)
+  return admitStoredWorkspaceEvidence(workspaceId, bytes, document.heads, context, () => incomingCredential(workspaceId),
+    receivedBasis, evidence, localBase)
 }
 
 /**
@@ -453,27 +459,35 @@ export async function durableAdmittedFrontierCredential(local: Automerge.Doc<Wor
   const bundle = authorizationBundle(authorization)
   if (!hasOnlyStoredAdmissionProofs(bundle.version === 1 ? bundle.records : bundle.pages.flat(), evidence.authorizationEvidence))
     return miss("new-packet-proof")
-  return await currentStoredAdmissionCredential(local, evidence, authorization, undefined, receivedBasis) ?? miss("checkpoint-context-differs")
+  return await currentStoredAdmissionCredential(local, Automerge.getHeads(local), evidence, authorization, undefined, receivedBasis) ??
+    miss("checkpoint-context-differs")
 }
 
 /** Reuse only a locally committed projection, never an incoming snapshot's marker. */
 export async function storedWorkspaceAdmissionIsCurrent(doc: Automerge.Doc<WorkspaceDocumentV2>,
   evidence: StoredCausalEvidence, authorization: unknown, savedRecords?: Authorization[],
   receivedBasis?: WasmVerifiedReceivedHistoryBaseline): Promise<boolean> {
-  return (await currentStoredAdmissionCredential(doc, evidence, authorization, savedRecords, receivedBasis)) !== undefined
+  return storedWorkspaceAdmissionSourceIsCurrent(doc, Automerge.getHeads(doc), evidence, authorization, savedRecords, receivedBasis)
 }
 
-async function currentStoredAdmissionCredential(doc: Automerge.Doc<WorkspaceDocumentV2>, evidence: StoredCausalEvidence,
+export async function storedWorkspaceAdmissionSourceIsCurrent(doc: Pick<WorkspaceDocumentV2, "id" | "ownerPersonId">,
+  heads: string[], evidence: StoredCausalEvidence, authorization: unknown, savedRecords?: Authorization[],
+  receivedBasis?: WasmVerifiedReceivedHistoryBaseline): Promise<boolean> {
+  return (await currentStoredAdmissionCredential(doc, heads, evidence, authorization, savedRecords, receivedBasis)) !== undefined
+}
+
+async function currentStoredAdmissionCredential(doc: Pick<WorkspaceDocumentV2, "id" | "ownerPersonId">,
+  heads: string[], evidence: StoredCausalEvidence,
   authorization: unknown, savedRecords?: Authorization[], receivedBasis?: WasmVerifiedReceivedHistoryBaseline): Promise<string | undefined> {
   if (!evidence.admissionCheckpoint || evidence.admissionCheckpoint.incremental) return
   const { context, frozenCredential } = await workspaceAdmissionContext(doc, authorization,
     (evidence.authorizationEvidence ?? []) as Authorization[], true, savedRecords, receivedBasis)
   const matches = await matchesAdmissionCheckpoint(evidence.admissionCheckpoint,
-    await admissionInputHash(evidence.bytes, context), Automerge.getHeads(doc), evidence.decisions)
+    await admissionInputHash(evidence.bytes, context), heads, evidence.decisions)
   if (matches && authorityValidationFingerprint(await incomingCredential(doc.id)) === frozenCredential) return frozenCredential
 }
 
-async function workspaceAdmissionContext(doc: Automerge.Doc<WorkspaceDocumentV2>, raw: unknown,
+async function workspaceAdmissionContext(doc: Pick<WorkspaceDocumentV2, "id" | "ownerPersonId">, raw: unknown,
   priorEvidenceRecords: Authorization[], hasLocal: boolean, savedRecords?: Authorization[],
   receivedBasis?: WasmVerifiedReceivedHistoryBaseline) {
   const credential = await incomingCredential(doc.id)

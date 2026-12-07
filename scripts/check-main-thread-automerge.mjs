@@ -38,11 +38,26 @@ function runtimeModuleReference(node) {
     (ts.isIdentifier(parent.expression) && parent.expression.text === "require"));
 }
 
-function scriptBlocks(file, text) {
-  if (!file.endsWith(".vue")) return [{ content: text, offset: 0 }];
-  const { descriptor } = parse(text, { filename: file });
+function parsedScripts(file, text) {
+  const blocks = file.endsWith(".vue") ? vueScripts(file, text) : [{ content: text, offset: 0 }];
+  return blocks.map(({ content, offset, kind }) => {
+    const source = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, kind);
+    if (source.parseDiagnostics.length) {
+      const problem = source.parseDiagnostics[0];
+      const { line } = source.getLineAndCharacterOfPosition(problem.start ?? 0);
+      throw new Error(`${file}:${line + offset + 1}: ${ts.flattenDiagnosticMessageText(problem.messageText, " ")}`);
+    }
+    return { source, offset };
+  });
+}
+
+function vueScripts(file, text) {
+  const { descriptor, errors } = parse(text, { filename: file });
+  if (errors.length) throw new Error(`${file}: ${errors[0]}`);
+  const kinds = { ts: ts.ScriptKind.TS, tsx: ts.ScriptKind.TSX, jsx: ts.ScriptKind.JSX };
   return [descriptor.script, descriptor.scriptSetup].filter(Boolean).map(block => ({
     content: block.content, offset: block.loc.start.line - 1,
+    kind: kinds[block.lang] ?? ts.ScriptKind.JS,
   }));
 }
 
@@ -76,6 +91,19 @@ function enclosingOperation(node) {
   return binding ?? "<module>";
 }
 
+function runsOnlyWithoutWindow(node) {
+  for (let child = node, parent = node.parent; parent; child = parent, parent = parent.parent) {
+    if (!ts.isIfStatement(parent) || child !== parent.thenStatement) continue;
+    const condition = parent.expression;
+    if (ts.isBinaryExpression(condition) && condition.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
+      ts.isTypeOfExpression(condition.left) && ts.isIdentifier(condition.left.expression) &&
+      condition.left.expression.text === "window" && ts.isStringLiteral(condition.right) && condition.right.text === "undefined") {
+      return true;
+    }
+  }
+  return false;
+}
+
 function operationAt(node, named, namespaces) {
   if (ts.isIdentifier(node) && named.has(node.text)) {
     if (ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) return;
@@ -98,10 +126,10 @@ function operationAt(node, named, namespaces) {
 
 export function findBulkAutomergeOperations(file, text) {
   const result = [];
-  for (const { content, offset } of scriptBlocks(file, text)) {
-    const source = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  for (const { source, offset } of parsedScripts(file, text)) {
     const { named, namespaces } = importedBindings(source);
     function report(node, operation) {
+      if (runsOnlyWithoutWindow(node)) return;
       const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
       result.push({ file, owner: enclosingOperation(node), line: line + offset + 1, operation });
     }
@@ -146,9 +174,9 @@ export function findWorkerBypasses(file, text) {
     "createEntityHistoryProjection", "projectDocumentHistory", "projectEntityHistory",
     "projectCausalReview", "projectCausalReviewPatch", "resolvedReviewLinks", "materializeRawEvidence", "admitWorkspaceBasis"]);
   const result = [];
-  for (const { content, offset } of scriptBlocks(file, text)) {
-    const source = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  for (const { source, offset } of parsedScripts(file, text)) {
     function report(node, operation) {
+      if (runsOnlyWithoutWindow(node)) return;
       const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
       result.push({ file, owner: enclosingOperation(node), line: line + offset + 1, operation });
     }

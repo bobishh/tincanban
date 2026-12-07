@@ -216,7 +216,7 @@ describe("Repository-backed state and projections (Requirement 1.8)", () => {
     const app = useTincanban()
     await createLeadFixture(app, { company: "Admitted once", role: "Engineer", status: "lead" })
     await causalAdmission.reclassifyStoredWorkspace(app.activeWorkspace.id)
-    const admission = vi.spyOn(changeAuthorization, "evaluateIncomingWorkspaceAdmission")
+    const admission = vi.spyOn(changeAuthorization, "recoverStoredWorkspaceAdmission")
     const proofCheck = vi.spyOn(changeAuthorization, "storedWorkspaceAdmissionIsCurrent")
     const savedSnapshot = await readWorkspaceBasisSnapshot(app.activeWorkspace.id)
     resetStateForTest()
@@ -258,7 +258,7 @@ describe("Repository-backed state and projections (Requirement 1.8)", () => {
       await done
     }
 
-    const replay = vi.spyOn(changeAuthorization, "evaluateIncomingWorkspaceAdmission")
+    const replay = vi.spyOn(changeAuthorization, "recoverStoredWorkspaceAdmission")
     resetStateForTest()
     try {
       await hydrate()
@@ -427,7 +427,7 @@ describe("Repository-backed state and projections (Requirement 1.8)", () => {
       Automerge.free(raw)
     }
     await persistWorkspaceForTest(doc.id, doc, Automerge.save(doc), [], undefined, evidence)
-    const admission = vi.spyOn(changeAuthorization, "evaluateIncomingWorkspaceAdmission")
+    const admission = vi.spyOn(changeAuthorization, "recoverStoredWorkspaceAdmission")
     resetStateForTest()
     try {
       await hydrate()
