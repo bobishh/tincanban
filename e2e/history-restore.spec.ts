@@ -72,7 +72,7 @@ test("Given a board without an archive, when earlier history is requested, then 
   await detail.getByRole("tab", { name: "History", exact: true }).click()
   const history = detail.getByRole("region", { name: "Item history", exact: true })
   await history.getByRole("button", { name: "Load earlier history", exact: true }).click()
-  await expect(history.getByRole("status")).toContainText("No earlier archived versions")
+  await expect(history.getByRole("status").filter({ hasText: "No earlier archived versions" })).toBeVisible()
   await expect(detail.getByRole("heading", { name: "Reversible item", exact: true })).toBeVisible()
   await expect(page.getByRole("region", { name: "To do" }).getByText("Reversible item")).toBeVisible()
 })
