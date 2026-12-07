@@ -1,13 +1,15 @@
 import { workspaceEntityMap } from "../domain/entitySchemas"
+import { initializeAutomerge } from "../crdt"
 import { canonicalizeJson } from "../domain/identity"
 import { initializePolicyBrowserRuntime } from "../iroh"
 import { WasmTincanbanAdmission, type WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { reverifyActiveHistoryForWorkspace } from "./historyBaselineStartup"
-import type { HistoryArchiveRequest, HistoryArchiveResponse, HistoryArchiveResult } from "./peerHistoryArchiveWorkerContract"
+import { checkStoredHistoryCheckpoint } from "./historyCheckpointVerification"
+import type { HistoryArchiveRequest, HistoryArchiveResult, HistoryWorkerRequest, HistoryWorkerResponse } from "./peerHistoryArchiveWorkerContract"
 
 const scope = globalThis as unknown as {
-  onmessage: ((event: MessageEvent<HistoryArchiveRequest>) => void) | null
-  postMessage(response: HistoryArchiveResponse, transfer?: Transferable[]): void
+  onmessage: ((event: MessageEvent<HistoryWorkerRequest>) => void) | null
+  postMessage(response: HistoryWorkerResponse, transfer?: Transferable[]): void
 }
 const encoder = new TextEncoder()
 
@@ -16,13 +18,21 @@ const guard = () => {}
 
 scope.onmessage = ({ data }) => {
   scope.onmessage = null
-  void buildArchive(data).then(result => {
-    const buffers = new Set<ArrayBuffer>()
-    for (const { buffer } of [result.document, ...result.objects.values()]) {
-      if (buffer instanceof ArrayBuffer) buffers.add(buffer)
-    }
-    scope.postMessage({ result }, [...buffers])
-  }).catch(error => scope.postMessage({ error: error instanceof Error ? error.message : String(error) }))
+  void processRequest(data).catch(error => scope.postMessage({ error: error instanceof Error ? error.message : String(error) }))
+}
+
+async function processRequest(request: HistoryWorkerRequest) {
+  if (request.kind === "checkpoint") {
+    await Promise.all([initializeAutomerge(), initializePolicyBrowserRuntime()])
+    scope.postMessage({ result: await checkStoredHistoryCheckpoint(request) })
+    return
+  }
+  const result = await buildArchive(request)
+  const buffers = new Set<ArrayBuffer>()
+  for (const { buffer } of [result.document, ...result.objects.values()]) {
+    if (buffer instanceof ArrayBuffer) buffers.add(buffer)
+  }
+  scope.postMessage({ result }, [...buffers])
 }
 
 async function buildArchive(request: HistoryArchiveRequest): Promise<HistoryArchiveResult> {

@@ -1,4 +1,3 @@
-import { load, free, getChangesMetaSince, getHeads } from "@automerge/automerge/slim"
 import { captureIdentityProfile, canonicalizeJson } from "../domain/identity"
 import { signingEvidence } from "../domain/signingContext"
 import { defaultProofStore } from "../domain/proofs"
@@ -7,8 +6,8 @@ import type { useTincanban } from "../state"
 import { stateRuntime } from "../stateContext"
 import { assertWorkspaceWritesAllowed } from "../stateWorkspaceWriteGuard"
 import { defaultStorage } from "../storage"
-import type { StoredCausalEvidence } from "../storageJournal"
-import { exportAuthorizationBundle, localWorkspaceAdmissionAuthority, workspaceRole } from "./changeAuthorization"
+import { exportDocumentAuthorizationBundle, localWorkspaceAdmissionAuthority, workspaceRole } from "./changeAuthorization"
+import { verifyHistoryCheckpoint } from "./peerHistoryArchiveClient"
 
 export type HistoryCaptureSigner = { personId: string; deviceId: string; certificates: unknown[] }
 export type NativeHistorySource = {
@@ -43,7 +42,6 @@ export async function prepareWorkspaceHistorySource(tincanban: ReturnType<typeof
   profile: ReturnType<typeof captureProfile>, transitionId: string, ensureCurrent: () => void | Promise<void>) {
   const { doc, bytes, authorization } = await loadCaptureSource(tincanban, workspaceId, profile, ensureCurrent)
   const source = nativeSource(workspaceId, bytes, authorization)
-  await requireAdmittedWorkspaceEvidence(workspaceId, ensureCurrent)
   const certificates = [...authorization.authority.currentOwner.certificates,
     ...await defaultProofStore.listCertificates()].filter(certificate => certificate.payload.personId === profile.identity.personId)
   const currentAuthority = captureAuthorityGuard(tincanban, workspaceId, profile, doc, ensureCurrent)
@@ -62,17 +60,21 @@ export function captureProfile(tincanban: ReturnType<typeof useTincanban>) {
 
 async function loadCaptureSource(tincanban: ReturnType<typeof useTincanban>, workspaceId: string,
   profile: ReturnType<typeof captureProfile>, ensureCurrent: () => void | Promise<void>) {
-  const doc = await tincanban.readWorkspaceDoc(workspaceId)
+  const doc = tincanban.getActiveDoc()
   await ensureCurrent()
-  if (tincanban.getActiveDoc()?.id !== workspaceId || await workspaceRole(doc, profile) !== "owner") {
+  if (doc?.id !== workspaceId || await workspaceRole(doc, profile) !== "owner") {
     throw new Error("Only the current workspace owner may compact its history")
   }
   const bytes = await tincanban.readWorkspaceBytes(workspaceId)
   await ensureCurrent()
+  const revision = await defaultStorage.readWorkspaceRevision(workspaceId)
   if (!await checkpointAdmissionReady(tincanban, workspaceId, bytes)) {
     throw new Error("Workspace history has unresolved or unadmitted changes")
   }
-  const authorization = await exportAuthorizationBundle(bytes, profile)
+  const authorization = await exportDocumentAuthorizationBundle(doc, profile)
+  if (tincanban.getActiveDoc() !== doc || await defaultStorage.readWorkspaceRevision(workspaceId) !== revision) {
+    throw new Error("The board changed during history preparation. Try again.")
+  }
   await ensureCurrent()
   if (authorization.authority.currentOwner.personId !== profile.identity.personId) {
     throw new Error("Workspace owner changed during history capture")
@@ -92,7 +94,7 @@ function recordForNative(value: unknown): Record<string, unknown> {
 }
 
 function nativeSource(workspaceId: string, bytes: Uint8Array,
-  authorization: Awaited<ReturnType<typeof exportAuthorizationBundle>>): NativeHistorySource {
+  authorization: Awaited<ReturnType<typeof exportDocumentAuthorizationBundle>>): NativeHistorySource {
   const { authority } = authorization
   return { records: authorization.records.map(recordForNative), snapshot: { workspaceId, genesisOwner: authority.genesisOwner,
     genesisEpoch: authority.genesisEpoch, expectedCurrentOwner: authority.currentOwner, document: bytes,
@@ -100,25 +102,15 @@ function nativeSource(workspaceId: string, bytes: Uint8Array,
     revocations: authority.revocations, deviceRevocations: authority.deviceRevocations, departures: authority.departures }, nowMs: Date.now() }
 }
 
-async function requireAdmittedWorkspaceEvidence(workspaceId: string, ensureCurrent: () => void | Promise<void>): Promise<void> {
-  const evidence = await defaultStorage.loadCausalEvidence(workspaceId)
-  await ensureCurrent()
-  if (evidence?.decisions.some(decision => decision.status.type !== "admitted")) {
-    throw new Error("Workspace history contains changes that require review before compaction")
-  }
-}
-
 function captureAuthorityGuard(tincanban: ReturnType<typeof useTincanban>, workspaceId: string,
-  profile: ReturnType<typeof captureProfile>, doc: Awaited<ReturnType<ReturnType<typeof useTincanban>["readWorkspaceDoc"]>>,
+  profile: ReturnType<typeof captureProfile>, doc: NonNullable<ReturnType<ReturnType<typeof useTincanban>["getActiveDoc"]>>,
   ensureCurrent: () => void | Promise<void>) {
   return async () => {
     await ensureCurrent()
-    const currentDoc = await tincanban.readWorkspaceDoc(workspaceId)
-    if (tincanban.getActiveDoc() !== doc || tincanban.getActiveDoc()?.id !== workspaceId ||
-        currentDoc.ownerPersonId !== doc.ownerPersonId || await workspaceRole(currentDoc, profile) !== "owner") {
+    if (tincanban.getActiveDoc() !== doc || doc.id !== workspaceId || await workspaceRole(doc, profile) !== "owner") {
       throw new Error("Workspace ownership changed during history capture")
     }
-    const current = await localWorkspaceAdmissionAuthority(currentDoc, profile)
+    const current = await localWorkspaceAdmissionAuthority(doc, profile)
     await ensureCurrent()
     return canonicalizeJson([current.fingerprint, current.authority.currentEpoch])
   }
@@ -131,35 +123,38 @@ export async function checkpointAdmissionReady(tincanban: ReturnType<typeof useT
   if (!checkpointRuntimeReady(tincanban)) return false
   const profile = tincanban.getCurrentProfile()
   if (!profile) return false
+  const ownerPersonId = profile.identity.personId
+  const active = tincanban.getActiveDoc()
+  const activeBoard = active?.id === workspaceId ? active : null
+  if (activeBoard && activeBoard.ownerPersonId !== ownerPersonId) return false
   const revision = await defaultStorage.readWorkspaceRevision(workspaceId)
   if (revision && blockedCheckpointRevisions.get(workspaceId) === revision) return false
-  if ((await tincanban.readWorkspaceDoc(workspaceId)).ownerPersonId !== profile.identity.personId) return false
   try { await assertWorkspaceWritesAllowed(workspaceId) } catch { return false }
-  const evidence = await readCompleteCheckpointEvidence(workspaceId, revision)
-  return evidence ? checkpointCoversRawHistory(evidence, workspaceId, profile.identity.personId, bytes) : false
-}
-
-async function readCompleteCheckpointEvidence(workspaceId: string, revision?: string) {
-  const evidence = await defaultStorage.loadCausalEvidence(workspaceId)
-  if (evidence?.decisions.length && evidence.decisions.every(decision => decision.status.type === "admitted")) return evidence
-  // Cache only a durable refusal. Transient write barriers and positive checks must run again.
-  if (revision && revision === await defaultStorage.readWorkspaceRevision(workspaceId)) {
-    blockedCheckpointRevisions.delete(workspaceId)
-    blockedCheckpointRevisions.set(workspaceId, revision)
-    if (blockedCheckpointRevisions.size > 8) blockedCheckpointRevisions.delete(blockedCheckpointRevisions.keys().next().value!)
+  const result = await verifyHistoryCheckpoint({ workspaceId, ownerPersonId, checkStoredOwner: !activeBoard, bytes })
+  if (result === "covered") {
+    try { await assertWorkspaceWritesAllowed(workspaceId) } catch { return false }
   }
+  if (await defaultStorage.readWorkspaceRevision(workspaceId) !== revision) return false
+  if (result === "incomplete") rememberBlockedRevision(workspaceId, revision)
+  return result === "covered" && checkpointContextCurrent(tincanban, workspaceId, profile, activeBoard)
 }
 
-function checkpointCoversRawHistory(evidence: StoredCausalEvidence, workspaceId: string, ownerPersonId: string, bytes?: Uint8Array) {
-  const raw = load<{ id: string; ownerPersonId: string }>(evidence.bytes)
-  let snapshot: ReturnType<typeof load> | undefined
-  try {
-    snapshot = bytes ? load(bytes) : undefined
-    const admitted = new Set(evidence.decisions.map(decision => decision.hash))
-    const history = getChangesMetaSince(raw, [])
-    return raw.id === workspaceId && raw.ownerPersonId === ownerPersonId && history.length === admitted.size &&
-      history.every(change => admitted.has(change.hash)) && (!snapshot || getHeads(snapshot).sort().join() === getHeads(raw).sort().join())
-  } finally { free(raw); if (snapshot) free(snapshot) }
+// Cache only a durable refusal. Transient write barriers and positive checks must run again.
+function rememberBlockedRevision(workspaceId: string, revision?: string) {
+  if (!revision) return
+  blockedCheckpointRevisions.delete(workspaceId)
+  blockedCheckpointRevisions.set(workspaceId, revision)
+  if (blockedCheckpointRevisions.size > 8) blockedCheckpointRevisions.delete(blockedCheckpointRevisions.keys().next().value!)
+}
+
+function checkpointContextCurrent(tincanban: ReturnType<typeof useTincanban>, workspaceId: string,
+  profile: NonNullable<ReturnType<ReturnType<typeof useTincanban>["getCurrentProfile"]>>,
+  activeBoard: ReturnType<ReturnType<typeof useTincanban>["getActiveDoc"]>) {
+  const currentProfile = tincanban.getCurrentProfile()
+  const active = tincanban.getActiveDoc()
+  return checkpointRuntimeReady(tincanban) && currentProfile?.identity.personId === profile.identity.personId &&
+    currentProfile.device?.deviceId === profile.device?.deviceId && (!activeBoard || active === activeBoard) &&
+    (active?.id !== workspaceId || active.ownerPersonId === profile.identity.personId)
 }
 
 function checkpointRuntimeReady(tincanban: ReturnType<typeof useTincanban>): boolean {

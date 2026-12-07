@@ -1,0 +1,12 @@
+id: history-checkpoint-ui-no-document-load
+valid:
+  - 'const doc = app.getActiveDoc()'
+  - 'const bytes = await app.readWorkspaceBytes(workspaceId)'
+  - 'import { exportDocumentAuthorizationBundle } from "./changeAuthorization"'
+  - 'await verifyHistoryCheckpoint({ workspaceId, ownerPersonId, checkStoredOwner: false, bytes })'
+invalid:
+  - 'import { load as decode } from "@automerge/automerge/slim"'
+  - 'await app.readWorkspaceDoc(workspaceId)'
+  - 'const open = defaultStorage["loadWorkspaceDoc"]'
+  - 'const { loadCausalEvidence: read } = defaultStorage'
+  - 'import { exportAuthorizationBundle as bundle } from "./changeAuthorization"'

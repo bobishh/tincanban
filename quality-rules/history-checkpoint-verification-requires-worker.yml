@@ -1,0 +1,27 @@
+id: history-checkpoint-verification-requires-worker
+language: TypeScript
+severity: error
+message: Route retained-history verification through the history worker client.
+ignores:
+  - '**/vendor/**'
+  - '**/*.test.ts'
+  - '**/src/sync/peerHistoryArchiveWorker.ts'
+  - '**/src/sync/peerHistoryArchiveClient.ts'
+rule:
+  all:
+    - kind: string
+    - regex: '["\x27].*/historyCheckpointVerification(?:\.ts)?["\x27]'
+    - any:
+        - inside:
+            kind: import_statement
+            field: source
+        - inside:
+            kind: export_statement
+            field: source
+        - inside:
+            kind: arguments
+            inside:
+              kind: call_expression
+              has:
+                kind: import
+                field: function

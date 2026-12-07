@@ -139,8 +139,19 @@ test("Given the board, when Sync is clicked, then members open before workspace 
   expect(await page.evaluate(() => performance.getEntriesByType("resource").some((entry) => entry.name.includes("match_iroh")))).toBe(false)
 })
 
-test("Given a private board, when a history worker fails and the owner retries, then the board stays responsive and earlier versions survive reload", async ({ page }) => {
+test("Given a private board, when the checkpoint worker fails and the owner retries, then the board stays responsive and earlier versions survive reload", async ({ page }) => {
   test.setTimeout(75_000)
+  await page.addInitScript(() => {
+    const historyJobs: string[] = []
+    Object.defineProperty(window, "historyWorkerJobs", { value: historyJobs })
+    const post = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+      const request = message as { kind?: string }
+      if (request?.kind === "checkpoint" || request?.kind === "archive") historyJobs.push(request.kind)
+      Reflect.apply(post, this, [message, ...args])
+    }
+  })
+  const historyJobs = () => page.evaluate(() => (window as Window & { historyWorkerJobs: string[] }).historyWorkerJobs)
   await page.goto("/")
   await addLead(page, { company: "Local archive", role: "Original position", priority: "p1", workMode: "remote", fit: "8" })
   await page.getByRole("button", { name: "Open Local archive — Original position", exact: true }).click()
@@ -166,6 +177,7 @@ test("Given a private board, when a history worker fails and the owner retries, 
   try {
     await archive.click()
     await expect.poll(() => workerRequested, { timeout: 10_000 }).toBe(true)
+    expect(await historyJobs()).toEqual(["checkpoint"])
     await expect(maintenance.getByRole("button", { name: "Archiving history…" })).toBeDisabled()
     const workspaceTab = settings.getByRole("tab", { name: "Workspace", exact: true })
     await workspaceTab.click()
@@ -176,6 +188,7 @@ test("Given a private board, when a history worker fails and the owner retries, 
   const success = maintenance.getByRole("status").filter({ hasText: "Older history archived" })
   await expect(success.or(maintenance.getByRole("alert"))).toBeVisible({ timeout: 45_000 })
   await expect(success).toBeVisible()
+  expect(await historyJobs()).toEqual(["checkpoint", "checkpoint", "archive"])
 
   await settings.getByRole("button", { name: "Dismiss", exact: true }).click()
   await page.getByRole("button", { name: "Open Local archive — Current position", exact: true }).click()

@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises"
 import { afterEach, beforeAll, expect, test, vi } from "vitest"
-import { change, init, save, getChangesMetaSince, initializeWasm } from "@automerge/automerge/slim"
+import { change, init, save, load, getChangesMetaSince, initializeWasm } from "@automerge/automerge/slim"
 import { assertWorkspaceWritesAllowed } from "../stateWorkspaceWriteGuard"
 import { checkpointHooks } from "./blindCheckpointAdmission"
 import { checkpointAdmissionReady } from "./historyCheckpointSource"
@@ -20,13 +20,16 @@ function fixture() {
   const evidence: StoredCausalEvidence = { bytes: save(raw), decisions: getChangesMetaSince(raw, []).map(value => ({ hash: value.hash, status: { type: "admitted", role: "owner" } })) }
   vi.spyOn(defaultStorage, "loadCausalEvidence").mockImplementation(async () => evidence)
   stateRuntime.ready.value = true
-  const app = { getCurrentProfile: () => ({ identity: { personId: "owner" } }), readWorkspaceDoc: async () => ({ ownerPersonId: "owner" }), causalReviewError: { value: "" } } as unknown as ReturnType<typeof useTincanban>
+  const doc = { id: "board", ownerPersonId: "owner" }
+  const app = { getCurrentProfile: () => ({ identity: { personId: "owner" } }), getActiveDoc: () => doc,
+    readWorkspaceDoc: vi.fn(async () => doc), causalReviewError: { value: "" } } as unknown as ReturnType<typeof useTincanban>
   return { raw, evidence, app }
 }
 
 test("Given a complete durable admitted raw journal, checkpoint admission permits only a snapshot covering that causal history", async () => {
   const { evidence, app } = fixture()
   expect(await checkpointAdmissionReady(app, "board", evidence.bytes)).toBe(true)
+  expect(app.readWorkspaceDoc).not.toHaveBeenCalled()
   expect(await checkpointAdmissionReady(app, "board", save(init()))).toBe(false)
   evidence.decisions = []
   expect(await checkpointAdmissionReady(app, "board")).toBe(false)
@@ -67,7 +70,33 @@ test("Local writes still in flight and changed ownership prevent checkpoint dele
   stateRuntime.pendingWrites = 1
   expect(await checkpointAdmissionReady(app, "board")).toBe(false)
   stateRuntime.pendingWrites = 0
-  vi.spyOn(app, "readWorkspaceDoc").mockResolvedValue({ ownerPersonId: "other" } as never)
+  Object.assign(app.getActiveDoc()!, { ownerPersonId: "other" })
+  expect(await checkpointAdmissionReady(app, "board")).toBe(false)
+})
+
+test("Given a checkpoint check in flight, when the durable revision changes, then retry against current evidence", async () => {
+  const { evidence, app } = fixture()
+  let revision = "before-worker"
+  vi.spyOn(defaultStorage, "readWorkspaceRevision").mockImplementation(async () => revision)
+  vi.mocked(defaultStorage.loadCausalEvidence).mockImplementationOnce(async () => {
+    revision = "after-worker"
+    return evidence
+  })
+
+  expect(await checkpointAdmissionReady(app, "board", evidence.bytes)).toBe(false)
+  expect(await checkpointAdmissionReady(app, "board", evidence.bytes)).toBe(true)
+})
+
+test("Given an inactive board, the checkpoint worker checks ownership of the stored admitted document", async () => {
+  const { evidence, app } = fixture()
+  vi.spyOn(app, "getActiveDoc").mockReturnValue(null)
+  vi.spyOn(defaultStorage, "loadWorkspaceDoc").mockImplementation(async () => ({
+    doc: load(evidence.bytes), heads: [],
+  }))
+  expect(await checkpointAdmissionReady(app, "board")).toBe(true)
+  expect(app.readWorkspaceDoc).not.toHaveBeenCalled()
+
+  vi.mocked(defaultStorage.loadWorkspaceDoc).mockResolvedValue(null)
   expect(await checkpointAdmissionReady(app, "board")).toBe(false)
 })
 

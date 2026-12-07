@@ -12,4 +12,8 @@ type PeerProposal = { kind: string; version: number; workspaceId: string; person
   baselineId: string; historyEpoch: number; transitionId: string }
 
 export type HistoryArchiveResult = { proposal: PeerProposal; document: Uint8Array; objects: Map<string, Uint8Array> }
-export type HistoryArchiveResponse = { result: HistoryArchiveResult } | { error: string }
+export type HistoryCheckpointRequest = { workspaceId: string; ownerPersonId: string; checkStoredOwner: boolean; bytes?: Uint8Array }
+export type HistoryCheckpointResult = "covered" | "incomplete" | "mismatch"
+
+export type HistoryWorkerRequest = ({ kind: "archive" } & HistoryArchiveRequest) | ({ kind: "checkpoint" } & HistoryCheckpointRequest)
+export type HistoryWorkerResponse = { result: HistoryArchiveResult | HistoryCheckpointResult } | { error: string }

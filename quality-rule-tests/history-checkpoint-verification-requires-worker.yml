@@ -1,0 +1,9 @@
+id: history-checkpoint-verification-requires-worker
+valid:
+  - 'import { verifyHistoryCheckpoint } from "./peerHistoryArchiveClient"'
+  - 'import type { HistoryCheckpointRequest } from "./peerHistoryArchiveWorkerContract"'
+  - 'const label = "./historyCheckpointVerification"'
+invalid:
+  - 'import { checkStoredHistoryCheckpoint } from "./historyCheckpointVerification"'
+  - 'export { checkStoredHistoryCheckpoint } from "./historyCheckpointVerification"'
+  - 'export async function lazy() { return await import("../sync/historyCheckpointVerification.ts") }'

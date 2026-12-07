@@ -1,0 +1,26 @@
+id: history-checkpoint-ui-no-document-load
+language: TypeScript
+severity: error
+message: Checkpoint orchestration must not open whole Automerge documents on the browser main thread.
+files:
+  - '**/src/sync/historyCheckpointSource.ts'
+  - '**/src/sync/blindCheckpointAdmission.ts'
+rule:
+  any:
+    - kind: string
+      regex: '["\x27]@automerge/automerge(?:/[^"\x27]+)?["\x27]'
+      inside:
+        kind: import_statement
+        field: source
+    - all:
+        - regex: '^(?:["\x27])?(readWorkspaceDoc|loadWorkspaceDoc|loadCausalEvidence|exportAuthorizationBundle)(?:["\x27])?$'
+        - any:
+            - kind: property_identifier
+            - kind: identifier
+              inside:
+                kind: import_specifier
+                field: name
+            - kind: string
+              inside:
+                kind: subscript_expression
+                field: index
