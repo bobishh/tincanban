@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it } from "vitest"
-import { BrowserIdentityStore } from "@meta-uber/mesh-identity"
-import { bootstrapIdentity, resetIdentityStorageForTest, toBase64Url, verifyEnvelope, type LocalProfile } from "./identity"
+import { BrowserIdentityStore, createIdentityEnrollmentDevice } from "@meta-uber/mesh-identity"
+import { adoptEnrolledIdentityDevice, bootstrapIdentity, resetIdentityStorageForTest, toBase64Url, verifyEnvelope, type LocalProfile } from "./identity"
+import { certHashDefault, createDelegatedCertificate, ProofStore } from "./proofs"
 import { resolveLocalSigningContext } from "./localSigningContext"
 import { signingEvidence, signWithContext } from "./signingContext"
 import { deleteLocal, readLocal, writeLocal } from "../localDb"
@@ -23,6 +24,25 @@ it("Given the active local identity, when resolving a bound owner request, then 
   const signed = await signWithContext(context, { kind: "owner-request", scopeId: "scope" })
   expect(await verifyEnvelope(signed, profile.device.publicKey)).toBe(true)
   expect(signingEvidence(context).certificates).toEqual([profile.certificate])
+})
+
+it("Given a warm signer and a newly enrolled device, when another realm saves the missing issuer, then signing uses the complete chain", async () => {
+  await resolveLocalSigningContext(profile, "owner-request", { scopeId: "scope" })
+  const device = await createIdentityEnrollmentDevice("Enrolled device")
+  const issuerHash = await certHashDefault(profile.certificate)
+  const certificate = await createDelegatedCertificate(profile.privateKeys.devicePrivateKey, profile.device.deviceId,
+    profile.identity.personId, device.device.deviceId, device.device.publicKey, issuerHash)
+  const adopted = await adoptEnrolledIdentityDevice({ identity: profile.identity, device: device.device, certificate,
+    privateKeys: { devicePrivateKey: device.privateKey } }, [certificate, profile.certificate], profile.identity.personId)
+
+  const resolve = () => resolveLocalSigningContext(adopted, "owner-request", { scopeId: "scope" })
+  await expect(resolve()).rejects.toThrow("Missing signing certificate ancestor")
+  await new ProofStore().putCertificate(issuerHash, profile.certificate)
+
+  const context = await resolve()
+  expect(signingEvidence(context).certificates).toEqual([certificate, profile.certificate])
+  const signed = await signWithContext(context, { kind: "owner-request", scopeId: "scope" })
+  expect(await verifyEnvelope(signed, adopted.device.publicKey)).toBe(true)
 })
 
 it("Given a different private key, when resolving the local producer, then reject before returning evidence", async () => {

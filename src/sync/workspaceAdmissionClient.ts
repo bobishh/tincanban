@@ -4,11 +4,13 @@ import { receivedHistoryBasisIdentity } from "../product-replica/receivedHistory
 import type { WorkspaceAccessInput } from "./workspaceAccessInput"
 import type { WorkspaceRole } from "../domain/permissions"
 import { WorkspaceBoundaryPendingError } from "../workspaceAvailability"
+import { telemetryConfig, watchWorkerTelemetryConsent } from "./telemetryConfig"
 
 type PolicyResult = WorkspaceAdmissionResult | WorkspaceRole
 type PolicyJob = { request: WorkspaceAdmissionRequest; resolve(result: PolicyResult): void; reject(error: Error): void;
   timer: ReturnType<typeof setTimeout> }
 let worker: Worker | undefined
+let unwatchTelemetry: (() => void) | undefined
 let workerReady: Promise<void> | undefined
 let resolveWorkerReady: (() => void) | undefined
 let rejectReady: ((error: Error) => void) | undefined
@@ -31,6 +33,8 @@ function releaseWorker(target: Worker) {
   workerIdleTimer = undefined
   rejectReady = undefined
   target.terminate()
+  unwatchTelemetry?.()
+  unwatchTelemetry = undefined
   worker = undefined
   workerReady = undefined
   resolveWorkerReady = undefined
@@ -61,6 +65,7 @@ function admissionWorker(): Worker {
   // Browser failures must reject admission, never fall back to blocking UI.
   const target = new Worker(new URL("./workspaceAdmissionWorker.ts", import.meta.url), { type: "module", name: "workspace-admission" })
   worker = target
+  unwatchTelemetry = watchWorkerTelemetryConsent(target)
   target.onmessage = (event: MessageEvent<WorkspaceAdmissionResponse>) => {
     if (worker !== target) return
     const response = event.data
@@ -132,13 +137,14 @@ function dispatchNext(target: Worker) {
 }
 
 function postPolicyRequest(target: Worker, request: WorkspaceAdmissionRequest): void {
-  if (request.kind === "access") { target.postMessage(request, []); return }
+  const telemetryEnabled = telemetryConfig().enabled
+  if (request.kind === "access") { target.postMessage({ ...request, telemetryEnabled }, []); return }
   // Transfer private copies. The caller still owns the exact bytes committed
   // with its evidence hash, including after a failed job or a retry.
   const remote = request.input.remote.slice()
   const local = request.input.local?.slice()
   const buffers = [remote.buffer, ...(local ? [local.buffer] : [])]
-  target.postMessage({ ...request, input: { ...request.input, remote, local } }, buffers as ArrayBuffer[])
+  target.postMessage({ ...request, telemetryEnabled, input: { ...request.input, remote, local } }, buffers as ArrayBuffer[])
 }
 
 function rejectJob(job: PolicyJob, error: Error) {

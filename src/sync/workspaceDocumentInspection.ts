@@ -136,7 +136,7 @@ export type WorkspaceDocumentResult = WorkspaceDocumentInspectionResult | Worksp
   | { attachmentAccess: { id: string; ownerPersonId: string; role?: WorkspaceRole } }
   | { attachmentReference: BlobDescriptor | undefined }
   | ReturnType<typeof prepareRemoteCausalSource>
-export type WorkspaceDocumentJob = { id: number; request: WorkspaceDocumentOperation }
+export type WorkspaceDocumentJob = { id: number; request: WorkspaceDocumentOperation; telemetryEnabled: boolean }
 export type WorkspaceDocumentReply = { id: number; result: WorkspaceDocumentResult }
   | { id: number; progress: WorkspaceExportProgress }
   | { id: number; error: string; fatal?: true; boundaryPending?: true; rejectedDocument?: WorkspaceDocumentDiagnostic }

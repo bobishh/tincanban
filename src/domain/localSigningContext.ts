@@ -38,7 +38,7 @@ export async function resolveLocalSigningContext(profile: LocalProfile, purpose:
   if (options.expectedAuthority !== undefined && authority !== options.expectedAuthority) {
     throw new Error("Signing authority changed; prepare the operation again")
   }
-  const certificates = options.certificates ?? await defaultProofStore.listCertificates()
+  const certificates = options.certificates ?? await defaultProofStore.listCertificates(snapshot.certificate)
   const learnedAuthorityDigest = await assertLearnedIdentityDeviceActive(snapshot.identity.personId, snapshot.device.deviceId)
   const revision = (current: LocalProfile, rights: string, learned: string | null) =>
     canonicalizeJson([current.certificate.signature, rights, learned])

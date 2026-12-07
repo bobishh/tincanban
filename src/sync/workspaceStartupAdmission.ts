@@ -15,6 +15,7 @@ import type { WorkspaceCommitCommand, WorkspaceRevisionBasis } from "../storageC
 import { WorkspaceBoundaryPendingError } from "../workspaceAvailability"
 import { meshTrace } from "./meshTrace"
 import { diagnoseStartupStep } from "./startupDiagnostics"
+import { readDiagnosticTraceparent } from "./diagnosticTraceContext"
 import { retainedWorkspaceDeltaBase, reusableDeltaAdmission } from "../stateDeltaAdmission"
 import { matchesWorkspaceAdmissionAuthority } from "./authorityFingerprint"
 import type { WorkspaceDeltaFrontier } from "../workspaceDeltaJournal"
@@ -26,16 +27,16 @@ import { createWorkspaceEditorUpdate, type WorkspaceEditorUpdate } from "./works
 import type { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 
 export type WorkspaceReclassificationRequest = { kind: "stored-workspace-reclassification"; workspaceId: string;
-  profile: LocalProfile | null; editorHeads?: string[]; diagnostics: boolean; guard: MessagePort }
+  profile: LocalProfile | null; editorHeads?: string[]; diagnostics: boolean; traceparent?: string; guard: MessagePort }
 export type WorkspaceReclassificationResult = { present: boolean; changed: boolean; revision?: string;
   projection?: WorkspaceEditorUpdate }
 
 export async function reclassifyWorkspaceInStorage(request: WorkspaceReclassificationRequest): Promise<WorkspaceReclassificationResult> {
-  const { workspaceId, profile, editorHeads, diagnostics, guard } = request
+  const { workspaceId, profile, editorHeads, diagnostics, traceparent, guard } = request
   const storage = new ReclassificationStorage(workspaceId, profile?.identity.personId, guard)
   try {
     const result = await reclassifyNativeWorkspace(workspaceId, storage, profile, {
-      diagnostics, beforeMigration: () => storage.beginMigration(),
+      diagnostics, context: readDiagnosticTraceparent(traceparent), beforeMigration: () => storage.beginMigration(),
     })
     if (!result.doc) return { present: false, changed: false }
     try { return { present: true, revision: result.revision, changed: result.changed,

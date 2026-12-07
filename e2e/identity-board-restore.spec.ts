@@ -113,7 +113,17 @@ test(`Given remotely saved boards and the source device closed${coldProfile ? " 
     expect(await page.evaluate(async () => (await import("/src/state.ts")).useTincanban().getCurrentProfile()!.identity.personId)).toBe(initialAppPersonId)
     await page.evaluate(() => (window as unknown as { __releaseIdentityStartup(): void }).__releaseIdentityStartup())
     await page.unroute("**/src/statePersistence.ts")
-    await expect(page.getByRole("dialog", { name: "Identity profile", exact: true })).toBeHidden({ timeout: 30_000 })
+    // A hidden dialog can also mean startup has not mounted the callback yet.
+    const identityDialog = page.getByRole("dialog", { name: "Identity profile", exact: true })
+    await expect.poll(async () => {
+      const approvalApplied = await page.evaluate(async previous => {
+        const app = (await import("/src/state.ts")).useTincanban()
+        const profile = app.getCurrentProfile()
+        return app.ready.value && !!profile && profile.identity.personId !== previous &&
+          profile.certificate.payload.canEnrollDevices === false
+      }, initialAppPersonId)
+      return { approvalApplied, dialogHidden: await identityDialog.isHidden() }
+    }, { timeout: 30_000 }).toEqual({ approvalApplied: true, dialogHidden: true })
     await expect(page.getByRole("button", { name: "Sign in", exact: true })).toHaveCount(0)
     await page.getByRole("button", { name: "Open workspaces", exact: true }).click()
     await page.getByRole("button", { name: "New workspace", exact: true }).click()

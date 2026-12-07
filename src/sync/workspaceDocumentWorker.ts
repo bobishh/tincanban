@@ -18,12 +18,13 @@ import { createWorkspaceInStorage, executeStoredWorkspaceCommand, type Workspace
 import { createWorkspaceEditorSnapshot, createWorkspaceEditorUpdate } from "./workspaceEditorUpdate"
 import { checkStoredDeltaAdmission, readStoredRetainedDeltaBase } from "./workspaceDeltaAdmissionOperation"
 import { reclassifyWorkspaceInStorage } from "./workspaceStartupAdmission"
+import { updateWorkerTelemetryConsent, type WorkerTelemetryConsent } from "./telemetryConfig"
 import { inspectWorkspaceDocument, inspectWorkspaceSnapshotAccess, type StoredAttachmentAccessRequest,
   type WorkspaceDocumentInspection, type WorkspaceDocumentJob, type WorkspaceDocumentOperation,
   type WorkspaceDocumentReply, type WorkspaceDocumentResult } from "./workspaceDocumentInspection"
 
 const scope = globalThis as unknown as {
-  onmessage: ((event: MessageEvent<WorkspaceDocumentJob>) => void) | null
+  onmessage: ((event: MessageEvent<WorkspaceDocumentJob | WorkerTelemetryConsent>) => void) | null
   postMessage(response: WorkspaceDocumentReply, transfer?: Transferable[]): void
 }
 
@@ -183,7 +184,10 @@ async function checkArchiveCoverage(request: ArchivedStorageCoverageRequest) {
   } finally { request.download?.close() }
 }
 
-scope.onmessage = ({ data: { id, request } }) => {
+scope.onmessage = ({ data }) => {
+  updateWorkerTelemetryConsent(data.telemetryEnabled === true)
+  if ("type" in data) return
+  const { id, request } = data
   void initializeAutomerge().then(async () => {
     try {
       const result = await executeJob(id, request)

@@ -62,7 +62,7 @@ export async function reclassifyStoredWorkspace(workspaceId: string, storage = d
       ensureCurrent()
       if (purpose) assertClientReleaseWritable(purpose)
       if (writing) checkStorageFailureHook()
-    })
+    }, diagnosticContext)
     if (result.present && await storage.readWorkspaceRevision(workspaceId) !== result.revision) continue
     ensureCurrent()
     const projection = result.projection

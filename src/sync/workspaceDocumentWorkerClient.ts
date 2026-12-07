@@ -1,4 +1,5 @@
 import type { HistoryEntry } from "../domain/historyTypes"
+import type { Context } from "@opentelemetry/api"
 import type { BlobDescriptor } from "@meta-uber/mesh-blob"
 import type { Doc } from "@automerge/automerge/slim"
 import type { LocalProfile } from "../domain/identity"
@@ -22,6 +23,7 @@ import type { HistoryHostReply } from "./peerHistoryArchiveWorkerContract"
 import { PeerHistoryReceiveTicket } from "./peerHistoryReceiveTicket"
 import type { WorkspaceCommandInput, WorkspaceGenesisRequest } from "./workspaceCommandWorkerOperation"
 import { withWorkspaceCommitGuard } from "./workspaceCommitGuard"
+import { telemetryConfig, watchWorkerTelemetryConsent } from "./telemetryConfig"
 import type { StoredAttachmentAccessRequest, WorkspaceDocumentInspection, WorkspaceDocumentInspectionResults,
   WorkspaceDocumentJob, WorkspaceDocumentOperation, WorkspaceDocumentReply, WorkspaceDocumentResult,
   WorkspaceSnapshotAccess } from "./workspaceDocumentInspection"
@@ -30,6 +32,7 @@ type Job = { resolve(result: WorkspaceDocumentResult): void; reject(error: Error
   onProgress?: (progress: WorkspaceExportProgress) => void }
 const pending = new Map<number, Job>()
 let worker: Worker | undefined
+let unwatchTelemetry: (() => void) | undefined
 let idleTimer: ReturnType<typeof setTimeout> | undefined
 let nextId = 0
 let selectedWorkspace: (() => string) | undefined
@@ -55,6 +58,8 @@ function retire(target: Worker, error?: Error): void {
   if (worker !== target) return
   clearTimeout(idleTimer)
   target.terminate()
+  unwatchTelemetry?.()
+  unwatchTelemetry = undefined
   worker = undefined
   for (const job of pending.values()) {
     clearTimeout(job.timer)
@@ -67,6 +72,7 @@ function documentWorker() {
   if (worker) return worker
   const target = new Worker(new URL("./workspaceDocumentWorker.ts", import.meta.url), { type: "module", name: "workspace-document" })
   worker = target
+  unwatchTelemetry = watchWorkerTelemetryConsent(target)
   target.onmessage = ({ data }: MessageEvent<WorkspaceDocumentReply>) => {
     if (worker !== target) return
     const job = pending.get(data.id)
@@ -179,10 +185,12 @@ export async function readWorkspaceEditorSnapshotInWorker(workspaceId: string) {
   throw new Error("Workspace editor snapshot worker returned an unexpected result")
 }
 
-export async function reclassifyStoredWorkspaceInWorker(request: Omit<WorkspaceReclassificationRequest, "kind" | "guard">,
-  ensureCurrent: (writing: boolean, purpose?: "workspace-changes") => void) {
+export async function reclassifyStoredWorkspaceInWorker(request: Omit<WorkspaceReclassificationRequest, "kind" | "guard" | "traceparent">,
+  ensureCurrent: (writing: boolean, purpose?: "workspace-changes") => void, diagnosticContext?: Context) {
+  const traceparent = request.diagnostics && diagnosticContext
+    ? (await import("./diagnosticTraceContext")).diagnosticTraceparent(diagnosticContext) : undefined
   const result = await withWorkspaceCommitGuard(async (writing, purpose) => { ensureCurrent(writing, purpose); return null }, port =>
-    runDocumentJob({ ...request, kind: "stored-workspace-reclassification", guard: port }, undefined, [port]))
+    runDocumentJob({ ...request, kind: "stored-workspace-reclassification", traceparent, guard: port }, undefined, [port]))
   if (result && typeof result === "object" && "reclassification" in result) return result.reclassification
   throw new Error("Workspace reclassification worker returned an unexpected result")
 }
@@ -430,7 +438,7 @@ function runDocumentJob(request: WorkspaceDocumentOperation, onProgress?: (progr
       request.kind === "peer-history-receive" ? 300_000 : 60_000
     const timer = setTimeout(() => retire(target, new Error("Workspace document operation timed out")), timeout)
     pending.set(id, { resolve, reject, timer, onProgress })
-    const job: WorkspaceDocumentJob = { id, request }
+    const job: WorkspaceDocumentJob = { id, request, telemetryEnabled: telemetryConfig().enabled }
     try { target.postMessage(job, transfer ?? []) }
     catch (error) { retire(target, new Error(String(error))) }
   })

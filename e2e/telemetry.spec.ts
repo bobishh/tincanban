@@ -274,9 +274,10 @@ test("Given an owner enrolls a device without debug flags, when that device retr
     await expect.poll(() => exported.some(span => span.name === "enrollment.guest" && span.traceId === traceId), { timeout: 15000 }).toBe(true)
     const guest = exported.find(span => span.name === "enrollment.guest" && span.traceId === traceId)!
     expect(guest.parentSpanId).toBe(carrier.split("-")[2])
-    await expect.poll(() => exported.some(span => span.name === "startup.history-reclassification" && span.traceId === traceId && span.parentSpanId), { timeout: 15000 }).toBe(true)
-    const reclassification = exported.find(span => span.name === "startup.history-reclassification" && span.traceId === traceId)!
-    expect(exported.some(span => span.name === "startup.reclassify-load-document" && span.parentSpanId === reclassification.spanId)).toBe(true)
+    await expect.poll(() => exported.some(parent => parent.name === "startup.history-reclassification" &&
+      parent.traceId === traceId && parent.spanId && parent.parentSpanId && exported.some(child =>
+        child.name === "startup.reclassify-load-document" && child.traceId === traceId && child.parentSpanId === parent.spanId
+      )), { timeout: 15000 }).toBe(true)
     expect(exported.some(span => span.traceId === traceId && span.name === "HTTP_GET" &&
       span.attributes?.some(value => value.key === "http.response.status_code" && Number(value.value.intValue) === 503))).toBe(true)
     expect(records.some(record => body(record) === "enrollment.guest.completed" && record.traceId === traceId)).toBe(true)

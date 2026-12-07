@@ -5,9 +5,12 @@ import { importWorkspaceHistory } from "../product-replica/workspaceHistoryImpor
 import type { WorkspaceAdmissionRequest, WorkspaceAdmissionResponse } from "./workspaceAdmissionWorkerContract"
 import { decideWorkspaceAccessInWorker } from "./workspaceAccessWorker"
 import { WorkspaceBoundaryPendingError } from "../workspaceAvailability"
+import { updateWorkerTelemetryConsent, type WorkerTelemetryConsent } from "./telemetryConfig"
+
+type AdmissionMessage = WorkspaceAdmissionRequest & { telemetryEnabled: boolean }
 
 const scope = globalThis as unknown as {
-  onmessage: ((event: MessageEvent<WorkspaceAdmissionRequest>) => void) | null
+  onmessage: ((event: MessageEvent<AdmissionMessage | WorkerTelemetryConsent>) => void) | null
   postMessage(response: WorkspaceAdmissionResponse, transfer?: Transferable[]): void
 }
 const ready = Promise.all([initializeAutomerge(), policyInit()])
@@ -17,7 +20,10 @@ void ready.then(
 )
 let queue = Promise.resolve()
 scope.onmessage = event => {
-  queue = queue.then(() => handleAdmission(event.data)).catch(() => undefined)
+  const { data } = event
+  updateWorkerTelemetryConsent(data.telemetryEnabled === true)
+  if ("type" in data) return
+  queue = queue.then(() => handleAdmission(data)).catch(() => undefined)
 }
 
 async function handleAdmission(request: WorkspaceAdmissionRequest) {
