@@ -92,12 +92,26 @@ test(`Given remotely saved boards and the source device closed${coldProfile ? " 
     await page.getByRole("button", { name: "Sign in", exact: true }).click()
     // Hold the old startup projection after it is visible but before readiness.
     // Approval must not race that projection and later lose the selected board.
-    await page.route("**/src/statePersistence.ts", async route => {
+    const persistenceModule = (url: URL) =>
+      url.origin === new URL(baseURL!).origin && url.pathname === "/src/statePersistence.ts"
+    await page.route(persistenceModule, async route => {
       const response = await route.fetch()
       const original = await response.text()
       const marker = 'const reclassified = await diagnoseStartupOperation("history-reclassification"'
       if (!original.includes(marker)) throw new Error("Startup acceptance gate marker is missing")
-      const gate = 'if (window.location.pathname === "/identity/return") await new Promise(resolve => { window.__releaseIdentityStartup = resolve }); '
+      // Re-entrant hydration shares one wait, and a dev-server reload after
+      // release observes the same decision for this browser tab.
+      const gate = `
+        if (window.location.pathname === "/identity/return" && !sessionStorage.getItem("e2e.identity-startup-released")) {
+          window.__identityStartupGate ??= new Promise(resolve => {
+            window.__releaseIdentityStartup = () => {
+              sessionStorage.setItem("e2e.identity-startup-released", "1")
+              resolve()
+            }
+          })
+          await window.__identityStartupGate
+        }
+      `
       const headers = response.headers()
       delete headers.etag
       headers["cache-control"] = "no-store"
@@ -111,8 +125,8 @@ test(`Given remotely saved boards and the source device closed${coldProfile ? " 
     })
     await expect(page.getByRole("dialog", { name: "Identity profile", exact: true })).toHaveCount(0)
     expect(await page.evaluate(async () => (await import("/src/state.ts")).useTincanban().getCurrentProfile()!.identity.personId)).toBe(initialAppPersonId)
+    await page.unroute(persistenceModule)
     await page.evaluate(() => (window as unknown as { __releaseIdentityStartup(): void }).__releaseIdentityStartup())
-    await page.unroute("**/src/statePersistence.ts")
     // A hidden dialog can also mean startup has not mounted the callback yet.
     const identityDialog = page.getByRole("dialog", { name: "Identity profile", exact: true })
     await expect.poll(async () => {
