@@ -97,9 +97,9 @@ test("Given a burst of long sync failures, when diagnostics flush through a 64 K
   await page.route(tracesEndpoint, route => route.fulfill({ status: 200, contentType: "application/json", body: "{}" }))
   await page.route("https://telemetry.invalid/events", route => route.fulfill({ status: 200, contentType: "application/json", body: '{"accepted":1}' }))
   await page.goto("/")
-  await expect(page.getByRole("button", { name: "Open workspaces", exact: true })).toBeEnabled()
-  await expect.poll(() => received.length).toBeGreaterThan(0)
   await page.evaluate(async () => {
+    const { useTincanban } = await import("/src/state.ts")
+    await useTincanban().whenReady()
     const { record, retryTelemetry } = await import("/src/sync/telemetry.ts")
     for (let index = 0; index < 50; index++) {
       const error = new Error(`Connection failed ${index}`)

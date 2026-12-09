@@ -147,14 +147,22 @@ jobs:
   browser-core:
     needs: browser-relay-fixture
     if: github.event_name != 'schedule'
-    name: Browser (core ${{ matrix.shard }})
+    name: Browser (${{ matrix.suite }})
     runs-on: ubuntu-24.04
-    # Keep enough time for a complete behavioral shard and its configured retry.
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        shard: ["1/4", "2/4", "3/4", "4/4"]
+        include:
+          - suite: core 1/4
+            shard: '1/4'
+          - suite: core 2/4
+            shard: '2/4'
+          - suite: core 3/4
+            shard: '3/4'
+          - suite: core 4/4
+            shard: '4/4'
+          - suite: telemetry
     steps:
       - uses: actions/checkout@v7
         with:
@@ -169,12 +177,14 @@ jobs:
         run: bash scripts/use-primary-ubuntu-mirror.sh
       - run: npx playwright install --with-deps chromium
       - uses: ./.github/actions/local-iroh-relay
-      - run: node scripts/with-test-iroh-relay.mjs npx playwright test --reporter=list --project=core --shard=${{ matrix.shard }}
+      - name: Verify core shard
+        if: matrix.shard != ''
+        run: node scripts/with-test-iroh-relay.mjs npx playwright test --reporter=list --project=core --shard=${{ matrix.shard }}
       - name: Verify peer typing in a fresh browser process
         if: matrix.shard == '4/4'
         run: node scripts/with-test-iroh-relay.mjs npx playwright test --reporter=list --project=quiet-peer-typing --output=test-results/quiet-peer-typing
       - name: Verify deployment-configured diagnostics
-        if: matrix.shard == '1/4'
+        if: matrix.suite == 'telemetry'
         run: node scripts/with-test-iroh-relay.mjs npx playwright test --reporter=list --config=playwright.telemetry.config.ts telemetry.spec.ts
       - uses: actions/upload-artifact@v6
         if: failure() || cancelled()
