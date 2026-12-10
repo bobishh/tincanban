@@ -18,7 +18,6 @@ import { createWorkspaceHistoryRecoveryEvidence } from "../sync/workspaceHistory
 import { workspaceHistoryRecoverySources } from "../sync/workspaceHistoryRecoverySources"
 import { createRustyIdentityProfileScopeFetcher } from "../sync/rustyIdentityTransport"
 import { assertParticipantStorageAccess } from "../sync/workspaceRustyGuard"
-import { recoveryProjectionAccess } from "../sync/workspaceRecoveryAccess"
 import { restoreWorkspaceRecoveryJournal } from "../sync/workspaceHistoryRecoveryJournal"
 import { retainWorkspaceRecoveryObjects } from "../sync/workspaceHistoryRecoveryObjects"
 import { readStoredWorkspaceAttachments, readStoredWorkspaceRole, verifyWorkspaceRecoveryInWorker } from "../sync/workspaceDocumentWorkerClient"
@@ -184,18 +183,13 @@ export async function restorePrivateWorkspaceRecovery(core: Core, preview: Priva
     const current = await readWorkspaceSigningAuthority(preview.workspaceId)
     if (current.invalid) throw new Error("Current workspace authority is invalid; recovery cannot replace its permissions")
     const verified = await verifyWorkspaceRecoveryInWorker({ kind: "workspace-recovery-admission", mode: "restore",
-      workspaceId: preview.workspaceId, personId: preview.personId, file: retained.file, words: retained.words,
-      currentAuthority: current.authority })
+      workspaceId: preview.workspaceId, profile: { identity: profile.identity, certificate: profile.certificate },
+      file: retained.file, words: retained.words, currentAuthority: current.authority,
+      currentCredential: await peerStore.getWorkspaceCredential(preview.workspaceId) })
     guard()
     if (!verified.restoration) throw new Error("Recovery file verification did not return a workspace to restore")
-    const { admitted, decoded, records, replicas, manifest } = verified.restoration
+    const { admitted, access, workspaceEngine, decoded, records, replicas, manifest } = verified.restoration
     const { title } = admitted.snapshot
-    const control = decoded.auxiliary.get("workspace-control/access") as {
-      authority: Awaited<ReturnType<typeof peerStore.getWorkspaceAuthority>>;
-      credential: Awaited<ReturnType<typeof peerStore.getWorkspaceCredential>>;
-    }
-    const currentCredential = await peerStore.getWorkspaceCredential(preview.workspaceId)
-    const access = recoveryProjectionAccess(admitted, current.authority, control, currentCredential)
     // Validate current private-state import constraints before replacing any workspace rows.
     // Activation repeats this plan under CAS; this early pass catches an already frozen credential transition.
     await planPrivateReplicaImport(preview.personId, replicas)
@@ -224,7 +218,7 @@ export async function restorePrivateWorkspaceRecovery(core: Core, preview: Priva
     }
     await restoreWorkspaceRecoveryJournal(preview.workspaceId, admitted.journal, { personId: preview.personId,
       recoveryId: retained.recoveryId, replace, expectedRevision: retained.expectedRevision, ensureCurrent: guard,
-      sourceJournal: decoded.journal, transaction })
+      sourceJournal: decoded.journal, transaction, workspaceEngine })
   })
   defaultStorage.invalidateWorkspaceCache(preview.workspaceId)
   guard()

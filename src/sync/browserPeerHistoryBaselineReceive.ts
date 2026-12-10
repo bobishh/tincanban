@@ -14,8 +14,11 @@ import { preflightPeerHistoryAncestors } from "./peerHistoryAncestorPreflight"
 import { readVerifiedHistoryAncestors, type VerifiedHistoryAncestors } from "./verifiedHistoryAncestors"
 import { archiveContainsHead, type HistoryCatalogue } from "./archiveCatalogueCoverage"
 import type { WireHistoryBaseline } from "../product-replica"
+import type { WorkspaceHistoryFrontierProofs } from "./workspaceEngineHistory"
+import { HistoryAncestorBudget } from "./historyAncestorBudget"
 
-type VerifiedPeerReceive = { ancestors: VerifiedHistoryAncestors; heads: string[] }
+type VerifiedPeerReceive = { ancestors: VerifiedHistoryAncestors; heads: string[]; coverage: FrontierCoverage }
+type FrontierCoverage = { proofs: WorkspaceHistoryFrontierProofs; budget: HistoryAncestorBudget }
 const verifiedReceives = new WeakMap<WasmVerifiedReceivedHistoryBaseline, VerifiedPeerReceive>()
 const decoder = new TextDecoder("utf-8", { fatal: true })
 type HistorySnapshotReader = Pick<ReturnType<typeof useTincanban>, "readWorkspaceBytes">
@@ -97,21 +100,33 @@ async function verifyIncomingBasis(captured: ReceiveInput, trustedScopeAuthority
 type PeerArchiveReader = Pick<ReceiveInput, "reader" | "ensureCurrent">
 
 async function coversPeerHeads(captured: PeerArchiveReader, candidate: WasmVerifiedReceivedHistoryBaseline,
-  payload: PeerBaselinePayload, missing: string[], ancestors: VerifiedHistoryAncestors) {
+  payload: PeerBaselinePayload, missing: string[], ancestors: VerifiedHistoryAncestors, coverage: FrontierCoverage) {
   const lineage = [payload, ...readVerifiedHistoryAncestors(ancestors, candidate).map(parent =>
-    (JSON.parse(decoder.decode(parent.signedJson)) as { payload: PeerBaselinePayload }).payload)]
+    (JSON.parse(decoder.decode(parent.signedJson)) as { payload: PeerBaselinePayload }).payload)].reverse()
   for (const hash of missing) {
-    if (!await isCoveredByPeerArchive(captured, lineage, hash)) return false
+    if (!await isCoveredByPeerArchive(captured, lineage, hash, coverage)) return false
   }
   return true
 }
 
-async function isCoveredByPeerArchive(captured: PeerArchiveReader, lineage: PeerBaselinePayload[], hash: string) {
-  if (lineage.some(payload => payload.sourceHeads.includes(hash))) return true
+async function isCoveredByPeerArchive(captured: PeerArchiveReader, lineage: PeerBaselinePayload[], hash: string,
+  { proofs, budget }: FrontierCoverage) {
   for (const payload of lineage) {
-    if (payload.archive && await archiveContainsHead(payload.archive, hash, (objectId, _maximum, binding) => {
+    if (payload.sourceHeads.includes(hash)) return true
+    const objects = proofs.get(payload.baselineId) ?? new Map<string, Uint8Array>()
+    proofs.set(payload.baselineId, objects)
+    if (payload.archive && await archiveContainsHead(payload.archive, hash, async (objectId, maximum, binding) => {
       if (!binding) throw new Error("Peer history proof read requires its archive binding")
-      return captured.reader.read(objectId, binding, payload.baselineId)
+      const retained = objects.get(objectId)
+      if (retained) return retained
+      const bytes = await captured.reader.read(objectId, binding, payload.baselineId)
+      captured.ensureCurrent()
+      if (bytes) {
+        if (bytes.length > maximum || objects.size >= 16_384) throw new Error("Peer frontier proof exceeds its retention bound")
+        budget.add(bytes.length)
+        objects.set(objectId, bytes.slice())
+      }
+      return bytes
     })) return true
     captured.ensureCurrent()
   }
@@ -127,7 +142,7 @@ async function readPeerReceiveState(captured: ReceiveInput) {
 }
 
 async function verifyLocalReceiveState(captured: ReceiveInput, candidate: WasmVerifiedReceivedHistoryBaseline,
-  ancestors: VerifiedHistoryAncestors): Promise<string[]> {
+  ancestors: VerifiedHistoryAncestors, coverage: FrontierCoverage): Promise<string[]> {
   const payload = readPeerBaselinePayload(candidate)
   let before = await readPeerReceiveState(captured)
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -136,7 +151,7 @@ async function verifyLocalReceiveState(captured: ReceiveInput, candidate: WasmVe
       if ((await repository.readActive())?.baselineId === payload.baselineId) return before.heads
     }
     const missing = before.heads.filter(head => !payload.sourceHeads.includes(head))
-    if (missing.length && !await coversPeerHeads(captured, candidate, payload, missing, ancestors)) {
+    if (missing.length && !await coversPeerHeads(captured, candidate, payload, missing, ancestors, coverage)) {
       throw new Error("Peer baseline does not cover a local workspace head")
     }
     const after = await readPeerReceiveState(captured)
@@ -174,8 +189,9 @@ export async function receivePeerBrowserHistoryBaseline(input: {
     candidate = await verifyIncomingBasis(captured, trustedScopeAuthority, previous)
     const ancestors = await preflightPeerHistoryAncestors({ workspaceId: captured.workspaceId, candidate, reader: captured.reader,
       trustedScopeAuthority, ensureCurrent: guard })
-    const heads = await verifyLocalReceiveState(captured, candidate, ancestors)
-    verifiedReceives.set(candidate, { ancestors, heads })
+    const coverage = { proofs: new Map(), budget: new HistoryAncestorBudget(64 * 1024 * 1024) }
+    const heads = await verifyLocalReceiveState(captured, candidate, ancestors, coverage)
+    verifiedReceives.set(candidate, { ancestors, heads, coverage })
     retained = true
     return candidate
   } finally {
@@ -232,7 +248,7 @@ export async function activatePeerBrowserHistoryBaseline(input: PeerHistoryActiv
     await checkActivation()
     const stageId = await repository.stage(input.candidate, expected, input.archive?.wire, verified?.ancestors)
     await checkActivation()
-    await repository.activate(stageId, input.candidate, transaction)
+    await repository.activate(stageId, input.candidate, transaction, verified?.coverage.proofs)
   })
   guard()
   if (input.retainInCache !== false) await defaultStorage.acceptVerifiedReceivedHistoryBaseline(input.candidate, guard)
@@ -245,6 +261,6 @@ async function assertActivationCoverage(input: PeerHistoryActivation, payload: P
   if (!missing.length) return
   const matches = input.archive ? await input.archive.coversHeads(missing)
     : input.reader && verified && await coversPeerHeads({ reader: input.reader, ensureCurrent: input.ensureCurrent },
-      input.candidate, payload, missing, verified.ancestors)
+      input.candidate, payload, missing, verified.ancestors, verified.coverage)
   if (!matches) throw new Error("History baseline does not cover the current workspace head")
 }

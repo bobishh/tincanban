@@ -4,7 +4,8 @@ import type { WorkspaceDocumentV2, WorkspaceGrant } from "../domain/model"
 import type { WorkspaceTransactionContext } from "../storage"
 import type { WorkspaceEngineCheckpoint } from "../storageJournal"
 import type { WorkspaceHistoryBaseline } from "@meta-uber/mesh-workspace"
-import { evaluateWorkspaceCheckpoint, type WorkspaceEngineConfiguration } from "./workspaceEngineCheckpoint"
+import { admitWorkspaceEngineBootstrap, evaluateWorkspaceCheckpoint, workspaceEngineIdentityConfiguration,
+  type WorkspaceEngineConfiguration } from "./workspaceEnginePolicy"
 import { localWorkspaceAdmissionAuthority } from "./changeAuthorization"
 import { peerStore } from "./peerStore"
 import type { WorkspaceChangeAuthorization } from "./workspaceChangeProofStore"
@@ -15,7 +16,7 @@ export async function initializeWorkspaceEngine(doc: Automerge.Doc<WorkspaceDocu
     if (typeof indexedDB === "undefined") return
     const { authority, archiveAuthority, fingerprint } = await localWorkspaceAdmissionAuthority(doc, profile)
     const { currentOwner, currentEpoch, ...controls } = authority
-    const config = JSON.stringify({ ...configuration(profile, currentEpoch), archiveAuthority })
+    const config = JSON.stringify({ ...workspaceEngineIdentityConfiguration(profile, currentEpoch), archiveAuthority })
     const empty = Automerge.init<WorkspaceDocumentV2>()
     try {
       const changes = Automerge.getChanges(empty, doc)
@@ -24,8 +25,8 @@ export async function initializeWorkspaceEngine(doc: Automerge.Doc<WorkspaceDocu
       return {
         authorityFingerprint: fingerprint,
         configuration: config,
-        bytes: transition(config, snapshot, undefined,
-          { type: "commitSignedChange", change: Array.from(changes[0]!), proof: proofs[0] }),
+        bytes: evaluateWorkspaceCheckpoint(config, snapshot, undefined,
+          { type: "commitSignedChange", change: Array.from(changes[0]!), proof: proofs[0] }).checkpoint,
       }
     } finally {
       Automerge.free(empty)
@@ -51,35 +52,15 @@ export async function advanceWorkspaceEngine(transaction: WorkspaceTransactionCo
   }
 }
 
-type EngineIdentity = Pick<LocalProfile, "identity" | "certificate">
-
-function configuration(profile: EngineIdentity, accessEpoch: number) {
-  return { localPerson: profile.identity.personId, localDevice: profile.certificate.payload.deviceId, localAccessEpoch: accessEpoch }
-}
-
 /** Install the signed document carried by an approved Identity enrollment. */
 export async function receiveWorkspaceEngineBootstrap(doc: WorkspaceDocumentV2, bytes: Uint8Array,
-  profile: EngineIdentity, proofs: WorkspaceChangeAuthorization[], previous?: WorkspaceEngineCheckpoint,
+  profile: Pick<LocalProfile, "identity" | "certificate">, proofs: WorkspaceChangeAuthorization[], previous?: WorkspaceEngineCheckpoint,
   baselines?: WorkspaceHistoryBaseline[]) {
   const { authority, archiveAuthority, fingerprint } = await localWorkspaceAdmissionAuthority(doc, profile)
-  const { currentOwner, currentEpoch, ...controls } = authority
   const credential = await peerStore.getWorkspaceCredential(doc.id)
   const grant = credential?.localGrant as WorkspaceGrant | undefined
-  const accessEpoch = profile.identity.personId === currentOwner.personId
-    ? currentEpoch : grant?.payload.accessEpoch ?? currentEpoch
-  const saved = previous ? JSON.parse(previous.configuration) as WorkspaceEngineConfiguration : undefined
-  const config = JSON.stringify({ ...saved, ...configuration(profile, accessEpoch),
-    archiveAuthority: archiveAuthority ?? saved?.archiveAuthority })
-  const snapshot = { ...controls, workspaceId: doc.id, expectedCurrentOwner: currentOwner, document: Array.from(bytes) }
-  if (!previous && !baselines) return { authorityFingerprint: fingerprint, configuration: config,
-    bytes: transition(config, { snapshot, proofs }, undefined, { type: "inspect" }) }
-  const empty = { ...snapshot, document: [] }
-  let checkpoint = previous ? transition(config, null, previous.bytes,
-    { type: "dispatch", event: { type: "authority", snapshot: empty } })
-    : transition(config, { empty }, undefined, { type: "inspect" })
-  if (baselines) checkpoint = transition(config, null, checkpoint, { type: "dispatch", event: { type: "historyLineage", baselines } })
-  const committed = transition(config, null, checkpoint, { type: "mergeSignedHistory", document: snapshot.document, proofs })
-  return { authorityFingerprint: fingerprint, configuration: config, bytes: committed }
+  return admitWorkspaceEngineBootstrap({ workspaceId: doc.id, document: bytes, profile, proofs,
+    authority, archiveAuthority, fingerprint, grant, previous, baselines })
 }
 
 export async function refreshWorkspaceEngineAuthority(doc: Pick<WorkspaceDocumentV2, "id" | "ownerPersonId">,
@@ -88,7 +69,7 @@ export async function refreshWorkspaceEngineAuthority(doc: Pick<WorkspaceDocumen
   const stored = JSON.parse(checkpoint.configuration) as WorkspaceEngineConfiguration
   const { currentOwner, currentEpoch, ...controls } = authority
   const epoch = accessEpoch ?? (profile.identity.personId === currentOwner.personId ? currentEpoch : stored.localAccessEpoch)
-  const config = JSON.stringify({ ...stored, ...configuration(profile, epoch),
+  const config = JSON.stringify({ ...stored, ...workspaceEngineIdentityConfiguration(profile, epoch),
     archiveAuthority: archiveAuthority ?? stored.archiveAuthority })
   if (checkpoint.authorityFingerprint === fingerprint && config === checkpoint.configuration) return
   const snapshot = { ...controls, workspaceId: doc.id, expectedCurrentOwner: currentOwner, document: [] }
@@ -99,8 +80,4 @@ export async function refreshWorkspaceEngineAuthority(doc: Pick<WorkspaceDocumen
     checkpoint: { authorityFingerprint: fingerprint, configuration: config, bytes: result.checkpoint },
     document: Uint8Array.from(result.editorDocument),
   }
-}
-
-function transition(config: string, snapshot: unknown, checkpoint: string | undefined, request: unknown) {
-  return evaluateWorkspaceCheckpoint(config, snapshot, checkpoint, request).checkpoint
 }

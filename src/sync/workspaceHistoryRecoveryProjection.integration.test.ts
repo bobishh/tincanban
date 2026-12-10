@@ -2,15 +2,16 @@ import { IDBFactory, IDBKeyRange } from "fake-indexeddb"
 import { readFile } from "node:fs/promises"
 import * as Automerge from "@automerge/automerge/slim"
 import { afterEach, beforeAll, expect, it, vi } from "vitest"
-import { bootstrapIdentity, canonicalizeJson, resetIdentityStorageForTest, toBase64Url } from "../domain/identity"
+import { bootstrapIdentity, canonicalizeJson, resetIdentityStorageForTest, signEnvelope, toBase64Url, type LocalProfile } from "../domain/identity"
 import type { WorkspaceDocumentV2 } from "../domain/model"
 import { defaultStorage } from "../storage"
 import { createWorkspaceDoc } from "../test/boardFixture"
 import { WORKSPACE_RECOVERY_STORES } from "../workspaceRecoveryStores"
-import { openWorkspaceJournal, requestResult, transactionDone } from "../storageJournal"
+import { openWorkspaceJournal, requestResult, transactionDone, type StoredWorkspaceSnapshot } from "../storageJournal"
 import { prepareWorkspaceHistoryRecoveryProjection, resumeWorkspaceHistoryRecoveryProjection } from "./workspaceHistoryRecoveryProjection"
 import { restoreWorkspaceRecoveryJournal } from "./workspaceHistoryRecoveryJournal"
 import type { WorkspaceRecoveryJournal } from "./workspaceHistoryRecoveryDecode"
+import { admitWorkspaceEngineBootstrap } from "./workspaceEnginePolicy"
 
 const ports = vi.hoisted(() => ({ transfer: vi.fn(), activate: vi.fn(), putCredential: vi.fn(), root: vi.fn() }))
 vi.mock("./identityDeviceTransfer", () => ({ readIdentityDeviceTransfer: ports.transfer }))
@@ -27,7 +28,7 @@ afterEach(() => {
   vi.unstubAllGlobals(); vi.restoreAllMocks(); resetIdentityStorageForTest()
 })
 
-async function replaceRecovery(database: IDBDatabase, personId: string) {
+async function replaceRecovery(database: IDBDatabase, profile: LocalProfile) {
   await defaultStorage.withWorkspaceTransaction("board", async transaction => {
     const read = database.transaction([...WORKSPACE_RECOVERY_STORES], "readonly"), done = transactionDone(read)
     const rows = await Promise.all(WORKSPACE_RECOVERY_STORES.map(async name => {
@@ -37,8 +38,23 @@ async function replaceRecovery(database: IDBDatabase, personId: string) {
     await done
     const journal = Object.fromEntries(rows) as WorkspaceRecoveryJournal
     const revision = journal.revisions[0]?.value
+    const snapshot = journal.snapshots[0]!.value as StoredWorkspaceSnapshot
+    const { personId, publicKey } = profile.identity
+    const certificates = [profile.certificate]
+    const owner = { personId, publicKey, certificates }
+    const doc = Automerge.load(snapshot.bytes)
+    let hashes: string[]
+    try { hashes = Automerge.getChangesMetaSince(doc, []).map(change => change.hash) }
+    finally { Automerge.free(doc) }
+    const deviceId = profile.device.deviceId
+    const signed = await signEnvelope(profile.privateKeys.devicePrivateKey, { kind: "workspace-changes" as const, version: 1 as const,
+      workspaceId: "board", hashes, personId, deviceId }, deviceId)
+    const workspaceEngine = admitWorkspaceEngineBootstrap({ workspaceId: "board", document: snapshot.bytes, profile, fingerprint: "fixture",
+      authority: { genesisOwner: owner, currentOwner: owner, genesisEpoch: 1, currentEpoch: 1,
+        ownershipTransfers: [], successionClaims: [], revocations: [], deviceRevocations: [], departures: [] },
+      proofs: [{ signed, publicKey, certificates, ownerPublicKey: publicKey, ownerCertificates: certificates }] })
     await restoreWorkspaceRecoveryJournal("board", journal, { personId, recoveryId: crypto.randomUUID(),
-      replace: true, expectedRevision: revision ? canonicalizeJson(revision) : null, transaction, ensureCurrent: () => {} })
+      replace: true, expectedRevision: revision ? canonicalizeJson(revision) : null, transaction, ensureCurrent: () => {}, workspaceEngine })
   })
   defaultStorage.invalidateWorkspaceCache("board")
 }
@@ -77,17 +93,18 @@ it.each(["same recovery", "newer recovery", "newer recovery during validation", 
   await readDone
   expect(revision.revision).not.toBe("recovered-revision")
 
-  const edited = Automerge.change(Automerge.clone(original), draft => { draft.title = "Newer local edit" })
+  const message = JSON.stringify({ kind: "workspace-change-metadata", version: 1, personId, deviceId: profile.device.deviceId })
+  const edited = Automerge.change(Automerge.clone(original), { message }, draft => { draft.title = "Newer local edit" })
   let expectedDocument = edited
   documents.add(edited)
   await defaultStorage.withWorkspaceTransaction("board", transaction => transaction.commitWorkspace(edited, Automerge.save(edited), []))
 
   if (recovery === "newer recovery") {
-    await replaceRecovery(database, personId)
+    await replaceRecovery(database, profile)
   } else if (recovery === "newer recovery during validation") {
-    ports.transfer.mockImplementationOnce(async () => { await replaceRecovery(database, personId); return transfer })
+    ports.transfer.mockImplementationOnce(async () => { await replaceRecovery(database, profile); return transfer })
   } else if (recovery === "newer recovery during Identity activation") {
-    ports.activate.mockImplementationOnce(async () => { await replaceRecovery(database, personId) })
+    ports.activate.mockImplementationOnce(async () => { await replaceRecovery(database, profile) })
   } else if (recovery === "same recovery with nested Identity board edit") {
     ports.activate.mockImplementationOnce(async () => {
       const projected = Automerge.change(Automerge.clone(edited), draft => { draft.title = "Nested Identity board edit" })

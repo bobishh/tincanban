@@ -1,4 +1,5 @@
 import { readArchiveIndex, type ArchiveObjectStore, type ArchiveIndexRoot, type ArchiveTreeContext } from "@meta-uber/mesh-replication/history-archive"
+import { sha256Base64Url } from "@meta-uber/mesh-identity"
 
 export type HistoryCatalogue = { context: ArchiveTreeContext; root: ArchiveIndexRoot }
 
@@ -8,5 +9,9 @@ export async function archiveContainsHead(catalogue: HistoryCatalogue, hash: str
   const { entries } = await readArchiveIndex(catalogue.context, catalogue.root, {
     read, async write() { throw new Error("Archive proofs are read only") },
   }, { prefix: key, limit: 1 })
-  return entries.some(entry => entry.key === key)
+  const entry = entries.find(entry => entry.key === key)
+  if (!entry) return false
+  const bytes = await read(entry.objectId, 64 * 1024,
+    { ...catalogue.context, objectKind: "record", partIndex: 0, partCount: 1 })
+  return bytes !== undefined && await sha256Base64Url(bytes) === entry.objectId
 }

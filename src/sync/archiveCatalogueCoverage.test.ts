@@ -24,5 +24,7 @@ test("Given an archive records a local change, when checking retained peer histo
   }
   const root = await buildArchiveIndex(context, entries, store)
   await expect(archiveContainsHead({ context, root }, hashes[0]!, store.read)).resolves.toBe(true)
+  objects.delete(entries[0]!.objectId)
+  await expect(archiveContainsHead({ context, root }, hashes[0]!, store.read)).resolves.toBe(false)
   await expect(archiveContainsHead({ context, root }, "f".repeat(64), store.read)).resolves.toBe(false)
 })

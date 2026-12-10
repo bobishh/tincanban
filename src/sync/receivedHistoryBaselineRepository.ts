@@ -8,6 +8,7 @@ import { claimWorkspaceTransaction, resolveWorkspaceTransactionClaim } from "../
 import { captureReceivedHistoryCandidate, type ReceivedHistoryCandidate } from "./receivedHistoryCandidate"
 import { readVerifiedHistoryAncestors, type VerifiedHistoryAncestors } from "./verifiedHistoryAncestors"
 import { retainActiveHistoryAncestors, retainHistoryAncestorRows } from "./receivedHistoryAncestorRetention"
+import type { WorkspaceHistoryFrontierProofs } from "./workspaceEngineHistory"
 import { advanceWorkspaceRevision, openWorkspaceJournal, requestResult, transactionDone,
   type StoredReceivedHistoryBaseline, type StoredWorkspaceSnapshot, type StoredHistoryProgress } from "../storageJournal"
 
@@ -321,7 +322,7 @@ class ReceivedHistoryBaselineRepository {
   }
 
   async activate(stageId: string, candidate: WasmVerifiedReceivedHistoryBaseline,
-    context: WorkspaceTransactionContext): Promise<void> {
+    context: WorkspaceTransactionContext, frontierProofs?: WorkspaceHistoryFrontierProofs): Promise<void> {
     const { workspaceId } = this
     const priorWorkspaceEngine = await context.readEngineCheckpoint()
     const claim = claimWorkspaceTransaction(context, workspaceId)
@@ -338,7 +339,7 @@ class ReceivedHistoryBaselineRepository {
       const staged = rows.find(row => row.stageId === stageId && row.state === "staged")
       assertStagedCandidate(staged, captured, stageId)
       const { activateWorkspaceEngineHistory } = await import("./workspaceEngineHistory")
-      workspaceEngine = await activateWorkspaceEngineHistory(priorWorkspaceEngine, workspaceId, staged, rows, ensureActivationCurrent)
+      workspaceEngine = await activateWorkspaceEngineHistory(priorWorkspaceEngine, workspaceId, staged, rows, ensureActivationCurrent, frontierProofs)
     }
     const database = await openWorkspaceJournal()
     ensureActivationCurrent()

@@ -2,6 +2,8 @@ import type { HistoryStorageBinding } from "../storageJournalRecords"
 import * as Automerge from "@automerge/automerge/slim"
 import { WasmStateCore, type WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { captureEncryptedArchiveObject, type EncryptedArchiveObject } from "@meta-uber/mesh-replication/history-archive-crypto"
+import { createLocatedArchiveStore, type ArchiveLocatorRoot } from "@meta-uber/mesh-replication/history-archive-locators"
+import type { WorkspaceHistoryBaseline } from "@meta-uber/mesh-workspace"
 import { canonicalizeJson, fromBase64Url, sha256Base64Url, toBase64Url } from "../domain/identity"
 import type { WorkspaceDocumentV2 } from "../domain/model"
 import type { StoredReceivedHistoryBaseline, StoredWorkspaceSnapshot } from "../storageJournal"
@@ -12,7 +14,7 @@ import { restoreWorkspaceRecoveryOriginals } from "./workspaceHistoryRecoveryOri
 import { importWorkspaceHistory } from "../product-replica/workspaceHistoryImport"
 import { type IncomingAuthorizationBundle, type WorkspaceAdmissionResult,
   type WorkspaceWriteAuthorityEvidence } from "../product-replica"
-import { parseWireHistoryBaseline, verifyReceivedWireHistoryBaseline } from "../product-replica"
+import { parseWireHistoryBaseline, readPeerHistoryProofs, verifyReceivedWireHistoryBaseline } from "../product-replica"
 import { reverifyStoredPeerHistoryBaseline, type StoredPeerHistoryProofs } from "./peerHistoryBaselineReceiver"
 import type { ArchiveCoverageAuthority } from "@meta-uber/mesh-replication/history-archive-coverage"
 import { recoverySnapshotHistoryBasis, verifyRecoveryHistoryLineage } from "./workspaceRecoveryHistoryBasis"
@@ -24,6 +26,7 @@ export type WorkspaceHistoryRecoveryAdmissionInput = {
   records: HistoryRecoveryRecord[]
   currentAuthority: WorkspaceRecoveryCurrentAuthority | null
   trustedScopeAuthority?: unknown
+  retainEngineBaseline?(baseline: WorkspaceHistoryBaseline): void
   ensureCurrent: () => void
 }
 export type WorkspaceHistoryRecoveryAdmission = {
@@ -61,6 +64,10 @@ type NativeHistoryCandidate = {
 }
 function nativeCandidate(value: WasmVerifiedReceivedHistoryBaseline): NativeHistoryCandidate {
   return value as unknown as NativeHistoryCandidate
+}
+function engineBaseline(candidate: WasmVerifiedReceivedHistoryBaseline, objects: Map<string, Uint8Array>): WorkspaceHistoryBaseline {
+  return { signed: toBase64Url(candidate.originalJson()), document: toBase64Url(candidate.document()),
+    objects: Object.fromEntries([...objects].map(([id, bytes]) => [id, toBase64Url(bytes)])) }
 }
 function encodedBytes(value: unknown, maximum: number): Uint8Array {
   if (typeof value !== "string" || value.length > Math.ceil(maximum * 4 / 3)) throw new Error("Recovery archive encoding exceeds its bound")
@@ -154,22 +161,31 @@ async function verifyEncryptedBasisSource(source: Extract<HistoryRecoveryRecord,
   if (key.length !== 32) throw new Error("Invalid compact basis reading key")
   try {
     input.ensureCurrent()
-    const candidate = await verifyReceivedWireHistoryBaseline({ wire,
-      scope: { scopeId: stored.scopeId, keyEpoch: stored.keyEpoch, key },
+    const scope = { scopeId: stored.scopeId, keyEpoch: stored.keyEpoch, key }
+    const fetch = { ensureCurrent: input.ensureCurrent, download: async (id: string) => {
+      input.ensureCurrent()
+      const object = objects.get(id)
+      if (!object) throw new Error("Exact backup archive ciphertext is missing")
+      return structuredClone(object)
+    } }
+    const candidate = await verifyReceivedWireHistoryBaseline({ wire, scope,
       pinnedStorage: stored.pinnedStorage as ArchiveCoverageAuthority,
-      trustedScopeAuthority: trustedScope, ensureCurrent: input.ensureCurrent,
-      fetch: { ensureCurrent: input.ensureCurrent, download: async id => {
-        input.ensureCurrent()
-        const object = objects.get(id)
-        if (!object) throw new Error("Exact backup archive ciphertext is missing")
-        return structuredClone(object)
-      } } })
-    if (nativeCandidate(candidate).envelope().payload.baselineId !== pointerId ||
-        !sameBytes(nativeCandidate(candidate).document(), stored.document)) {
-      candidate.free()
-      throw new Error("Recovery Native baseline differs from its saved source")
-    }
-    return candidate
+      trustedScopeAuthority: trustedScope, ensureCurrent: input.ensureCurrent, fetch })
+    try {
+      if (nativeCandidate(candidate).envelope().payload.baselineId !== pointerId ||
+          !sameBytes(nativeCandidate(candidate).document(), stored.document)) {
+        throw new Error("Recovery Native baseline differs from its saved source")
+      }
+      if (input.retainEngineBaseline) {
+        const { locatorRoot } = (candidate.envelope() as { payload: { locatorRoot: ArchiveLocatorRoot } }).payload
+        const store = createLocatedArchiveStore(scope, locatorRoot, fetch)
+        const proofs = await readPeerHistoryProofs(candidate.originalJson(), {
+          ensureCurrent: input.ensureCurrent, read: (id, binding) => store.read(id, 64 * 1024, binding),
+        }, input.ensureCurrent)
+        input.retainEngineBaseline(engineBaseline(candidate, proofs.objects))
+      }
+      return candidate
+    } catch (error) { candidate.free(); throw error }
   } finally { key.fill(0) }
 }
 
@@ -205,7 +221,10 @@ async function receiveBackupBasisRow(input: WorkspaceHistoryRecoveryAdmissionInp
     if (verified.envelope().payload.baselineId !== stored.baselineId || !sameBytes(verified.document(), stored.document)) {
       candidate.free(); throw new Error("Recovery Native peer baseline differs from its saved source")
     }
-    return candidate
+    try {
+      input.retainEngineBaseline?.(engineBaseline(candidate, verified.plaintextObjects()))
+      return candidate
+    } catch (error) { candidate.free(); throw error }
   }
   if (stored.scopeId === undefined) throw new Error("Recovery archive has no encrypted storage binding")
   const wire = parseWireHistoryBaseline(stored.wire)
@@ -308,7 +327,7 @@ function createAdmittedSnapshot(workspaceId: string, original: StoredWorkspaceSn
   const projected = Automerge.load<WorkspaceDocumentV2>(authorizedDocument)
   try {
     if (projected.id !== workspaceId || !admission.admittedHashes.length) throw new Error("Recovery has no admitted workspace genesis")
-    return { id: workspaceId, workspaceId, title: String(projected.title ?? ""), heads: [...admission.authorizedHeads],
+    return { id: workspaceId, workspaceId, title: String(projected.title ?? ""), ownerPersonId: projected.ownerPersonId, heads: [...admission.authorizedHeads],
       bytes: authorizedDocument.slice(), archivedAt: projected.archivedAt, savedAt: original.savedAt,
       causalEvidence: { bytes: raw.slice(), decisions: structuredClone(admission.decisions), authorizationEvidence: structuredClone(admission.authorizationEvidence) },
       ...(basis ? { receivedHistory: { baselineId: nativeCandidate(basis).envelope().payload.baselineId as string, excludedLocalChangeHashes: [] } } : {}) }

@@ -4,6 +4,7 @@ import * as Automerge from "@automerge/automerge/slim"
 import { buildArchiveIndex } from "@meta-uber/mesh-replication/history-archive"
 import type { HistoryCatalogue } from "./archiveCatalogueCoverage"
 import { WorkspaceUnavailableError } from "../workspaceAvailability"
+import { sha256Base64Url } from "../domain/identity"
 
 const mocks = vi.hoisted(() => ({
   getWorkspaceAuthority: vi.fn(), getWorkspaceCredential: vi.fn(), getVerifiedReceivedHistoryBaseline: vi.fn(),
@@ -54,7 +55,13 @@ async function setup(input: { activeId: string; incomingId: string; sourceHeads:
   const previous = opaque(input.activeId, ["original-owner-head"])
   const context = { workspaceId: "board", historyEpoch: 1, indexId: "catalogue" }
   const pages = new Map<string, Uint8Array>()
-  const entries = input.archiveLocalHeads ? localHeads.map(hash => ({ key: `change/${hash}`, objectId: "A".repeat(43) })) : []
+  const entries = []
+  for (const hash of input.archiveLocalHeads ? localHeads : []) {
+    const bytes = new TextEncoder().encode(JSON.stringify({ hash }))
+    const objectId = await sha256Base64Url(bytes)
+    pages.set(objectId, bytes)
+    entries.push({ key: `change/${hash}`, objectId })
+  }
   const root = await buildArchiveIndex(context, entries, { read: async id => pages.get(id),
     write: async (id, bytes) => { pages.set(id, bytes.slice()) } })
   const candidate = opaque(input.incomingId, input.sourceHeads, { context, root })
@@ -94,7 +101,7 @@ it("Given a new peer baseline that omits a current local head, When received, Th
 it("Given a local head listed inside the signed archive, when the peer sends a compact basis, then allow the covered branch", async () => {
   const f = await setup({ activeId: "A".repeat(43), incomingId: "B".repeat(43), sourceHeads: [], archiveLocalHeads: true })
   await expect(f.receive()).resolves.toBe(f.candidate)
-  expect(f.reader.read).toHaveBeenCalled()
+  expect(f.reader.read).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ objectKind: "record" }), f.descriptor.baselineId)
 })
 
 it("Given authority revision metadata without a local workspace snapshot, When receiving a peer baseline, Then treat the unavailable document as an empty local basis", async () => {

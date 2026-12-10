@@ -13,11 +13,12 @@ const personId = "recovery-journal-person"
 let recoveryId: string
 const stores = ["changes", "archivedChanges", "proofs", "receipts", "snapshots", "authorizations", "archivedAuthorizations", "frontiers", "deltas", "revisions", "receivedBaselines"] as const
 let database: IDBDatabase
-type RestoreOptions = Omit<Parameters<typeof restoreWorkspaceRecoveryJournal>[2], "transaction">
+type RestoreOptions = Omit<Parameters<typeof restoreWorkspaceRecoveryJournal>[2], "transaction" | "workspaceEngine">
+const workspaceEngine = { bytes: "verified checkpoint", configuration: "{}", authorityFingerprint: "verified authority" }
 
 function restoreCandidate(options: RestoreOptions, rows = candidate()): Promise<void> {
   return defaultStorage.withWorkspaceTransaction(workspaceId, transaction =>
-    restoreWorkspaceRecoveryJournal(workspaceId, rows, { ...options, transaction }))
+    restoreWorkspaceRecoveryJournal(workspaceId, rows, { ...options, transaction, workspaceEngine }))
 }
 
 function candidate(title = "Recovered"): WorkspaceRecoveryJournal {
@@ -129,7 +130,7 @@ it("Given an existing workspace journal, when restoring admitted recovery rows, 
   expect(await getRows("proofs")).toEqual([])
   const revisions = await getRows("revisions") as Array<{ recoveryId?: string; revision?: string }>
   expect(revisions).toHaveLength(1)
-  expect(revisions[0]).toMatchObject({ recoveryId })
+  expect(revisions[0]).toMatchObject({ recoveryId, workspaceEngine })
   expect(revisions[0]!.revision).not.toBe("before-recovery")
 
   const copy = await readStoredWorkspaceRecoveryCopy(personId, workspaceId, recoveryId)

@@ -4,7 +4,7 @@ import { canonicalizeJson, sha256Base64Url, toBase64Url } from "../domain/identi
 import type { WorkspaceTransactionContext } from "../storageTransactionAccess"
 import { claimWorkspaceTransaction, resolveWorkspaceTransactionClaim } from "../storageTransactionClaims"
 import type { WorkspaceRevisionBasis } from "../storageCommitSupport"
-import { openWorkspaceJournal, requestResult, transactionDone } from "../storageJournal"
+import { openWorkspaceJournal, requestResult, transactionDone, type WorkspaceEngineCheckpoint } from "../storageJournal"
 import type { WorkspaceRecoveryJournal, WorkspaceRecoveryJournalRow, WorkspaceRecoveryStoreName } from "./workspaceHistoryRecoveryDecode"
 import { WORKSPACE_RECOVERY_STORES } from "../workspaceRecoveryStores"
 
@@ -19,7 +19,7 @@ type Activation = { kind: "workspace-recovery-activation"; version: 1; personId:
   historyProgressFingerprint: string;
   candidateDigest: string; candidateFingerprint: string; candidate: WorkspaceRecoveryJournal;
   importKey: string; importDigest: string; replace: boolean;
-  revision: { id: string; workspaceId: string; revision: string; recoveryId: string }; status: "pending" | "completed" }
+  revision: { id: string; workspaceId: string; revision: string; recoveryId: string; workspaceEngine: WorkspaceEngineCheckpoint }; status: "pending" | "completed" }
 export type PendingWorkspaceRecoveryActivation = { version: 1; personId: string; workspaceId: string; recoveryId: string; status: "pending" }
 
 function exactBinding(workspaceId: string, personId: string, recoveryId: string): void {
@@ -138,7 +138,9 @@ const activationSchema = z.object({
   candidate: z.unknown().refine(Boolean), candidateDigest: z.string(), baselineDigest: z.string(),
   candidateFingerprint: z.string(), baselineFingerprint: z.string(), historyProgressFingerprint: z.string(),
   importKey: z.string(), importDigest: z.string(), replace: z.boolean(), expectedRevision: z.union([z.null(), z.string()]),
-  revision: z.object({ recoveryId: z.string() }), status: z.enum(["pending", "completed"]),
+  revision: z.object({ recoveryId: z.string(), workspaceEngine: z.object({
+    bytes: z.string().min(1), configuration: z.string().min(1), authorityFingerprint: z.string().min(1),
+  }) }), status: z.enum(["pending", "completed"]),
 })
 function captureActivation(value: unknown, personId: string, workspaceId: string, recoveryId: string): Activation {
   const activation = structuredClone(value) as Activation
@@ -251,11 +253,14 @@ async function activateRecoveryJournal(database: IDBDatabase, workspaceId: strin
 type RecoveryInitial = Awaited<ReturnType<typeof readCurrentJournal>>
 type ExpectedActivation = Omit<Activation, "revision" | "status">
 
-function resumeRecoveryActivation(value: unknown, expected: ExpectedActivation, initial: RecoveryInitial): Activation {
+function resumeRecoveryActivation(value: unknown, expected: ExpectedActivation, initial: RecoveryInitial,
+  workspaceEngine: WorkspaceEngineCheckpoint): Activation {
   const activation = captureActivation(value, expected.personId, expected.workspaceId, expected.recoveryId)
     if (activation.candidateDigest !== expected.candidateDigest || activation.candidateFingerprint !== expected.candidateFingerprint ||
         activation.importDigest !== expected.importDigest || activation.importKey !== expected.importKey || activation.expectedRevision !== expected.expectedRevision ||
         activation.replace !== expected.replace ||
+        activation.revision.workspaceEngine.configuration !== workspaceEngine.configuration ||
+        activation.revision.workspaceEngine.authorityFingerprint !== workspaceEngine.authorityFingerprint ||
         activation.copyKey !== expected.copyKey || canonicalizeJson(digestTree(activation.candidate)) !== expected.candidateFingerprint) {
       throw new Error("Workspace recovery retry does not match the pending activation")
     }
@@ -268,7 +273,7 @@ function resumeRecoveryActivation(value: unknown, expected: ExpectedActivation, 
 }
 
 async function preserveAndPrepareActivation(expected: ExpectedActivation, initial: RecoveryInitial, imported: WorkspaceRecoveryJournal,
-  persistence: BrowserMeshStore, activationKey: string, ensureCurrent: () => void): Promise<Activation> {
+  persistence: BrowserMeshStore, activationKey: string, workspaceEngine: WorkspaceEngineCheckpoint, ensureCurrent: () => void): Promise<Activation> {
   const { workspaceId, personId, recoveryId, replace, expectedRevision, copyKey, importKey, importDigest, candidateDigest } = expected
   const baselineCopyDigest = expected.baselineDigest
     requireNoHistoryTransition(initial.historyProgress, workspaceId)
@@ -283,7 +288,8 @@ async function preserveAndPrepareActivation(expected: ExpectedActivation, initia
       digest: importDigest, journal: imported }
     await putImmutable(persistence, importKey, importCopy, importDigest, ensureCurrent)
     ensureCurrent()
-    const activation: Activation = { ...expected, revision: { id: workspaceId, workspaceId, revision: crypto.randomUUID(), recoveryId }, status: "pending" }
+    const revision = { id: workspaceId, workspaceId, revision: crypto.randomUUID(), recoveryId, workspaceEngine }
+    const activation: Activation = { ...expected, revision, status: "pending" }
     await putImmutable(persistence, activationKey, activation, candidateDigest, ensureCurrent)
     ensureCurrent()
     const saved = captureActivation(await persistence.get<unknown>(PRIVATE_STORE, activationKey), personId, workspaceId, recoveryId)
@@ -314,7 +320,7 @@ async function verifyPreservedRecoveryCopies(persistence: BrowserMeshStore, copy
 /** Preserve old private rows, then atomically replace exactly one workspace journal under a revision and session guard. */
 export async function restoreWorkspaceRecoveryJournal(workspaceId: string, journalRows: WorkspaceRecoveryJournal,
   options: { replace: boolean; ensureCurrent: () => void; expectedRevision: string | null; recoveryId: string; personId: string;
-    transaction: WorkspaceTransactionContext;
+    transaction: WorkspaceTransactionContext; workspaceEngine: WorkspaceEngineCheckpoint;
     sourceJournal?: WorkspaceRecoveryJournal }): Promise<void> {
   const { replace, ensureCurrent, expectedRevision, recoveryId, personId, transaction: workspaceTransaction } = options
   exactBinding(workspaceId, personId, recoveryId)
@@ -347,8 +353,8 @@ export async function restoreWorkspaceRecoveryJournal(workspaceId: string, journ
     historyProgressFingerprint, candidateDigest, candidateFingerprint: canonicalizeJson(digestTree(candidate)), candidate,
     importKey, importDigest, replace }
   const activation = existingActivationValue === undefined
-    ? await preserveAndPrepareActivation(expected, initial, imported, persistence, activationKey, ensureCurrent)
-    : resumeRecoveryActivation(existingActivationValue, expected, initial)
+    ? await preserveAndPrepareActivation(expected, initial, imported, persistence, activationKey, options.workspaceEngine, ensureCurrent)
+    : resumeRecoveryActivation(existingActivationValue, expected, initial, options.workspaceEngine)
   await verifyPreservedRecoveryCopies(persistence, copyKey, importKey, activation)
   ensureCurrent()
   if (activation.status === "completed") {

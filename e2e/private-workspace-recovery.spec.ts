@@ -59,6 +59,29 @@ test("Given a private workspace recovery file, when created then inspected and r
   await backups.getByRole("button", { name: "Restore recovered workspace", exact: true }).click()
   await expect(backups.getByRole("status")).toContainText(/restored/i)
   await expect(preview.getByText(/Workspace:\s*Private recovery board/)).toBeVisible()
+  await page.reload()
+  await expect(page.getByLabel("Workspace role: owner", { exact: true })).toBeVisible()
+  const restored = await page.evaluate(async () => {
+    const { useTincanban } = await import("/src/test/stateFixture.ts")
+    const { openWorkspaceJournal, requestResult, transactionDone } = await import("/src/storageJournal.ts")
+    const { readWorkspaceEngineDocument } = await import("/src/sync/workspaceEngineCheckpoint.ts")
+    const A = await import("/@id/@automerge/automerge/slim")
+    const app = useTincanban()
+    await app.whenReady()
+    const id = app.activeWorkspace.id
+    const db = await openWorkspaceJournal()
+    const tx = db.transaction(["revisions", "snapshots"], "readonly")
+    const done = transactionDone(tx)
+    const [revision, snapshot] = await Promise.all([
+      requestResult(tx.objectStore("revisions").get(id)), requestResult(tx.objectStore("snapshots").get(id)),
+    ])
+    await done
+    if (!revision?.recoveryId || !revision.workspaceEngine) throw new Error("Restored revision has no workspace engine checkpoint")
+    const doc = A.load(readWorkspaceEngineDocument(revision.workspaceEngine))
+    try { return { title: doc.title, matchesSnapshot: A.getHeads(doc).sort().join() === [...snapshot.heads].sort().join() } }
+    finally { A.free(doc) }
+  })
+  expect(restored).toEqual({ title: "Private recovery board", matchesSnapshot: true })
 })
 
 test("Given a real private backup from another identity, when inspected on this device, then show its file scope and keep restore disabled without adopting identity", async ({ page, browser }) => {

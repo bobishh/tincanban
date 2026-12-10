@@ -6,6 +6,7 @@ import { readWorkspaceSigningAuthority } from "./workspaceSigningAuthority"
 import type { WorkspaceEngineConfiguration } from "./workspaceEngineCheckpoint"
 
 const decoder = new TextDecoder("utf-8", { fatal: true })
+export type WorkspaceHistoryFrontierProofs = Map<string, Map<string, Uint8Array>>
 
 type BaselineEnvelope = { payload: { workspaceId: string; baselineId: string; previousBaselineId?: string | null;
   storage?: { authority: Record<string, unknown> & { scopeId: string }; keyEpoch: number } } }
@@ -20,8 +21,9 @@ function baselineEnvelope(signed: Uint8Array, workspace: string): BaselineEnvelo
 
 /** Reuse the retained verified archive objects, including the signed ancestor chain. */
 export async function workspaceEngineHistoryLineage(workspace: string,
-  head: StoredReceivedHistoryBaseline, rows: StoredReceivedHistoryBaseline[], ensureCurrent: () => void): Promise<WorkspaceHistoryBaseline[]> {
-  const byId = new Map(rows.filter(row => row.workspaceId === workspace && row.baselineId && row.state === "active")
+  head: StoredReceivedHistoryBaseline, rows: StoredReceivedHistoryBaseline[], ensureCurrent: () => void,
+  frontierProofs?: WorkspaceHistoryFrontierProofs): Promise<WorkspaceHistoryBaseline[]> {
+  const byId = new Map(rows.filter(row => row.workspaceId === workspace && row.baselineId && row.state !== "staged")
     .map(row => [row.baselineId!, row]))
   const lineage: StoredReceivedHistoryBaseline[] = []
   const seen = new Set<string>()
@@ -39,19 +41,22 @@ export async function workspaceEngineHistoryLineage(workspace: string,
     ensureCurrent()
     const proofs = row.peerProofs
     if (!proofs) throw new Error("Workspace archive is missing its verified proof objects.")
+    const objects = new Map(proofs.objects.map(({ objectId, bytes }) => [objectId, bytes]))
+    for (const [objectId, bytes] of frontierProofs?.get(row.baselineId!) ?? []) objects.set(objectId, bytes)
     packages.push({ signed: toBase64Url(row.signedJson), document: toBase64Url(row.document),
-      objects: Object.fromEntries(proofs.objects.map(({ objectId, bytes }) => [objectId, toBase64Url(bytes)])) })
+      objects: Object.fromEntries([...objects].map(([objectId, bytes]) => [objectId, toBase64Url(bytes)])) })
   }
   return packages
 }
 
 export async function activateWorkspaceEngineHistory(checkpoint: WorkspaceEngineCheckpoint, workspace: string,
-  head: StoredReceivedHistoryBaseline, rows: StoredReceivedHistoryBaseline[], ensureCurrent: () => void) {
+  head: StoredReceivedHistoryBaseline, rows: StoredReceivedHistoryBaseline[], ensureCurrent: () => void,
+  frontierProofs?: WorkspaceHistoryFrontierProofs) {
   const config = JSON.parse(checkpoint.configuration) as WorkspaceEngineConfiguration
   const { authority, invalid } = await readWorkspaceSigningAuthority(workspace)
   const archiveAuthority = authority?.scopeAuthoritySnapshot
   if (invalid || !archiveAuthority) throw new Error("Workspace archive requires its signed authority.")
-  const baselines = await workspaceEngineHistoryLineage(workspace, head, rows, ensureCurrent)
+  const baselines = await workspaceEngineHistoryLineage(workspace, head, rows, ensureCurrent, frontierProofs)
   const configuration = JSON.stringify({ ...config, archiveAuthority })
   ensureCurrent()
   const result = JSON.parse(evaluateWorkspace(configuration, "null", checkpoint.bytes,
