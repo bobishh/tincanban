@@ -38,19 +38,13 @@ test("Given a mobile board with over 312k signed operations, When cold loading a
   await expect(page.getByRole("button", { name: "Open workspaces", exact: true })).toBeEnabled({ timeout: 30_000 })
   expect(await page.evaluate(() => (window as Window & { __policyWorkers?: string[] }).__policyWorkers))
     .toEqual(expect.arrayContaining(["workspace-document", "workspace-admission"]))
-  // Current admission reuses the saved projection without a write. Exercise
-  // failed persistence only when an older policy requires reclassification.
-  await page.evaluate(async () => {
-    const app = (await import("/src/test/stateFixture.ts")).useTincanban()
-    const storage = (await import("/src/storage.ts")).defaultStorage
-    const A = await import("/@id/@automerge/automerge/slim")
-    const doc = await (await import("/e2e/support/nativeDocument.ts")).readNativeFixtureDocument(app.activeWorkspace.id)
-    const evidence = (await storage.loadCausalEvidence(doc.id))!
-    evidence.admissionCheckpoint!.policy = "previous-policy"
-    await storage.withWorkspaceTransaction(doc.id, transaction =>
-      transaction.commitWorkspace(doc, A.save(doc), [], undefined, evidence))
+  // Current authority reuses the engine checkpoint without a write. Make its
+  // cached fingerprint stale so reclassification must persist an update.
+  await page.evaluate(async workspaceId => {
+    const { staleFixtureWorkspaceAuthority } = await import("/e2e/support/nativeDocument.ts")
+    await staleFixtureWorkspaceAuthority(workspaceId)
     ;(window as Window & { __TINCANBAN_INJECT_STORAGE_FAILURE__?: boolean }).__TINCANBAN_INJECT_STORAGE_FAILURE__ = true
-  })
+  }, fixture.workspaceId)
   const failure = await page.evaluate(async workspaceId => {
     const { useTincanban } = await import("/src/test/stateFixture.ts")
     try { await useTincanban().reclassifyWorkspace(workspaceId); return "unexpected success" }

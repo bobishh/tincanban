@@ -154,7 +154,7 @@ test("Given an open saved board, when a command worker stops, then retry commits
   await expect(page.getByText("Saved exactly once", { exact: true })).toHaveCount(1)
 })
 
-test("Given an outdated admission checkpoint, when the startup worker stops, then reload reclassifies the saved board without losing its card", async ({ page }) => {
+test("Given a stale workspace authority fingerprint, when the startup worker stops, then reload reclassifies the saved board without losing its card", async ({ page }) => {
   await page.addInitScript(() => {
     const send = Worker.prototype.postMessage
     Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
@@ -174,17 +174,14 @@ test("Given an outdated admission checkpoint, when the startup worker stops, the
   await expect(page.getByRole("button", { name: "Open workspaces" })).toBeEnabled()
   const saved = await page.evaluate(async () => {
     const { useTincanban } = await import("/src/test/stateFixture.ts")
-    const { defaultStorage } = await import("/src/storage.ts")
-    const { save } = await import("/@id/@automerge/automerge/slim")
+    const { staleFixtureWorkspaceAuthority } = await import("/e2e/support/nativeDocument.ts")
     const app = useTincanban()
     await app.executeCommandAsync({ kind: "createItem", id: "reclassify-retained-card", title: "Retained through reclassification",
       parentId: app.genericColumns.value[0]!.id })
-    const doc = await (await import("/e2e/support/nativeDocument.ts")).readNativeFixtureDocument(app.activeWorkspace.id)
-    const evidence = (await defaultStorage.loadCausalEvidence(doc.id))!
-    evidence.admissionCheckpoint!.policy = "previous-policy"
-    await defaultStorage.withWorkspaceTransaction(doc.id, transaction => transaction.commitWorkspace(doc, save(doc), [], undefined, evidence))
+    const id = app.activeWorkspace.id
+    const checkpoint = await staleFixtureWorkspaceAuthority(id)
     sessionStorage.setItem("reclassification-worker", "interrupt")
-    return { id: doc.id, revision: await defaultStorage.readWorkspaceRevision(doc.id) }
+    return { id, ...checkpoint }
   })
   await page.reload()
   await expect(page.getByRole("alert").filter({ hasText: "Workspace reclassification worker stopped" })).toBeVisible()
@@ -193,13 +190,10 @@ test("Given an outdated admission checkpoint, when the startup worker stops, the
   await expect(page.getByRole("button", { name: "Open workspaces" })).toBeEnabled()
   await expect(page.locator('[data-item-id="reclassify-retained-card"]')).toHaveText(/Retained through reclassification/)
   expect(await page.evaluate(() => sessionStorage.getItem("reclassification-worker"))).toBe("retried")
-  const checkpoint = await page.evaluate(async id => {
+  await expect.poll(() => page.evaluate(async id => {
     const { defaultStorage } = await import("/src/storage.ts")
-    const { admissionPolicy } = await import("/src/sync/workspaceAdmissionCheckpoint.ts")
-    const evidence = await defaultStorage.loadCausalEvidence(id)
-    return evidence?.admissionCheckpoint?.policy === admissionPolicy()
-  }, saved.id)
-  expect(checkpoint).toBe(true)
+    return (await defaultStorage.readWorkspaceEngineCheckpoint(id))?.authorityFingerprint
+  }, saved.id)).toBe(saved.authorityFingerprint)
 })
 
 test("Given a saved board, when archive eligibility is checked, then only the worker opens the retained history", async ({ page }) => {
@@ -208,7 +202,7 @@ test("Given a saved board, when archive eligibility is checked, then only the wo
   const result = await page.evaluate(async () => {
     const app = (await import("/src/test/stateFixture.ts")).useTincanban()
     const { defaultStorage } = await import("/src/storage.ts")
-    const { checkpointAdmissionReady } = await import("/src/sync/historyCheckpointSource.ts")
+    const { captureProfile, prepareWorkspaceHistorySource } = await import("/src/sync/historyCheckpointSource.ts")
     await app.executeCommandAsync({ kind: "renameWorkspace", title: "Archive worker boundary" })
     const id = app.activeWorkspace.id
     const read = defaultStorage.loadCausalEvidence
@@ -228,13 +222,14 @@ test("Given a saved board, when archive eligibility is checked, then only the wo
       Reflect.apply(send, this, [message, ...args])
     }
     try {
-      return { eligible: await checkpointAdmissionReady(app, id), checkpointJobs, windowReads }
+      const { source } = await prepareWorkspaceHistorySource(app, id, captureProfile(app), crypto.randomUUID(), () => {})
+      return { workspaceId: source.snapshot.workspaceId, id, checkpointJobs, windowReads }
     } finally {
       defaultStorage.loadCausalEvidence = read
       Worker.prototype.postMessage = send
     }
   })
-  expect(result).toEqual({ eligible: true, checkpointJobs: 1, windowReads: 0 })
+  expect(result).toEqual({ workspaceId: result.id, id: result.id, checkpointJobs: 1, windowReads: 0 })
 })
 
 test("Given a saved board advances, when checking a previous frontier, then access and publication exclude later signed heads", async ({ page }) => {
@@ -265,7 +260,7 @@ test("Given a saved board advances, when checking a previous frontier, then acce
   expect(result).toMatchObject({ publicationCoversEarlier: true, publicationCoversLater: false })
 })
 
-test("Given a saved local delta, when recovery needs the full basis, then the document worker reassembles the captured revision", async ({ page }) => {
+test("Given a saved legacy delta, when recovery needs the full basis, then the document worker reassembles the captured revision", async ({ page }) => {
   await page.addInitScript(() => {
     const send = Worker.prototype.postMessage
     Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
@@ -286,9 +281,13 @@ test("Given a saved local delta, when recovery needs the full basis, then the do
   const basis = await page.evaluate(async () => {
     const app = (await import("/src/test/stateFixture.ts")).useTincanban()
     const { defaultStorage } = await import("/src/storage.ts")
-    const { retainedWorkspaceDeltaBase } = await import("/src/stateDeltaAdmission.ts")
+    const { prepareLocalDeltaAdmission, retainedWorkspaceDeltaBase } = await import("/src/stateDeltaAdmission.ts")
     const { localWorkspaceAdmissionAuthority } = await import("/src/sync/changeAuthorization.ts")
+    const { saveLegacyFixtureSnapshot } = await import("/e2e/support/nativeDocument.ts")
     const A = await import("/@id/@automerge/automerge/slim")
+    const id = app.activeWorkspace.id, profile = app.getCurrentProfile()!
+    await saveLegacyFixtureSnapshot(id, profile)
+    await prepareLocalDeltaAdmission(id, defaultStorage, profile)
     await app.executeCommandAsync({ kind: "renameWorkspace", title: "Recover journal revision" })
     const doc = app.getActiveDoc()!
     const { credentialFingerprint } = await localWorkspaceAdmissionAuthority(doc, app.getCurrentProfile()!)
@@ -319,17 +318,11 @@ test("Given a saved board without a delta basis, when preparing an edit, then re
     const { useTincanban } = await import("/src/test/stateFixture.ts")
     const { defaultStorage } = await import("/src/storage.ts")
     const { prepareLocalDeltaAdmission } = await import("/src/stateDeltaAdmission.ts")
-    const { exportDocumentAuthorizationBundle, recoverStoredWorkspaceAdmission } = await import("/src/sync/changeAuthorization.ts")
-    const { save } = await import("/@id/@automerge/automerge/slim")
+    const { saveLegacyFixtureSnapshot } = await import("/e2e/support/nativeDocument.ts")
     const app = useTincanban()
     await app.createWorkspaceAsync("Delta preparation fixture", "blank")
     const id = app.activeWorkspace.id, profile = app.getCurrentProfile()!
-    const doc = await (await import("/e2e/support/nativeDocument.ts")).readNativeFixtureDocument(app.activeWorkspace.id)
-    const bundle = await exportDocumentAuthorizationBundle(doc, profile)
-    const verified = await recoverStoredWorkspaceAdmission(id, save(doc), bundle, [])
-    await defaultStorage.withWorkspaceTransaction(id, transaction => transaction.commitWorkspace(doc,
-      verified.authorizedDocument, verified.verifiedAuthorizations, undefined, { bytes: verified.rawBytes,
-        decisions: verified.decisions, authorizationEvidence: verified.authorizationEvidence, admissionCheckpoint: verified.admissionCheckpoint }))
+    await saveLegacyFixtureSnapshot(id, profile)
     const start = await defaultStorage.readWorkspaceRevision(id)
     const absent = !await defaultStorage.readDeltaFrontier(id)
     const send = Worker.prototype.postMessage, load = defaultStorage.loadWorkspaceDoc
@@ -354,7 +347,7 @@ test("Given a saved board without a delta basis, when preparing an edit, then re
   expect(result).toEqual({ absent: true, attempts: 2, failure: "Delta preparation worker stopped", unchanged: true, installed: true })
 })
 
-test("Given a saved delta journal, when a full snapshot is read, then a worker failure rejects the read and retry reconstructs it", async ({ page }) => {
+test("Given a saved workspace checkpoint, when a full snapshot is read, then a worker failure rejects the read and retry returns the saved board", async ({ page }) => {
   await page.goto("/")
   await expect(page.getByRole("button", { name: "Open workspaces" })).toBeEnabled()
   const result = await page.evaluate(async () => {
@@ -364,8 +357,8 @@ test("Given a saved delta journal, when a full snapshot is read, then a worker f
     const A = await import("/@id/@automerge/automerge/slim")
     await app.executeCommandAsync({ kind: "renameWorkspace", title: "Assembled in the snapshot worker" })
     const id = app.activeWorkspace.id
-    const frontier = await defaultStorage.readDeltaFrontier(id)
-    if (!frontier?.revision) throw new Error("Missing retained delta journal")
+    if (!await defaultStorage.readWorkspaceEngineCheckpoint(id)) throw new Error("Missing workspace engine checkpoint")
+    const heads = (await app.readWorkspaceHeads(id)).sort()
     const post = Worker.prototype.postMessage
     let jobs = 0
     Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
@@ -380,7 +373,7 @@ test("Given a saved delta journal, when a full snapshot is read, then a worker f
       const snapshot = await readWorkspaceSnapshot(id)
       if (!snapshot) throw new Error("Snapshot worker did not return the saved board")
       const doc = A.load(snapshot.bytes)
-      try { return { failure, jobs, title: doc.title, matchingHeads: A.getHeads(doc).sort().join() === frontier.heads.join() } }
+      try { return { failure, jobs, title: doc.title, matchingHeads: A.getHeads(doc).sort().join() === heads.join() } }
       finally { A.free(doc) }
     } finally { Worker.prototype.postMessage = post }
   })

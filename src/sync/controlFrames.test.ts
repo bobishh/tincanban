@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { controlFrames, ControlFrameReceiver } from "./controlFrames"
+import { controlFrames, ControlFrameReceiver } from "@meta-uber/mesh-runtime"
 
 const snapshot = () => new TextEncoder().encode(JSON.stringify({ version: 1, workspaceId: "w", chat: "x".repeat(300_000) }))
 const rewrite = (bytes: Uint8Array, changes: object) => new TextEncoder().encode(JSON.stringify({ ...JSON.parse(new TextDecoder().decode(bytes)), ...changes }))

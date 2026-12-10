@@ -5,25 +5,17 @@ import type { Page } from "@playwright/test"
 async function savedJournal(page: Page) {
   return page.evaluate(async () => {
     const id = (await import("/src/test/stateFixture.ts")).useTincanban().activeWorkspace.id
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open("tincanban-workspace-state")
-      request.onsuccess = () => resolve(request.result)
-      request.onerror = () => reject(request.error)
-    })
-    const read = db.transaction(["snapshots", "authorizations", "frontiers"], "readonly")
-    const get = <T>(name: string) => new Promise<T>(resolve => {
-      const request = read.objectStore(name).get(id)
-      request.onsuccess = () => resolve(request.result)
-    })
-    const [snapshot, proofs, frontier] = await Promise.all([
-      get<{ savedAt: string; bytes: Uint8Array }>("snapshots"),
-      get<{ records: unknown[] }>("authorizations"),
-      get<{ revision: number } | undefined>("frontiers"),
+    const { openWorkspaceJournal, requestResult, transactionDone } = await import("/src/storageJournal.ts")
+    const db = await openWorkspaceJournal()
+    const read = db.transaction(["revisions", "receipts"])
+    const done = transactionDone(read)
+    const [row, receiptCount] = await Promise.all([
+      requestResult(read.objectStore("revisions").get(id)),
+      requestResult(read.objectStore("receipts").index("workspaceId").count(id)),
     ])
-    db.close()
-    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(snapshot.bytes)))
-    return { savedAt: snapshot.savedAt, snapshotHash: Array.from(digest).join(","),
-      basisProofCount: proofs.records.length, revision: frontier?.revision ?? 0 }
+    await done
+    if (!row?.workspaceEngine) throw new Error("The test workspace has no engine checkpoint")
+    return { receiptCount, revision: row.revision as string }
   })
 }
 
@@ -59,7 +51,7 @@ test("Given a detailed board, two enrolled certificates and ten idle minutes, wh
     finally { Date.now = now; Worker.prototype.postMessage = send }
   })
   expect(idleAccess).toEqual({ role: "owner", requests: 0 })
-  const before = await savedJournal(page)
+  let saved = await savedJournal(page)
   const timings: Array<{ stage: string; elapsedMs: number }> = []
   for (const stage of ["Applied", "Lead", "Applied", "Lead", "Applied", "Lead"]) {
     const start = performance.now()
@@ -67,16 +59,14 @@ test("Given a detailed board, two enrolled certificates and ten idle minutes, wh
     await expect(page.getByRole("region", { name: stage, exact: true }).getByRole("button", { name: "Open Performance card 0", exact: true })).toBeVisible()
     await expect(page.getByRole("status").filter({ hasText: "Move failed" })).toHaveCount(0)
     timings.push({ stage, elapsedMs: Math.round(performance.now() - start) })
+    await expect.poll(async () => (await savedJournal(page)).receiptCount, { timeout: 15_000 }).toBe(saved.receiptCount + 1)
+    const next = await savedJournal(page)
+    expect(next.revision).not.toBe(saved.revision)
+    saved = next
   }
   const historyReplays = await page.evaluate(async () => (await import("/src/sync/meshTrace.ts")).meshTraceSnapshot()
     .filter(event => event.event === "workspace.admission.started"))
   expect(historyReplays).toEqual([])
-  await expect.poll(async () => (await savedJournal(page)).revision).toBe(before.revision + 6)
-  const after = await savedJournal(page)
-  expect(after.savedAt).toBe(before.savedAt)
-  expect(after.snapshotHash).toBe(before.snapshotHash)
-  expect(after.basisProofCount).toBe(before.basisProofCount)
-  expect(after.revision).toBe(before.revision + 6)
   await info.attach("repeated-save-timings", { body: JSON.stringify(timings), contentType: "application/json" })
   await page.reload()
   await expect(page.getByRole("region", { name: "Lead", exact: true }).getByRole("button", { name: "Open Performance card 0", exact: true })).toBeVisible({ timeout: 30_000 })

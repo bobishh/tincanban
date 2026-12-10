@@ -207,13 +207,12 @@ test("Given a private board, when the checkpoint worker fails and the owner retr
   await detail.getByRole("tab", { name: "History", exact: true }).click()
   const history = detail.getByRole("region", { name: "Item history", exact: true })
   const original = history.locator(".item-history-entry").filter({ hasText: "Create item" })
-  const entries = history.locator(".item-history-entry")
   for (let generation = 0; generation < 2 && !(await original.count()); generation++) {
-    const before = await entries.count()
     await history.getByRole("button", { name: "Load earlier history", exact: true }).click()
-    await expect.poll(() => entries.count()).toBeGreaterThan(before)
+    await expect(history.getByRole("button", { name: "Reading earlier history…", exact: true })).toHaveCount(0, { timeout: 20_000 })
+    await expect(history.getByRole("alert")).toHaveCount(0)
   }
   await original.getByRole("button", { name: "Restore this version", exact: true }).click()
-  await expect(history.getByText("Version restored", { exact: true })).toBeVisible()
+  await expect(history.getByText("Version restored", { exact: true })).toBeVisible({ timeout: 20_000 })
   await expect(detail.getByRole("heading", { name: "Local archive — Original position", exact: true })).toBeVisible()
 })

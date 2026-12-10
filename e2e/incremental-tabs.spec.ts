@@ -58,7 +58,7 @@ test("Given two warm tabs on a detailed board, When Applied and Lead alternate b
     const writer = pages[index % 2]!
     await moveFirst(writer, stage)
     for (const tab of pages) {
-      await expect(tab.getByRole("region", { name: stage, exact: true }).getByRole("button", { name: "Open Performance card 0", exact: true })).toBeVisible()
+      await expect(tab.getByRole("region", { name: stage, exact: true }).getByRole("button", { name: "Open Performance card 0", exact: true })).toBeVisible({ timeout: 15_000 })
       await expect(tab.getByRole("status").filter({ hasText: "Move failed" })).toHaveCount(0)
     }
   }

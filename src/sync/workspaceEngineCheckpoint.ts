@@ -32,7 +32,7 @@ export async function readWorkspaceEngineAuthorizations(workspace: string, owner
   if (!checkpoint) return
   const { editorProofs } = evaluateWorkspaceCheckpoint(checkpoint.configuration, null, checkpoint.bytes, { type: "inspectEditorEvidence" })
   if (!editorProofs) throw new Error("Workspace policy did not provide the signed journal evidence")
-  return editorProofs.map(proof => ({ ...proof, grant: proof.grant ?? undefined,
+  return editorProofs.map(({ grant, ...proof }) => ({ ...proof, ...(grant ? { grant } : {}),
     ownerPublicKey: owner.publicKey, ownerCertificates: owner.certificates }))
 }
 

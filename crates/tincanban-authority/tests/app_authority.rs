@@ -112,21 +112,43 @@ fn visitor_avatar_survives_restart_and_reaches_the_owner() {
             NOW_MS,
         )
         .unwrap();
-    let effects = writer.dispatch(Event::Tick, NOW_MS).unwrap();
-    let [Effect::SendPeer { id, frame, .. }] = effects.as_slice() else {
-        panic!("Expected one avatar change, got {effects:?}");
-    };
-    reader
-        .dispatch(
-            Event::PeerFrame {
-                endpoint: "visitor".into(),
-                handshake: handshake(&visitor, &visitor_device, "visitor", "tab"),
-                id: id.clone(),
-                frame: frame.clone(),
+    // Import queues the signed genesis for delivery alongside the new avatar.
+    for now in [NOW_MS, NOW_MS + 10_000] {
+        let effects = writer.dispatch(Event::Tick, now).unwrap();
+        let [
+            Effect::SendPeer {
+                device,
+                endpoint,
+                id,
+                frame,
             },
-            NOW_MS,
-        )
-        .unwrap();
+        ] = effects.as_slice()
+        else {
+            panic!("Expected one pending frame, got {effects:?}");
+        };
+        let replies = reader
+            .dispatch(
+                Event::PeerFrame {
+                    endpoint: "visitor".into(),
+                    handshake: handshake(&visitor, &visitor_device, "visitor", "tab"),
+                    id: id.clone(),
+                    frame: frame.clone(),
+                },
+                now,
+            )
+            .unwrap();
+        assert!(replies.contains(&Effect::AckPeer { id: id.clone() }));
+        writer
+            .dispatch(
+                Event::PeerAck {
+                    endpoint: endpoint.clone(),
+                    device: device.clone(),
+                    id: id.clone(),
+                },
+                now,
+            )
+            .unwrap();
+    }
     let state = reader.project_state().unwrap();
     assert_eq!(state["entities"][&profile_id]["data"], data);
     assert_eq!(state["title"], "Owner board");
