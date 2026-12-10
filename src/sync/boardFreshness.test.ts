@@ -42,3 +42,13 @@ test("Given an old poll is still running, when the device resumes or replaces ac
   configs.value = [{ ...first, policyRevision: 2 }]
   expect(freshness.status.value).toEqual({ phase: "checking" })
 })
+
+test("Given a pending object download, when it fails, then board freshness becomes unavailable", async () => {
+  const freshness = createBoardFreshness(shallowRef([first]), ref(10_000), () => "owner", () => "board")
+  await expect(freshness.check(first, () => true, async observe => {
+    observe({ phase: "catching-up" })
+    expect(freshness.status.value).toEqual({ phase: "catching-up" })
+    throw new Error("Download failed")
+  })).rejects.toThrow("Download failed")
+  expect(freshness.status.value).toEqual({ phase: "unavailable" })
+})

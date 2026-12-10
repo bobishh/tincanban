@@ -263,7 +263,7 @@ export class DurableMeshSessions extends DurableMeshHandshake {
     this.trace("dial.failed", { connectionId, peerId: peer.deviceId, reason }, failedToConnect ? "info" : "warn", error)
     if (superseded) this.trace("dial.failure.superseded", { connectionId, peerId: peer.deviceId })
     else {
-      this.recordRouteFailure(key, error, { keepDialMode: lostResponse, failedToConnect })
+      this.recordRouteFailure(key, error, { keepFirstDialMode: lostResponse, failedToConnect })
       this.reportProtocolFailure(`Dial ${peer.deviceId.slice(0, 6)}`, error)
     }
     await connection?.close().catch(() => {})
@@ -434,10 +434,10 @@ export class DurableMeshSessions extends DurableMeshHandshake {
     return task
   }
 
-  protected recordRouteFailure(key: string, error: unknown, options: { keepDialMode?: boolean; failedToConnect?: boolean } = {}): boolean {
+  protected recordRouteFailure(key: string, error: unknown, options: { keepFirstDialMode?: boolean; failedToConnect?: boolean } = {}): boolean {
     const networkFailure = isMeshNetworkFailure(error)
     const cleanClose = isCleanConnectionClose(error)
-    if (!cleanClose && !options.keepDialMode) this.reconnectPolicy.recordFailure(key, networkFailure)
+    if (!cleanClose && (!options.keepFirstDialMode || this.routeFailures(key) > 0)) this.reconnectPolicy.recordFailure(key, networkFailure)
     const runtime = this.runtime()
     const persistentlyUnreachable = !cleanClose && options.failedToConnect && (runtime.reconnectState(key)?.failures ?? 0) >= 4
     const retryDelay = cleanClose ? BrowserMeshSessions.SUPERSEDED_CLOSE_GRACE_MS : persistentlyUnreachable ? 6_000 : 1_000

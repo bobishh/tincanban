@@ -116,13 +116,15 @@ test("Given an enrolled device without Rusty, when its peer connects and synchro
     expect(issuedCapability).toBeTruthy()
     const hostState = await page.evaluate(async origin => {
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-      const { getReplicaConfigurations, getPrivateReplicaProgress } = await import("/src/sync/privateReplicaRepository.ts")
+      const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
+      const { inventoryRustyObjects } = await import("/@id/@meta-uber/mesh-replication")
+      const { workspaceRustyFetcher } = await import("/src/sync/workspaceRustyFetcher.ts")
       const profile = await bootstrapIdentity()
       const config = (await getReplicaConfigurations(profile.identity.personId)).find(value => value.origin === origin)!
-      const progress = await getPrivateReplicaProgress(profile.identity.personId, config)
-      return { cursor: progress.cursor, lastUploaded: progress.lastUploaded, scopeId: config.scopeId, servicePublicKey: config.servicePublicKey }
+      const inventory = await inventoryRustyObjects(config, 0, workspaceRustyFetcher(config, profile, () => {}))
+      return { cursor: inventory.cursor, scopeId: config.scopeId, servicePublicKey: config.servicePublicKey }
     }, rusty.origin)
-    expect(hostState.lastUploaded).not.toBe("")
+    expect(hostState.cursor).toBeGreaterThan(0)
     // Hold the recipient's Rusty traffic so only the transferred portable configuration is observed.
     await phone.route(`${rusty.origin}/**`, route => route.abort())
     await phone.goto(baseURL!)
@@ -152,6 +154,13 @@ test("Given an enrolled device without Rusty, when its peer connects and synchro
     expect(received.count).toBe(1)
     expect(received).toMatchObject({ hasConfig: true, hasPrivateCredentials: true, cursor: 0, lastUploaded: "" })
     expect(received.capability).toEqual(issuedCapability)
+    const inventory = phone.waitForRequest(request => {
+      const url = new URL(request.url())
+      return url.origin === rusty.origin && url.pathname === `/v2/scopes/${hostState.scopeId}/objects` && url.searchParams.has("after")
+    })
+    await phone.unroute(`${rusty.origin}/**`)
+    await phone.getByRole("button", { name: "Sync now", exact: true }).click()
+    expect(new URL((await inventory).url()).searchParams.get("after")).toBe("0")
     expect(ingressFailures).toEqual([])
     await expect(hostPanel.getByRole("button", { name: "Sync now", exact: true })).toBeEnabled()
   } finally {

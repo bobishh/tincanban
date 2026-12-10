@@ -1,4 +1,4 @@
-import { decodeBlindBytes } from "@meta-uber/mesh-replication"
+import { decodeBlindBytes, downloadRustyObject, inventoryRustyObjects, uploadRustyObject } from "@meta-uber/mesh-replication"
 import { createBlobStreamVerifier } from "@meta-uber/mesh-blob/stream"
 import { readStoredAttachmentRange } from "../attachments"
 import type { useTincanban } from "../state"
@@ -20,6 +20,22 @@ import { createAttachmentAccessGuard } from "./attachmentAccess"
 import { readRustyWorkspaceBlob } from "./rustyWorkspaceBlob"
 import { assertWorkspaceReplicaPurpose } from "./replicaPurpose"
 import { listWorkspaceAttachments } from "./workspaceAttachments"
+
+function observeMirrorDownload(onDownload: () => void) {
+  const download: typeof downloadRustyObject = (access, id, fetcher) => {
+    onDownload()
+    return downloadRustyObject(access, id, fetcher)
+  }
+  return { inventory: inventoryRustyObjects, download, upload: uploadRustyObject }
+}
+
+function mirrorKeyHistory(config: BlindReplicaConfig) {
+  return {
+    ...Object.fromEntries(Object.entries(config.historicalContentKeys ?? {}).map(([epoch, key]) => [epoch, [Array.from(decodeBlindBytes(key))]])),
+    ...Object.fromEntries(Object.entries(config.historicalContentKeyVariants ?? {})
+      .map(([epoch, keys]) => [epoch, keys.map(key => Array.from(decodeBlindBytes(key)))])),
+  }
+}
 
 export async function createWorkspaceMirrorReplica(app: ReturnType<typeof useTincanban>,
   config: BlindReplicaConfig, guard: () => void, reportCoverage?: (status: AttachmentCoverageStatus[]) => void) {
@@ -45,19 +61,15 @@ export async function createWorkspaceMirrorReplica(app: ReturnType<typeof useTin
   if (!ownerAuthority) ownerAuthority = await ensureOwnedRustyWorkspaceAuthority(config, profile, guard) ?? null
   guard()
   if (!ownerAuthority) throw new Error("Workspace authority is unavailable")
-  const history = {
-    ...Object.fromEntries(Object.entries(config.historicalContentKeys ?? {}).map(([epoch, key]) => [epoch, [Array.from(decodeBlindBytes(key))]])),
-    ...Object.fromEntries(Object.entries(config.historicalContentKeyVariants ?? {})
-      .map(([epoch, keys]) => [epoch, keys.map(key => Array.from(decodeBlindBytes(key)))])),
-  }
   const fetcher = workspaceRustyFetcher(config, profile, ensureCurrent)
+  let observeRead: ((observation: BoardReplicaRead) => void) | undefined
   const opened = await openBrowserWorkspaceEngine({
     workspace, profile,
     genesisOwner: ownerAuthority.genesisOwnerPersonId ?? ownerAuthority.ownerPersonId,
     restore: true,
     archiveAuthority: ownerAuthority.scopeAuthoritySnapshot,
-    mirror: { scopeId: config.scopeId, keyEpoch: config.keyEpoch, key: Array.from(decodeBlindBytes(config.contentKey)), history },
-    rusty: { access: config, fetch: fetcher },
+    mirror: { scopeId: config.scopeId, keyEpoch: config.keyEpoch, key: Array.from(decodeBlindBytes(config.contentKey)), history: mirrorKeyHistory(config) },
+    rusty: { access: config, fetch: fetcher, objects: observeMirrorDownload(() => observeRead?.({ phase: "catching-up" })) },
     assertActive: guard,
     connect: async () => { throw new Error("Peer routes are managed by the Iroh host") },
     handshake: () => undefined,
@@ -116,7 +128,7 @@ export async function createWorkspaceMirrorReplica(app: ReturnType<typeof useTin
       }
     }
   }
-  function run(send: boolean, observeRead?: (observation: BoardReplicaRead) => void, publishSnapshot = false) {
+  function run(send: boolean, reportRead?: (observation: BoardReplicaRead) => void, publishSnapshot = false) {
     return withPrivateReplicaOperation(owner, config, async () => {
       await ensureCurrent()
       if (publishSnapshot) await runtime.dispatch({ type: "mirrorSnapshot" })
@@ -125,12 +137,16 @@ export async function createWorkspaceMirrorReplica(app: ReturnType<typeof useTin
         archiveBackup.start()
       }
       try {
+        observeRead = reportRead
         const result = await runtime.syncMirror(send)
         await ensureCurrent()
         if (send) unavailableBlobs = result.unavailableBlobs
         observeRead?.(result.checked ? { phase: "checked", checkedAt: Date.now() } : { phase: "catching-up" })
         return result.complete
-      } finally { refreshCoverage() }
+      } finally {
+        observeRead = undefined
+        refreshCoverage()
+      }
     })
   }
   return {

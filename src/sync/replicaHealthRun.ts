@@ -112,15 +112,15 @@ export function createBoardFreshness(configs: Readonly<Ref<BlindReplicaConfig[]>
       sync: (observe: (result: BoardReplicaRead) => void) => Promise<T>): Promise<T> {
       const startedIn = generation
       const binding = privateReplicaBinding(owner(), config)
-      let observed = false
+      let observed: BoardReplicaRead | undefined
       const observe = (result: BoardReplicaRead) => {
-        observed = true
+        observed = result
         if (startedIn !== generation || !isCurrent()) return
         reads.set(replicaKey(config), { binding, result })
       }
       try { return await sync(observe) }
       catch (cause) {
-        if (!observed) observe({ phase: "unavailable" })
+        if (!observed || observed.phase === "catching-up") observe({ phase: "unavailable" })
         throw cause
       }
     },

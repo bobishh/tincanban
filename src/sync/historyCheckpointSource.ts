@@ -7,6 +7,7 @@ import { stateRuntime } from "../stateContext"
 import { assertWorkspaceWritesAllowed } from "../stateWorkspaceWriteGuard"
 import { verifyHistoryCheckpoint } from "./peerHistoryArchiveClient"
 import { defaultStorage } from "../storage"
+import { withWorkspaceMutation } from "../workspaceMutation"
 import { exportDocumentAuthorizationBundle, localWorkspaceAdmissionAuthority, workspaceRole } from "./changeAuthorization"
 
 export type HistoryCaptureSigner = { personId: string; deviceId: string; certificates: unknown[] }
@@ -52,7 +53,7 @@ async function loadCaptureSource(tincanban: ReturnType<typeof useTincanban>, wor
   profile: ReturnType<typeof captureProfile>, ensureCurrent: () => void | Promise<void>) {
   for (let attempt = 0; attempt < 2; attempt++) {
     await stateRuntime.reconcilePromise
-    const source = await readCaptureSource(tincanban, workspaceId, profile, ensureCurrent)
+    const source = await withWorkspaceMutation(workspaceId, () => readCaptureSource(tincanban, workspaceId, profile, ensureCurrent))
     if (source) return source
   }
   throw new Error("The board changed during history preparation. Try again.")

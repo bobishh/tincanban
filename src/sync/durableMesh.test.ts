@@ -693,8 +693,9 @@ describe("DurableMesh peer catalog gossip", () => {
   it.each([
     { stage: "transport establishment", action: "read", expected: "relay" },
     { stage: "handshake response", action: "read", expected: "direct" },
+    { stage: "repeated handshake response", action: "read", attempts: 2, expected: "relay" },
     { stage: "handshake request", action: "write", expected: "relay" },
-  ])("Given a peer connection is lost during $stage, when retrying, then prefer $expected", async ({ stage, action, expected }) => {
+  ])("Given a peer connection is lost during $stage, when retrying, then prefer $expected", async ({ stage, action, attempts = 1, expected }) => {
     const mesh = new DurableMesh({ transport: {} as never, workspace: {} as never, workspaceStore: {} as never,
       getProfile: async () => ({} as never),
       store: { getWorkspaceCredential: async () => ({ workspaceId: "workspace", transportSecret: "secret" }),
@@ -712,10 +713,12 @@ describe("DurableMesh peer catalog gossip", () => {
     const peer = { workspaceId: "workspace", deviceId: "remote-device", instanceId: "slot-0" }
     const key = "workspace:remote-device:slot-0"
     try {
-      await expect(internal.connectPeer(peer, {}, new AbortController().signal, new AbortController().signal)).rejects.toBe(failure)
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        await expect(internal.connectPeer(peer, {}, new AbortController().signal, new AbortController().signal)).rejects.toBe(failure)
+      }
       expect(internal.reconnectPolicy.mode({ dialRelay: async () => ({}) }, key)).toBe(expected)
       expect(internal.runtime().reconnectState(key)?.retryAtMs).toBeGreaterThan(Date.now())
-      expect(connection.close).toHaveBeenCalledTimes(stage === "transport establishment" ? 0 : 1)
+      expect(connection.close).toHaveBeenCalledTimes(stage === "transport establishment" ? 0 : attempts)
     } finally {
       internal.node = undefined
       await mesh.dispose()

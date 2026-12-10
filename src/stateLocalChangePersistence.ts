@@ -145,17 +145,25 @@ async function persistNativeLocalSnapshot(base: Automerge.Doc<WorkspaceDocumentV
   input: LocalSnapshotCommit, transaction: WorkspaceTransactionContext, beforeWrite?: () => Promise<void>) {
   if (typeof window === "undefined") {
     const { prepareLocalSnapshot } = await import("./sync/workspaceLocalCommit")
+    const basis = await transaction.getVerifiedReceivedHistoryBaseline()
     const { admission, evidence } = await prepareLocalSnapshot(base, edited, input, transaction,
-      await transaction.getVerifiedReceivedHistoryBaseline(), await transaction.loadCausalEvidence())
+      basis, await transaction.loadCausalEvidence())
     const reused = canReuseAdmittedDocument(admission, Automerge.getHeads(edited))
     const doc = reused ? edited : Automerge.load<WorkspaceDocumentV2>(admission.authorizedDocument)
-    try { await transaction.commitWorkspace(doc, admission.authorizedDocument, admission.verifiedAuthorizations,
-      input.command, evidence, undefined, undefined, beforeWrite && (async () => {
-        if ((await localWorkspaceAdmissionAuthority(doc, input.profile)).credentialFingerprint !== admission.credentialFingerprint) {
-          throw new Error("Workspace authority changed during validation. Retry synchronization.")
-        }
-        await beforeWrite()
-      })) }
+    try {
+      const { receiveWorkspaceEngineBootstrap } = await import("./sync/workspaceEngineJournal")
+      const checkpoint = input.migrationFrontier && !basis && typeof indexedDB !== "undefined" &&
+        admission.pendingHashes.length === 0 && admission.quarantinedHashes.length === 0
+        ? await receiveWorkspaceEngineBootstrap(doc, admission.authorizedDocument, input.profile, admission.verifiedAuthorizations)
+        : undefined
+      await transaction.commitWorkspace(doc, admission.authorizedDocument, admission.verifiedAuthorizations,
+        input.command, evidence, undefined, undefined, (beforeWrite || checkpoint) && (async () => {
+          if ((await localWorkspaceAdmissionAuthority(doc, input.profile)).credentialFingerprint !== admission.credentialFingerprint) {
+            throw new Error("Workspace authority changed during validation. Retry synchronization.")
+          }
+          await beforeWrite?.()
+        }), checkpoint)
+    }
     catch (error) { if (!reused) Automerge.free(doc); throw error }
     return doc
   }

@@ -517,6 +517,8 @@ test("Given a private board archived without a storage connection, when a new ed
     await expect(earlier).toHaveCount(0)
     await expect(page.getByRole("button", { name: "Open Peer archive — After archive", exact: true })).toBeVisible()
     await history.getByRole("button", { name: "Retry earlier history", exact: true }).click()
+    await expect(earlier.or(history.getByRole("alert"))).toBeVisible({ timeout: 30_000 })
+    await expect(history.getByRole("alert")).toHaveCount(0)
     await earlier.getByRole("button", { name: "Restore this version", exact: true }).click({ timeout: 30_000 })
     await expect(history.getByText("Version restored", { exact: true })).toBeVisible({ timeout: 30_000 })
     await expect(page.getByRole("button", { name: "Open Peer archive — Engineer", exact: true })).toBeVisible()

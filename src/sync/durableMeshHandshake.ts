@@ -89,7 +89,9 @@ export abstract class DurableMeshHandshake extends DurableMeshAuthority {
         }, this.handshakeCodec)
         try {
           await Promise.race([(async () => {
-            connection = networkConnection(await node.dial(peer.advertisement.payload.endpoint), meshIngressBudgetProfile())
+            // A probe endpoint has no established WebRTC session with the saved peer.
+            const dial = node.dialRelay ?? node.dial
+            connection = networkConnection(await dial.call(node, peer.advertisement.payload.endpoint), meshIngressBudgetProfile())
             if (expired) { await connection.close(); throw new Error("Connection probe expired") }
             await handshake.exchange(connection, credential, this.connectionId("outgoing"), peer.advertisement.payload.deviceId)
           })(), new Promise<never>((_, reject) => {
