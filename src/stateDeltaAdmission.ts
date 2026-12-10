@@ -8,7 +8,6 @@ import { stateRuntime } from "./stateContext"
 import type { WorkspaceDeltaFrontier } from "./workspaceDeltaJournal"
 import { localWorkspaceAdmissionAuthority } from "./sync/changeAuthorization"
 import { admissionPolicy } from "./sync/workspaceAdmissionCheckpoint"
-import { assertLocalCommandTransition } from "./sync/localCommandTransition"
 import { prepareWorkspaceDelta } from "./workspaceDeltaJournal"
 import type { ChangeProof, TransactionReceipt } from "./domain/model"
 import type { WorkspaceChangeAuthorization } from "./sync/workspaceChangeProofStore"
@@ -124,6 +123,7 @@ export async function persistDeltaCommand(base: Automerge.Doc<WorkspaceDocumentV
   if (role === undefined || reviewedChangeHash !== undefined) return
   const frontier = await reusableDeltaAdmission(base, transaction, profile, false)
   if (!frontier) return
+  const { assertLocalCommandTransition } = await import("./sync/localCommandTransition")
   await assertLocalCommandTransition(base, created.newDoc, created.receipt, changeBytes, authorizations, role, profile)
   const delta = await prepareWorkspaceDelta(frontier, { receipt: created.receipt, changeBytes, proof: created.proof,
     authorizations, role, title: created.newDoc.title, archivedAt: created.newDoc.archivedAt ?? null })

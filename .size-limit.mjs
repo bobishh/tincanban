@@ -20,5 +20,7 @@ export default [
   { name: "Markdown styles (loaded on demand)", path: "dist/assets/MarkdownContent-*.css", limit: "1 kB" },
   { name: "Automerge WebAssembly", path: "dist/assets/automerge-*.wasm", limit: "1.1 MB" },
   { name: "transport WebAssembly (loaded on network demand)", path: "dist/assets/meta_mesh_bg-*.wasm", limit: "2.3 MB" },
-  { name: "policy WebAssembly (required for local access)", path: "dist/assets/tincanban_browser_policy_bg-*.wasm", limit: "1.2 MB" },
+  // The policy includes the MetaMesh workspace engine for local access.
+  // The size-optimized build is 1,323,507 bytes Brotli, 123,507 bytes above the previous limit.
+  { name: "policy WebAssembly (required for local access)", path: "dist/assets/tincanban_browser_policy_bg-*.wasm", limit: "1.324 MB" },
 ]

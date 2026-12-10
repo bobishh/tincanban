@@ -16,8 +16,10 @@ fi
 
 RUSTC="$(rustup which rustc --toolchain "$toolchain")" \
 CARGO_TARGET_DIR="$target_dir" \
-CARGO_PROFILE_RELEASE_OPT_LEVEL=s \
-CARGO_PROFILE_RELEASE_LTO=thin \
+CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
+CARGO_PROFILE_RELEASE_LTO=fat \
+CARGO_PROFILE_RELEASE_PANIC=abort \
+CARGO_PROFILE_RELEASE_STRIP=symbols \
 CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
   rustup run "$toolchain" cargo build --locked --release --target wasm32-unknown-unknown -p tincanban-browser-policy
 

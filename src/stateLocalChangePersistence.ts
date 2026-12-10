@@ -15,7 +15,6 @@ import { persistDeltaCommand } from "./stateDeltaAdmission"
 import { canReuseAdmittedDocument } from "./sync/localAdmissionReuse"
 import { meshTrace } from "./sync/meshTrace"
 import type { LocalSnapshotCommit, VerifiedMigrationFrontier } from "./sync/workspaceLocalCommit"
-import { advanceWorkspaceEngine } from "./sync/workspaceEngineJournal"
 
 export type WorkspaceWrite = { command: Command } | { reviewChangeHash: string }
 type WorkerWrite = { beforeWrite(): Promise<void>; transactionId: string }
@@ -101,6 +100,7 @@ async function persistNewLocalChange(
   const changeBytes = Automerge.getLastLocalChange(created.newDoc)
   if (!changeBytes) throw new Error("No change produced")
   const authorizations = await prepareLocalChangeAuthorizations(created.newDoc, profile, [created.receipt.changeHash], undefined, base)
+  const { advanceWorkspaceEngine } = await import("./sync/workspaceEngineJournal")
   const workspaceEngine = await advanceWorkspaceEngine(transaction, base, profile, changeBytes, authorizations)
   const command = { receipt: created.receipt, changeBytes, proof: created.proof }
   if (workspaceEngine) {

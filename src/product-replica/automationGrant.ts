@@ -1,6 +1,5 @@
 import type { LocalProfile } from "@meta-uber/mesh-identity"
-import { signScopedAutomationGrant, type AutomationWorkspaceGrantIntent,
-  type ScopedAutomationGrant, type WorkspaceRecordSigner } from "@meta-uber/mesh-workspace"
+import type { AutomationWorkspaceGrantIntent, ScopedAutomationGrant, WorkspaceRecordSigner } from "@meta-uber/mesh-workspace"
 
 export type AutomationGrantScope = {
   version: 1 | 2
@@ -66,6 +65,7 @@ function validBoardScope(scope: AutomationBoardScope): boolean {
 /** Issue one exact scoped grant, with optional application-owned live signing authorization. */
 export async function createAutomationWorkspaceGrant(profile: LocalProfile, intent: AutomationWorkspaceGrantIntent<AutomationGrantScope>,
   signer?: WorkspaceRecordSigner): Promise<ScopedAutomationGrant<AutomationGrantScope>> {
+  const { signScopedAutomationGrant } = await import("@meta-uber/mesh-workspace")
   return signScopedAutomationGrant(profile, { ...intent, scope: parseAutomationGrantScope(intent.scope) }, signer)
 }
 
@@ -73,12 +73,14 @@ export async function createAutomationWorkspaceGrant(profile: LocalProfile, inte
 export async function createStandingAutomationWorkspaceGrant(profile: LocalProfile,
   intent: AutomationWorkspaceGrantIntent<StandingAutomationGrantScope>,
   signer?: WorkspaceRecordSigner): Promise<StandingAutomationWorkspaceGrant> {
+  const { signScopedAutomationGrant } = await import("@meta-uber/mesh-workspace")
   return signScopedAutomationGrant(profile, { ...intent, scope: parseStandingAutomationGrantScope(intent.scope) }, signer)
 }
 
 export async function createAutomationMembershipGrant(profile: LocalProfile,
   intent: AutomationWorkspaceGrantIntent<AutomationMembershipScope>,
   signer?: WorkspaceRecordSigner): Promise<AutomationMembershipGrant> {
+  const { signScopedAutomationGrant } = await import("@meta-uber/mesh-workspace")
   return signScopedAutomationGrant(profile, { ...intent, scope: parseAutomationMembershipScope(intent.scope) }, signer)
 }
 

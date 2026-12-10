@@ -1,6 +1,5 @@
 import { validateMessageContext, type MessageContext } from "./context"
 import { verifyEnvelope, type SignedEnvelope } from "../domain/identityCrypto"
-import { verifyDeviceChain } from "@meta-uber/mesh-workspace"
 import type { DeviceCertificate, WorkspaceGrant } from "../domain/model"
 import type { AutomationMembershipGrant, StandingAutomationWorkspaceGrant } from "../product-replica/automationGrant"
 import type { RustyAutomationOperationEvidence } from "@meta-uber/mesh-replication/rusty-automation-credentials"
@@ -104,6 +103,7 @@ export async function verifyChatRecordSignature(value: unknown, workspaceId: str
   const record = detachedChatRecord(value)
   const payload = validateRecordShape(record, workspaceId)
   validatePayloadText(payload)
+  const { verifyDeviceChain } = await import("@meta-uber/mesh-workspace")
   const key = await verifyDeviceChain({
     personId: payload.personId,
     publicKey: record.publicKey,

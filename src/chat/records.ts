@@ -1,7 +1,7 @@
 import { verifyEnvelope } from "../domain/identityCrypto"
 import type { DeviceCertificate, WorkspaceGrant } from "../domain/model"
 import { peerStore } from "../sync/peerStore"
-import { keyId, verifyDeviceChain, type WorkspaceAuthority } from "../sync/meshRecords"
+import type { WorkspaceAuthority } from "../sync/meshRecords"
 import { canWorkspace } from "../domain/permissions"
 import { parseAutomationGrantScope, parseAutomationMembershipScope,
   type AutomationMembershipGrant, type StandingAutomationWorkspaceGrant } from "../product-replica/automationGrant"
@@ -13,6 +13,7 @@ type ChatGrant = WorkspaceGrant | StandingAutomationWorkspaceGrant | AutomationM
 async function grantSignedBy(grant: ChatGrant, authority: WorkspaceAuthority): Promise<boolean> {
   if (grant.signerKeyId === authority.personId) return verifyEnvelope<ChatGrant["payload"]>(grant, authority.publicKey)
   try {
+    const { verifyDeviceChain } = await import("../sync/meshRecords")
     const certificates = authority.certificates.filter(cert => cert?.payload?.personId === authority.personId)
     const deviceKey = await verifyDeviceChain({ personId: authority.personId, publicKey: authority.publicKey,
       deviceId: grant.signerKeyId, certificates })
@@ -113,6 +114,7 @@ export async function verifyChatRecord(value: unknown, workspaceId: string, owne
   if (!recordAuthority) throw new Error("Invalid workspace authority")
   const storedAuthority = await storedWorkspaceAuthority(grantWorkspaceId)
   const owners = workspaceOwners(storedAuthority, ownerPersonId, recordAuthority)
+  const { keyId } = await import("../sync/meshRecords")
   const authorityPersonId = await keyId(recordAuthority.publicKey)
   const signingOwner = owners.find(owner => owner.personId === authorityPersonId && owner.publicKey === recordAuthority.publicKey)
   if (!signingOwner) throw new Error("Invalid workspace authority")

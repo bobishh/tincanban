@@ -8,7 +8,6 @@ publish = false
 crate-type = ["cdylib"]
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-meta-mesh-core = { workspace = true, features = ["legacy-blob-pairing"] }
 meta-mesh-policy.workspace = true
 meta-mesh-workspace = { workspace = true, features = ["wasm"] }
 tincanban-authority = { path = "../tincanban-authority" }

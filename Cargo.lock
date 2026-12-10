@@ -1166,7 +1166,6 @@ dependencies = [
 name = "tincanban-browser-policy"
 version = "0.1.0"
 dependencies = [
- "meta-mesh-core",
  "meta-mesh-policy",
  "meta-mesh-workspace",
  "tincanban-authority",
