@@ -61,7 +61,8 @@ export function writeReplicaChunksAtomically(storage: ExecutionSqlTransactionPor
   });
 }
 
-export type StoredEventStatus = "pending" | "processing" | "review" | "failed" | "applied";
+export type StoredEventStatus = "pending" | "processing" | "review" | "failed" | "applied" | "completed";
+type CompletedEmail = { kind: "completed"; disposition: "opportunity" | "no_action"; reason: string };
 export type EnqueueSuccess = { eventId: string; status: StoredEventStatus; duplicate: boolean };
 export type EnqueueResult = EnqueueSuccess | { error: "human-check-used" | "idempotency-conflict" };
 
@@ -161,7 +162,7 @@ export class ExecutionCoordinator {
           source_id TEXT NOT NULL,
           body_hash TEXT NOT NULL,
           payload TEXT NOT NULL,
-          status TEXT NOT NULL CHECK (status IN ('pending', 'processing', 'review', 'failed', 'applied')),
+          status TEXT NOT NULL CHECK (status IN ('pending', 'processing', 'review', 'failed', 'applied', 'completed')),
           attempt INTEGER NOT NULL DEFAULT 0,
           claimed_at INTEGER,
           created_at INTEGER NOT NULL,
@@ -169,33 +170,40 @@ export class ExecutionCoordinator {
           result TEXT,
           command_hash TEXT,
           classification_payload TEXT,
+          next_attempt_at INTEGER NOT NULL DEFAULT 0,
           UNIQUE (source, source_id)
         );
         CREATE INDEX IF NOT EXISTS events_queue ON events(status, created_at);
       `);
-      const eventSchema = ctx.storage.sql.exec<{ sql: string }>(
-        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'events'",
-      ).toArray()[0]?.sql ?? "";
-      if (eventSchema && !eventSchema.includes("'applied'")) {
-        ctx.storage.sql.exec("DROP INDEX IF EXISTS events_queue; ALTER TABLE events RENAME TO events_legacy;");
-        ctx.storage.sql.exec(`CREATE TABLE events (
-          event_id TEXT PRIMARY KEY, source TEXT NOT NULL CHECK (source IN ('website', 'email')), source_id TEXT NOT NULL,
-          body_hash TEXT NOT NULL, payload TEXT NOT NULL,
-          status TEXT NOT NULL CHECK (status IN ('pending', 'processing', 'review', 'failed', 'applied')),
-          attempt INTEGER NOT NULL DEFAULT 0, claimed_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-          result TEXT, UNIQUE (source, source_id)
-        );
-        INSERT INTO events (event_id, source, source_id, body_hash, payload, status, attempt, claimed_at, created_at, updated_at, result)
-        SELECT event_id, source, source_id, body_hash, payload, status, attempt, claimed_at, created_at, updated_at, result FROM events_legacy;
-        DROP TABLE events_legacy;
-        CREATE INDEX events_queue ON events(status, created_at);`);
-      }
       const replicaColumns = new Set(ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(automation_replica)").toArray().map(column => column.name));
       if (!replicaColumns.has("state_generation")) ctx.storage.sql.exec("ALTER TABLE automation_replica ADD COLUMN state_generation TEXT");
       const eventColumns = new Set(ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(events)").toArray().map(column => column.name));
       if (!eventColumns.has("next_attempt_at")) ctx.storage.sql.exec("ALTER TABLE events ADD COLUMN next_attempt_at INTEGER NOT NULL DEFAULT 0");
       if (!eventColumns.has("command_hash")) ctx.storage.sql.exec("ALTER TABLE events ADD COLUMN command_hash TEXT");
       if (!eventColumns.has("classification_payload")) ctx.storage.sql.exec("ALTER TABLE events ADD COLUMN classification_payload TEXT");
+      const eventSchema = ctx.storage.sql.exec<{ sql: string }>(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'events'",
+      ).one().sql;
+      if (!eventSchema.includes("'completed'")) {
+        ctx.storage.transactionSync(() => ctx.storage.sql.exec(`
+          DROP INDEX IF EXISTS events_queue;
+          ALTER TABLE events RENAME TO events_legacy;
+          CREATE TABLE events (
+            event_id TEXT PRIMARY KEY, source TEXT NOT NULL CHECK (source IN ('website', 'email')), source_id TEXT NOT NULL,
+            body_hash TEXT NOT NULL, payload TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('pending', 'processing', 'review', 'failed', 'applied', 'completed')),
+            attempt INTEGER NOT NULL DEFAULT 0, claimed_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+            result TEXT, command_hash TEXT, classification_payload TEXT, next_attempt_at INTEGER NOT NULL DEFAULT 0,
+            UNIQUE (source, source_id)
+          );
+          INSERT INTO events (event_id, source, source_id, body_hash, payload, status, attempt, claimed_at, created_at, updated_at,
+            result, command_hash, classification_payload, next_attempt_at)
+          SELECT event_id, source, source_id, body_hash, payload, status, attempt, claimed_at, created_at, updated_at,
+            result, command_hash, classification_payload, next_attempt_at FROM events_legacy;
+          DROP TABLE events_legacy;
+          CREATE INDEX events_queue ON events(status, created_at);
+        `));
+      }
       initializeApplicationBindingStorage(ctx.storage);
       new FreshRequestLedger(ctx.storage, "application_review_requests").initialize();
       new FreshRequestLedger(ctx.storage, "automation_instance_requests").initialize();
@@ -550,7 +558,7 @@ export class ExecutionCoordinator {
     if (!row || row.source !== "email") throw new Error("Saved email event was not found");
     if (readApplicationBinding(this.ctx.storage, eventId)) throw new Error("Bound email requires its signed application-binding retry");
     await guard?.();
-    if (row.status === "applied" || row.status === "processing" || row.status === "pending") {
+    if (row.status === "applied" || row.status === "completed" || row.status === "processing" || row.status === "pending") {
       return { eventId, status: row.status, duplicate: true };
     }
     const now = Date.now();
@@ -1217,6 +1225,7 @@ export class ExecutionCoordinator {
       ...(result ? {
         result: {
           reason: typeof result.reason === "string" ? result.reason : undefined,
+          disposition: typeof result.disposition === "string" ? result.disposition : undefined,
           decision,
           ...(action && typeof action.kind === "string" && typeof action.cardId === "string" ? {
             action: {
@@ -1305,7 +1314,7 @@ export class ExecutionCoordinator {
       classification = result;
       this.ctx.storage.sql.exec("UPDATE events SET result = ? WHERE event_id = ? AND attempt = ?", JSON.stringify(result), row.event_id, attempt);
       const action = await this.applyScopedDecision(row.event_id, event, result, emailCandidates, replica, binding);
-      const applied = action && action.kind !== "review";
+      const applied = action && action.kind !== "review" && action.kind !== "completed";
       this.ctx.storage.transactionSync(() => {
         if (binding && applied && replica) {
           const changeHash = replica.appliedForRuntime(row.event_id)?.changeHash;
@@ -1313,9 +1322,14 @@ export class ExecutionCoordinator {
           appendApplicationBindingAppliedAudit(this.ctx.storage, { bindingId: binding.proof.signed.payload.bindingId,
             eventId: row.event_id, changeHash, createdAt: Date.now() });
         }
-        this.saveResult(row.event_id, applied ? "applied" : "review", attempt,
-          applied ? { ...result, status: "applied", reason: action.message, action }
-            : action?.kind === "review" ? { ...result, reason: action.reason } : result);
+        if (action?.kind === "completed") {
+          this.saveResult(row.event_id, "completed", attempt,
+            { ...result, status: "completed", reason: action.reason, disposition: action.disposition });
+        } else {
+          this.saveResult(row.event_id, applied ? "applied" : "review", attempt,
+            applied ? { ...result, status: "applied", reason: action.message, action }
+              : action?.kind === "review" ? { ...result, reason: action.reason } : result);
+        }
       });
     } catch (error) {
       const retained = classification ?? (row.result ? JSON.parse(row.result) as Record<string, unknown> : {});
@@ -1460,7 +1474,7 @@ export class ExecutionCoordinator {
   private async applyScopedDecision(eventId: string, event: AutomationEvent, result: AutomationPipelineResult,
     emailCandidates: AutomationCandidate[] | undefined, replica: AutomationReplica | null, binding?: ApplicationBindingRecord): Promise<{
     kind: "created-lead" | "moved-application" | "noted-application"; cardId: string; columnId?: string; message: string; bindingId?: string; changeHash?: string; existing?: boolean;
-  } | { kind: "review"; reason: string } | null> {
+  } | { kind: "review"; reason: string } | CompletedEmail | null> {
     const recorded = replica?.appliedForRuntime(eventId);
     if (recorded && replica) {
       if (binding && (recorded.kind === "lead" || recorded.cardId !== binding.proof.signed.payload.cardId)) {
@@ -1477,6 +1491,22 @@ export class ExecutionCoordinator {
     const mailDecision = event.source === "email" && result.decision && "event" in result.decision ? result.decision : undefined;
     const isLeadProposal = leadDecision?.relevance === "yes";
     const isApplicationMove = mailDecision?.event === "applied" || mailDecision?.event === "interview" || mailDecision?.event === "rejection";
+    if (event.source === "email" && !event.message.confirmation && !isApplicationMove) {
+      const choice = mailDecision?.distributions.application_event.choice;
+      if (choice === "new_opportunity") {
+        const title = event.message.subject.replace(/\s+/g, " ").trim().slice(0, 250);
+        const posting = result.extraction;
+        const reason = posting
+          ? `New job opportunity: ${posting.company} — ${posting.role}\n${posting.finalUrl}`
+          : `Possible job opportunity: ${title || "See the retained email"}`;
+        return { kind: "completed", disposition: "opportunity", reason };
+      }
+      if (choice !== "unrelated" && choice !== "uncertain" && mailDecision && replica) {
+        return this.recordEmailNote(eventId, event, result, replica);
+      }
+      return { kind: "completed", disposition: "no_action", reason: choice === "unrelated"
+        ? "Email is unrelated to a job application" : "Email contains no confirmed application update" };
+    }
     if (!isLeadProposal && !isApplicationMove) return this.recordEmailNote(eventId, event, result, replica);
     if (isApplicationMove && !emailCandidates) return { kind: "review", reason: "No admitted workspace is available to match this email" };
     if (isLeadProposal) {
@@ -1590,16 +1620,13 @@ export class ExecutionCoordinator {
   private async recordEmailNote(eventId: string, event: AutomationEvent, result: AutomationPipelineResult,
     replica: AutomationReplica | null, boundCardId?: string): Promise<{
       kind: "noted-application"; cardId: string; message: string; changeHash?: string;
-    } | { kind: "review"; reason: string } | null> {
+  } | { kind: "review"; reason: string } | CompletedEmail | null> {
     if (event.source !== "email" || event.message.confirmation || !replica || !result.decision || !("event" in result.decision)) return null;
-    const choice = result.decision.distributions.application_event;
-    const probabilities = Object.values(choice.probabilities).sort((left, right) => right - left);
-    if (["unrelated", "uncertain"].includes(choice.choice) || probabilities[0]! < 0.7 || probabilities[0]! - probabilities[1]! < 0.2) return null;
     await replica.sync();
     if (replica.controlForRuntime().state !== "active" || !replica.allowsSource("email")) return null;
     const match = boundCardId ? { kind: "matched" as const, cardId: boundCardId }
       : correlateApplication(event.message, replica.candidates());
-    if (match.kind !== "matched") return { kind: "review", reason: match.reason };
+    if (match.kind !== "matched") return { kind: "completed", disposition: "no_action", reason: match.reason };
     const note = await replica.appendEmailNote(eventId, match.cardId, event.message);
     if ("review" in note) return { kind: "review", reason: note.review };
     await replica.sync();

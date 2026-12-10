@@ -69,6 +69,25 @@ test("Given an admitted existing card, when discovery deduplicates without a wri
   assert.equal(result.commands[0]?.storageReceipt, undefined);
 });
 
+test("Given a retained email outcome, when the reaction finishes without a board write, then preserve its decision and reason", async () => {
+  const source = `export default async (_input, participant) => participant.enqueueItemCommand({})`;
+  const request = { ...input, source, sourceDigest: createHash("sha256").update(source).digest("hex") };
+  for (const [status, reason, disposition] of [
+    ["completed", "New job opportunity: Platform Engineer", "opportunity"],
+    ["review", "Message thread references multiple applications", undefined],
+  ] as const) {
+    const result = await runReaction(request, stubParticipant({
+      async enqueueItemCommand() { return { status }; },
+      async getItemCommandResult() { return { status, result: { reason, disposition } }; },
+    }));
+    assert.equal(result.status, status);
+    assert.equal(result.commands[0]?.status, status);
+    assert.equal(result.commands[0]?.reason, reason);
+    assert.equal(result.commands[0]?.disposition, disposition);
+    assert.equal(result.commands[0]?.storageReceipt, undefined);
+  }
+});
+
 test("Given an enqueued command without its durable receipt, when the reaction returns, then result stays pending", async () => {
   const participant = stubParticipant({
     async enqueueItemCommand() { return { commandId: "command-1", status: "pending" }; },
