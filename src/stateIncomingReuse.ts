@@ -12,7 +12,8 @@ const maximumBytes = 32 * 1024 * 1024
 /** Only successfully committed, privately copied packets can authorize a no-op. */
 export async function reuseIncomingPacket(id: string, packet: IncomingPacket, transaction: WorkspaceTransactionContext, profile?: LocalProfile) {
   const entry = recentIncomingPackets.get(id)
-  if (!entry || entry.policy !== admissionPolicy() || entry.baselineId !== transaction.capturedBaselineId || !equalIncomingPacket(entry, packet)) return false
+  if (!entry || entry.policy !== admissionPolicy() || entry.baselineId !== transaction.capturedBaselineId ||
+      entry.bytes.length !== packet.bytes.length) return false
   const context = await localWorkspaceAdmissionAuthority(entry.root, profile)
   if (context.fingerprint !== entry.authority) return false
   const revision = transaction.capturedRevision ?? undefined
@@ -21,9 +22,9 @@ export async function reuseIncomingPacket(id: string, packet: IncomingPacket, tr
     const frontier = await transaction.readDeltaFrontier()
     if (!sameAdmittedGeneration(entry, frontier)) return false
   }
-  if ((await localWorkspaceAdmissionAuthority(entry.root, profile)).fingerprint !== context.fingerprint ||
-    transaction.capturedRevision !== revision || !equalIncomingPacket(entry, packet)) return false
-  return true
+  // Compare caller-owned bytes and proofs after the last asynchronous check.
+  const current = await localWorkspaceAdmissionAuthority(entry.root, profile)
+  return current.fingerprint === entry.authority && transaction.capturedRevision === revision && equalIncomingPacket(entry, packet)
 }
 
 function sameAdmittedGeneration(entry: IncomingPacketEntry, frontier: Awaited<ReturnType<WorkspaceStorage["readDeltaFrontier"]>>) {

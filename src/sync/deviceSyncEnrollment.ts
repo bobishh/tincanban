@@ -14,7 +14,7 @@ import { fromBase64Url, type LocalProfile } from "../domain/identity"
 import { createPeerHistoryObjectReader, workspaceSet, type PeerHistoryObjectReader } from "./workspaceSet"
 import { createEnrollmentHistoryReader } from "./enrollmentHistoryReader"
 import { createEnrollmentHistoryAuthorizationGuard } from "./enrollmentHistoryAuthorization"
-import { acknowledgeEnrollmentDecline, awaitEnrollmentAcknowledgement, awaitEnrollmentDeclineAcknowledgement,
+import { acknowledgeEnrolledWorkspaces, acknowledgeEnrollmentDecline, awaitEnrollmentDeclineAcknowledgement,
   enrollmentDecline, rejectEnrollment, sendEnrollmentHandoffConfirmation, sendEnrollmentRejection } from "./enrollmentAcknowledgement"
 export { sendEnrollmentRejection } from "./enrollmentAcknowledgement"
 import { peerStore } from "./peerStore"
@@ -347,13 +347,15 @@ async function approveEnrollment(
     readWorkspaces: ids => peerStore.readWorkspaceAuthorization(ids) })
   const acknowledgementHistory = createEnrollmentHistoryReader(store, ids, guest.deviceId, historyGuard)
   await historyGuard()
+  // The signed invitation already carries the full authority catalog.
+  const snapshot = await replica.snapshot(undefined, false)
   const payload = await enrollmentPayload(invite, profile, result.certificate, root, workspaces, active,
-    await context.durableMesh!.invitationPayload(ids), transfer.grants, await replica.snapshot())
+    await context.durableMesh!.invitationPayload(ids), transfer.grants, snapshot)
   await historyGuard()
   await stream.send(encodePairingFrame("enroll-approved", secret, payload))
   await stream.closeSend()
   await completeEnrollmentApproval(connection, replica, guest.deviceId, secret, historyGuard, acknowledgementHistory,
-    "The new device rejected enrollment")
+    "The new device rejected enrollment", snapshot)
   context.state.step.value = "enroll-host-done"
 }
 
@@ -463,18 +465,23 @@ async function receiveEnrollmentApproval(context: EnrollmentContext, run: number
   let ids: string[]
   let replica: ReturnType<typeof workspaceSet>
   let snapshot: Uint8Array
+  let firstCopy: Uint8Array | undefined
   let historyReader: PeerHistoryObjectReader
   let enrolled: Awaited<ReturnType<typeof installEnrollment>>
   try {
     prepared = await traceEnrollmentOperation(invite, "guest.preflight", () => preflightEnrollment(response, invite, profile))
     ids = prepared.payload.workspaces.map(item => item.id)
     replica = workspaceSet(context.meshWorkspaceStore ?? context.workspaceStore!, prepared.payload.workspaces)
-    snapshot = await replica.resolveProofs(fromBase64Url(prepared.payload.snapshot), connection, invite.secret)
+    const offered = fromBase64Url(prepared.payload.snapshot)
+    snapshot = await replica.resolveProofs(offered, connection, invite.secret)
     const scopes = await context.durableMesh!.validateInvitation(prepared.payload.meshWorkspaces, ids, prepared.profile, prepared.payload.grants)
     historyReader = createPeerHistoryObjectReader(connection, () => {
       if (!isCurrent(context, run)) throw new Error("Device enrollment was cancelled")
     }, scopes)
     await traceEnrollmentOperation(invite, "guest.validate-workspaces", () => replica.validate(snapshot, historyReader))
+    if ((await Promise.all(ids.map(id => defaultStorage.readWorkspaceRevision(id)))).every(revision => revision === undefined)) {
+      firstCopy = offered
+    }
     enrolled = await traceEnrollmentOperation(invite, "guest.activate-identity", diagnosticContext =>
       installEnrollment(response, invite, profile, context.state.replacementPersonId.value, () => {
         if (!isCurrent(context, run)) throw new Error("Device enrollment was cancelled")
@@ -489,10 +496,7 @@ async function receiveEnrollmentApproval(context: EnrollmentContext, run: number
   const ownerIds = enrolled.meshWorkspaces.filter(item => item.ownerPersonId === enrolled.profile.identity.personId).map(item => item.workspaceId)
   await context.durableMesh!.ensureOwnerWorkspaces(ownerIds, node.endpointId, enrolled.profile)
   await context.workspaceStore!.activate(enrolled.activeWorkspaceId)
-  const ack = await connection.openStream()
-  await ack.send(encodePairingFrame("enroll-ack", invite.secret, await replica.snapshot()))
-  await ack.closeSend()
-  await awaitEnrollmentAcknowledgement(connection, ack, replica, invite.secret, () => {
+  await acknowledgeEnrolledWorkspaces(connection, replica, invite.secret, firstCopy ?? await replica.snapshot(), () => {
     if (!isCurrent(context, run)) throw new Error("Device enrollment was cancelled")
   })
   await context.handoffNode("Enrollment finished")

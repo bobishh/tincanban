@@ -1,6 +1,7 @@
 import { decodeBlindBytes, downloadRustyObject, inventoryRustyObjects, uploadRustyObject } from "@meta-uber/mesh-replication"
 import { createBlobStreamVerifier } from "@meta-uber/mesh-blob/stream"
 import { readStoredAttachmentRange } from "../attachments"
+import type { LocalProfile } from "../domain/identity"
 import type { useTincanban } from "../state"
 import { defaultStorage } from "../storage"
 import type { BlindReplicaConfig } from "../product-replica"
@@ -20,13 +21,29 @@ import { createAttachmentAccessGuard } from "./attachmentAccess"
 import { readRustyWorkspaceBlob } from "./rustyWorkspaceBlob"
 import { assertWorkspaceReplicaPurpose } from "./replicaPurpose"
 import { listWorkspaceAttachments } from "./workspaceAttachments"
+import { createWorkspaceMirrorCompaction } from "./workspaceMirrorCompaction"
 
-function observeMirrorDownload(onDownload: () => void) {
+function observeMirrorDownload(onDownload: () => void, onInventory: (inventory: Awaited<ReturnType<typeof inventoryRustyObjects>>) => void) {
   const download: typeof downloadRustyObject = (access, id, fetcher) => {
     onDownload()
     return downloadRustyObject(access, id, fetcher)
   }
-  return { inventory: inventoryRustyObjects, download, upload: uploadRustyObject }
+  const inventory: typeof inventoryRustyObjects = async (...args) => {
+    const result = await inventoryRustyObjects(...args)
+    onInventory(result)
+    return result
+  }
+  return { inventory, download, upload: uploadRustyObject }
+}
+
+function mirrorReadObservations() {
+  let inventory: Awaited<ReturnType<typeof inventoryRustyObjects>> | undefined
+  let read: ((observation: BoardReplicaRead) => void) | undefined
+  return {
+    objects: observeMirrorDownload(() => read?.({ phase: "catching-up" }), result => { inventory = result }),
+    report: (observe: typeof read) => { read = observe },
+    inventory: () => inventory,
+  }
 }
 
 function mirrorKeyHistory(config: BlindReplicaConfig) {
@@ -37,14 +54,19 @@ function mirrorKeyHistory(config: BlindReplicaConfig) {
   }
 }
 
+async function mirrorAuthority(workspace: string, config: BlindReplicaConfig, profile: LocalProfile, guard: () => void) {
+  return await peerStore.getWorkspaceAuthority(workspace) ?? await peerStore.getWorkspaceCredential(workspace) ??
+    await ensureOwnedRustyWorkspaceAuthority(config, profile, guard)
+}
+
 export async function createWorkspaceMirrorReplica(app: ReturnType<typeof useTincanban>,
   config: BlindReplicaConfig, guard: () => void, reportCoverage?: (status: AttachmentCoverageStatus[]) => void) {
   assertWorkspaceReplicaPurpose(config)
   guard()
   const profile = app.getCurrentProfile()
   if (!profile) throw new Error("Identity unavailable during Rusty replication")
-  const owner = profile.identity.personId
-  const workspace = config.workspaceId
+  const { identity: { personId: owner } } = profile
+  const { workspaceId: workspace } = config
   const binding = privateReplicaConfigurationKey(config)
   const ensureCurrent = async () => {
     guard()
@@ -57,19 +79,18 @@ export async function createWorkspaceMirrorReplica(app: ReturnType<typeof useTin
     guard()
   }
   await ensureCurrent()
-  let ownerAuthority = await peerStore.getWorkspaceAuthority(workspace) ?? await peerStore.getWorkspaceCredential(workspace)
-  if (!ownerAuthority) ownerAuthority = await ensureOwnedRustyWorkspaceAuthority(config, profile, guard) ?? null
+  const ownerAuthority = await mirrorAuthority(workspace, config, profile, guard)
   guard()
   if (!ownerAuthority) throw new Error("Workspace authority is unavailable")
   const fetcher = workspaceRustyFetcher(config, profile, ensureCurrent)
-  let observeRead: ((observation: BoardReplicaRead) => void) | undefined
+  const reads = mirrorReadObservations()
   const opened = await openBrowserWorkspaceEngine({
     workspace, profile,
     genesisOwner: ownerAuthority.genesisOwnerPersonId ?? ownerAuthority.ownerPersonId,
     restore: true,
     archiveAuthority: ownerAuthority.scopeAuthoritySnapshot,
     mirror: { scopeId: config.scopeId, keyEpoch: config.keyEpoch, key: Array.from(decodeBlindBytes(config.contentKey)), history: mirrorKeyHistory(config) },
-    rusty: { access: config, fetch: fetcher, objects: observeMirrorDownload(() => observeRead?.({ phase: "catching-up" })) },
+    rusty: { access: config, fetch: fetcher, objects: reads.objects },
     assertActive: guard,
     connect: async () => { throw new Error("Peer routes are managed by the Iroh host") },
     handshake: () => undefined,
@@ -77,6 +98,7 @@ export async function createWorkspaceMirrorReplica(app: ReturnType<typeof useTin
   })
   if (!opened) throw new Error("Workspace checkpoint is unavailable for Rusty replication")
   const runtime = opened
+  const compactMirror = createWorkspaceMirrorCompaction(app, config, profile, fetcher, ensureCurrent)
   const readAttachments = async () => {
     if (typeof window === "undefined") return await app.withWorkspaceDoc(workspace, listWorkspaceAttachments) ?? []
     return await readStoredWorkspaceAttachments(workspace) ?? []
@@ -137,14 +159,15 @@ export async function createWorkspaceMirrorReplica(app: ReturnType<typeof useTin
         archiveBackup.start()
       }
       try {
-        observeRead = reportRead
+        reads.report(reportRead)
         const result = await runtime.syncMirror(send)
         await ensureCurrent()
+        if (result.complete && send) await compactMirror(reads.inventory())
         if (send) unavailableBlobs = result.unavailableBlobs
-        observeRead?.(result.checked ? { phase: "checked", checkedAt: Date.now() } : { phase: "catching-up" })
+        reportRead?.(result.checked ? { phase: "checked", checkedAt: Date.now() } : { phase: "catching-up" })
         return result.complete
       } finally {
-        observeRead = undefined
+        reads.report(undefined)
         refreshCoverage()
       }
     })

@@ -274,8 +274,6 @@ export async function persistVerifiedOwnerReconnect(input: {
     const history = workspaceHistoryReader(input.history)
     await replica.validate(snapshot, history)
     await input.ensureCurrent()
-    await replica.receive(snapshot, true, history)
-    await input.ensureCurrent()
     const currentAuthority = await peerStore.getWorkspaceAuthority(workspaceId)
     const { authority } = recoveryProjectionAccess({
       authority: verified.workspaceAuthority.authority as WorkspaceWriteAuthorityEvidence,
@@ -293,6 +291,9 @@ export async function persistVerifiedOwnerReconnect(input: {
         throw new Error("The board owner changed during reconnect; use its current owner Identity")
       }
     }))
+    await input.ensureCurrent()
+    // The signed journal bootstrap needs the verified owner authority on this device.
+    await replica.receive(snapshot, true, history)
     await input.ensureCurrent()
     await input.mesh.receiveInvitation([verified.meshEnvelope], [workspaceId], profile, [])
     await input.ensureCurrent()

@@ -79,6 +79,11 @@ test.describe("Rusty-only archived history", () => {
 
       replacement = await startRustyService({}, baseURL!)
       const replacementOrigin = replacement.origin
+      await sender.getByRole("button", { name: "Sync", exact: true }).click()
+      const oldMirror = sender.getByRole("region", { name: "Rusty", exact: true })
+      await oldMirror.getByRole("button", { name: "Disconnect this board", exact: true }).click()
+      await expect(oldMirror.getByText("Not connected", { exact: true })).toBeVisible({ timeout: 30_000 })
+      await sender.getByRole("dialog", { name: "Device sync" }).getByRole("button", { name: "Close", exact: true }).click()
       await connectFixtureBoard(sender, replacementOrigin)
       await expect.poll(() => historyFixtureGenerations(sender, board.workspaceId, replacementOrigin, true), { timeout: 90_000 }).toBe(2)
       expect(await sender.evaluate(() => sessionStorage.getItem("rusty-history-backup-worker"))).toBe("used")
@@ -129,18 +134,24 @@ async function historyFixtureGenerations(page: Page, workspaceId: string, origin
   return page.evaluate(async ({ workspaceId, origin, requireUpload }) => {
     const { useTincanban } = await import("/src/test/stateFixture.ts")
     const { defaultStorage } = await import("/src/storage.ts")
-    const { getReplicaConfigurations, getPrivateReplicaProgress } = await import("/src/sync/privateReplicaRepository.ts")
+    const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
     const { createPeerHistoryBackupRepository } = await import("/src/sync/peerHistoryBackupRepository.ts")
-    const owner = useTincanban().getCurrentProfile()!.identity.personId
+    const app = useTincanban()
+    const owner = app.getCurrentProfile()!.identity.personId
     const config = (await getReplicaConfigurations(owner)).find(item => item.workspaceId === workspaceId && item.origin === origin)
     const baselineId = await defaultStorage.readWorkspaceBaselineId(workspaceId)
     if (!config || !baselineId) return 0
+    if (!requireUpload) {
+      const { createReceivedHistoryBaselineRepository } = await import("/src/sync/receivedHistoryBaselineRepository.ts")
+      const repository = createReceivedHistoryBaselineRepository(workspaceId, () => {})
+      const records = await repository.readArchiveRecords()
+      return records.filter(record => record.state === "active" && record.peerProofs).length
+    }
     const backup = await createPeerHistoryBackupRepository(owner, config, () => {}).read(baselineId)
     if (!backup) return 0
-    if (requireUpload) {
-      const revision = (await getPrivateReplicaProgress(owner, config)).uploadedRevision
-      if (!revision?.includes(backup.entries[0]!.root.root.ciphertextId)) return 0
-    }
+    const { createWorkspaceMirrorReplica } = await import("/src/sync/workspaceMirrorReplica.ts")
+    const mirror = await createWorkspaceMirrorReplica(app, config, () => {})
+    await mirror.flushCurrentSnapshot()
     return backup.entries.length
   }, { workspaceId, origin, requireUpload })
 }
@@ -514,40 +525,44 @@ test("Given an owned board, address-only Rusty connects once and removal waits f
     const object = JSON.parse(await readFile(join(directory, "scopes", scope!, "objects", files[0]!), "utf8"))
     expect(Object.keys(object.object).sort()).toEqual(["ciphertext", "keyEpoch", "nonce", "scopeId", "version"])
     expect(JSON.stringify(object)).not.toContain("Preserved Jobs")
-    // Given eight encrypted, signed snapshots, owner polling replaces their retained prefix once.
+    // Queue distinct SDK snapshots above the compaction threshold before owner polling resumes.
     await page.evaluate(async origin => {
-      const { bootstrapIdentity } = await import("/src/domain/identity.ts")
+      const { useTincanban } = await import("/src/test/stateFixture.ts")
       const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
-      const { decryptBlindObject, decodeBlindBytes, encryptBlindObject } = await import("/@id/@meta-uber/mesh-replication/rusty-replica")
-      const { inventoryBlindObjects, downloadBlindObject, uploadBlindObject } = await import("/src/sync/blindClient.ts")
-      const profile = await bootstrapIdentity()
+      const { captureWorkspaceMirrorSnapshot } = await import("/src/sync/browserWorkspaceEngine.ts")
+      const { withPrivateReplicaOperation } = await import("/src/sync/privateReplicaOperation.ts")
+      const { inventoryBlindObjects, uploadBlindObject } = await import("/src/sync/blindClient.ts")
+      const app = useTincanban()
+      const profile = app.getCurrentProfile()!
       const configs = await getReplicaConfigurations(profile.identity.personId)
       const config = configs.find(value => value.origin === origin)
       if (!config) throw new Error("Rusty workspace access missing")
-      const inventory = await inventoryBlindObjects(config, 0)
-      const stored = await downloadBlindObject(config, inventory.objects[0]!.objectId)
-      const plaintext = await decryptBlindObject(stored, config.scopeId, config.keyEpoch, decodeBlindBytes(config.contentKey))
-      for (let copy = 1; copy < 8; copy++) await uploadBlindObject(config, await encryptBlindObject(config.scopeId, config.keyEpoch, decodeBlindBytes(config.contentKey), plaintext))
+      await withPrivateReplicaOperation(profile.identity.personId, config, async () => {
+        let sequence = (await inventoryBlindObjects(config, 0)).cursor
+        for (let copy = 1; copy < 8; copy++) {
+          await app.executeCommandAsync({ kind: "renameWorkspace", title: `Preserved Jobs ${copy}` })
+          const snapshot = await captureWorkspaceMirrorSnapshot(config.workspaceId, config.scopeId)
+          if (!snapshot) throw new Error("Expected an admitted SDK snapshot")
+          sequence = (await uploadBlindObject(config, snapshot, crypto.randomUUID(), sequence)).payload.sequence
+        }
+        await app.executeCommandAsync({ kind: "renameWorkspace", title: "Preserved Jobs" })
+      })
     }, origin)
     await syncButton.click()
-    await expect(syncButton).toBeEnabled()
     await expect(panel.locator(".rusty-connections .rusty-connection").first().getByText("Synced", { exact: true }))
       .toBeVisible({ timeout: 30_000 })
-    expect(await readdir(join(directory, "scopes", scope!, "objects"))).toHaveLength(1)
+    await expect(syncButton).toBeEnabled()
+    await expect.poll(() => readdir(join(directory, "scopes", scope!, "objects"))).toHaveLength(1)
     const descriptor = await (await page.request.get(`${origin}/.well-known/mesh-lighthouse`)).json()
     expect(descriptor.capabilities.snapshotCheckpoints.version).toBe(1)
     // A reloaded client behind the compacted prefix admits the replacement through the native path.
     await page.evaluate(async ({ origin, scope }) => {
-      const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-      const { updateLocal } = await import("/src/localDb.ts")
-      const profile = await bootstrapIdentity()
-      const key = `tincanban.private-replica-state.v2.${profile.identity.personId}`
-      await updateLocal(key, raw => {
-        if (!raw) throw new Error("Private replica repository missing")
-        const state = JSON.parse(raw) as { progress: Record<string, unknown> }
-        // Simulate this workspace's fresh local cursor without changing portable preferences or other scopes.
-        delete state.progress[`${origin}/${scope}`]
-        return JSON.stringify(state)
+      const { useTincanban } = await import("/src/test/stateFixture.ts")
+      const { detachBrowserWorkspaceMirror } = await import("/src/sync/browserWorkspaceEngine.ts")
+      const app = useTincanban()
+      const workspace = app.activeWorkspace.id
+      await detachBrowserWorkspaceMirror(workspace, scope!, () => {
+        if (app.activeWorkspace.id !== workspace) throw new Error("Workspace changed")
       })
     }, { origin, scope })
     await page.reload()

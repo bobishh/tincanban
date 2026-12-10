@@ -7,6 +7,7 @@ import { meshIngressBudgetProfile } from "../iroh"
 import { defaultStorage } from "../storage"
 import { decodeWorkspaceBlobProof, encodeWorkspaceBlobProof, prepareWorkspaceBlobOutboard } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { blobRequestSigning } from "./blobRequestSigning"
+import { meshTrace } from "./meshTrace"
 import { readDurableMeshTransferAuthority } from "./durableMeshTransferAuthority"
 import type { WorkspaceMemberBundle } from "./meshRecords"
 import { isNativeKeeperRoute } from "./nativeKeeperRoute"
@@ -33,7 +34,35 @@ export type WorkspacePeerRoute = {
 
 const capabilities = ["iroh-gossip-v1", "automerge-sync-v1", "device-revocation-v1"]
 
+/** Journal sends use one request and one durable acknowledgement per connection. */
+async function openJournalStream(node: SyncNode, endpoint: string, ensureCurrent: () => void, done: () => void): Promise<DuplexStream> {
+  const dial = node.dialRelay ?? node.dial
+  const connection = meshNetworkConnection(await dial.call(node, endpoint), meshIngressBudgetProfile())
+  const close = () => connection.close().catch(() => undefined).finally(done)
+  try {
+    ensureCurrent()
+    if (connection.remoteEndpointId !== endpoint) throw new Error("Workspace peer endpoint mismatch")
+    const stream = await connection.openStream()
+    ensureCurrent()
+    return {
+      ...stream,
+      async readRaw(...args) {
+        try { return await stream.readRaw!(...args) }
+        finally { void close() }
+      },
+      async reset() {
+        try { await stream.reset?.() }
+        finally { void close() }
+      },
+    }
+  } catch (error) {
+    await close()
+    throw error
+  }
+}
+
 export class WorkspacePeerHost {
+  private readonly journalSends = new Map<string, Promise<void>>()
   private readonly copies = new Map<string, {
     runtime: BrowserWorkspaceRuntime<WorkspaceDocumentV2>
     refreshRoutes(): Promise<void>
@@ -60,11 +89,12 @@ export class WorkspacePeerHost {
     const runtime = await openBrowserWorkspaceEngine({
       workspace, profile, genesisOwner: credential.genesisOwnerPersonId ?? credential.ownerPersonId,
       assertActive, handshake: () => handshake,
-      connect: async endpoint => {
-        const route = await findRoute(endpoint)
-        const dial = route && isNativeKeeperRoute(route) ? node.dialRelay ?? node.dial : node.dial
-        return meshNetworkConnection(await dial.call(node, endpoint), meshIngressBudgetProfile())
-      },
+      connect: async endpoint => ({
+        remoteEndpointId: endpoint,
+        openStream: () => this.openJournalPeer(node, endpoint, assertActive),
+        async acceptStream() { throw new Error("A journal sender cannot accept streams") },
+        async close() {},
+      }),
       peerBlobs: blob ? {
         proofs: { decodeWorkspaceBlobProof, encodeWorkspaceBlobProof, prepareWorkspaceBlobOutboard },
         connect: async endpoint => {
@@ -86,7 +116,11 @@ export class WorkspacePeerHost {
       notify: () => {
         void import("../statePersistence").then(({ reconcile }) => reconcile(defaultStorage, true, workspace)).catch(report)
       },
-      onError: report,
+      onError: error => {
+        meshTrace("workspace.journal.peer.failed", { workspaceId: workspace,
+          reason: error instanceof Error ? error.message : String(error) }, "warn")
+        report(error)
+      },
     })
     if (!runtime) return
     assertActive()
@@ -112,6 +146,19 @@ export class WorkspacePeerHost {
     await refreshRoutes().catch(report)
     assertActive()
     runtime.start()
+  }
+
+  private async openJournalPeer(node: SyncNode, endpoint: string, ensureCurrent: () => void) {
+    while (this.journalSends.has(endpoint)) await this.journalSends.get(endpoint)
+    ensureCurrent()
+    const { promise, resolve } = Promise.withResolvers<void>()
+    this.journalSends.set(endpoint, promise)
+    const done = () => {
+      if (this.journalSends.get(endpoint) === promise) this.journalSends.delete(endpoint)
+      resolve()
+    }
+    try { return await openJournalStream(node, endpoint, ensureCurrent, done) }
+    catch (error) { done(); throw error }
   }
 
   async accept(connection: SyncConnection, signal: AbortSignal | undefined,

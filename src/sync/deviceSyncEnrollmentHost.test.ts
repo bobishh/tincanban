@@ -67,6 +67,22 @@ describe("enrollment history transport recovery", () => {
     expect(ack.send).toHaveBeenCalledWith(encodePairingFrame("enroll-complete", secret, new Uint8Array()))
   })
 
+  it("acknowledges an exact first-copy echo without importing the owner’s own workspace snapshot", async () => {
+    const secret = "first-copy-secret"
+    const offered = new Uint8Array([1, 2, 3])
+    const incoming = (frame: Uint8Array) => ({ ...stream(async () => frame), readPairingOrRawPrefix: async () => frame })
+    const ack = incoming(encodePairingFrame("enroll-ack", secret, offered))
+    const acceptStream = vi.fn().mockResolvedValueOnce(ack)
+      .mockResolvedValueOnce(incoming(encodePairingFrame("mesh-handoff-confirmed", secret, new Uint8Array())))
+    const replica = { servePeerHistoryBaselineRead: async () => false, servePeerHistoryDocumentRead: async () => false,
+      servePeerHistoryObjectRead: async () => false, serveProofPage: async () => false,
+      resolveProofs: async (bytes: Uint8Array) => bytes, receive: vi.fn(async () => {}) }
+    const connection = { acceptStream, openStream: vi.fn(), close: vi.fn() }
+    await completeEnrollmentApproval(connection, replica as never, "phone-device", secret, async () => {}, {} as never, "Rejected", offered)
+    expect(replica.receive).not.toHaveBeenCalled()
+    expect(ack.send).toHaveBeenCalledWith(encodePairingFrame("enroll-complete", secret, new Uint8Array()))
+  })
+
   it.each(["reply", "request header"])("Given an approved enrollment, when one history %s stream is reset, then serve its fresh retry and finish acknowledgement on the same connection", async failureStage => {
     const secret = "history-retry-secret"
     const history = new TextEncoder().encode(`tincanban-peer-history-v1\n${JSON.stringify({ version: 1,

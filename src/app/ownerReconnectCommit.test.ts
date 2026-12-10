@@ -80,7 +80,7 @@ async function fixture() {
 test("Given only a participant copy and a verified owner reconnect, when activation fails and retries, then persist owner authority before publishing and acknowledge only the successful activation", async () => {
   const { input, control } = await fixture()
   await expect(persistVerifiedOwnerReconnect(input)).rejects.toThrow("Activation interrupted")
-  expect(state.order).toEqual(["mesh-validate", "validate", "receive", "authority", "mesh-install", "catalog", "config", "activate"])
+  expect(state.order).toEqual(["mesh-validate", "validate", "authority", "receive", "mesh-install", "catalog", "config", "activate"])
   control.failActivation = false
   await expect(persistVerifiedOwnerReconnect(input)).resolves.toBeUndefined()
   const afterSuccess = [...state.order]
@@ -94,7 +94,7 @@ test("Given a newer owner is retained by the durable authority merge, when recon
   state.mergedAuthority = { version: 1, workspaceId: input.workspaceId, ownerPersonId: newer.identity.personId,
     ownerPublicKey: newer.identity.publicKey, ownerCertificates: [newer.certificate], epoch: 2, updatedAt: new Date().toISOString() }
   await expect(persistVerifiedOwnerReconnect(input)).rejects.toThrow("The board owner changed during reconnect")
-  expect(state.order).toEqual(["mesh-validate", "validate", "receive", "authority"])
+  expect(state.order).toEqual(["mesh-validate", "validate", "authority"])
 })
 
 test("Given a verified board copy without Rusty, when its current owner reconnects, then preserve authority and activate without creating storage configuration", async () => {
@@ -102,7 +102,7 @@ test("Given a verified board copy without Rusty, when its current owner reconnec
   control.failActivation = false
   delete (input.verified as Partial<VerifiedOwnerReconnectWorkspace>).replicaConfig
   await expect(persistVerifiedOwnerReconnect(input)).resolves.toBeUndefined()
-  expect(state.order).toEqual(["mesh-validate", "validate", "receive", "authority", "mesh-install", "catalog", "activate"])
+  expect(state.order).toEqual(["mesh-validate", "validate", "authority", "receive", "mesh-install", "catalog", "activate"])
 })
 
 test("Given a verified reconnect carrying obsolete storage access, when the owner accepts, then restore the board without installing that connection", async () => {
@@ -111,7 +111,7 @@ test("Given a verified reconnect carrying obsolete storage access, when the owne
   input.verified.ownerStorageProof!.authorization.payload.version = 1
 
   await expect(persistVerifiedOwnerReconnect(input)).resolves.toBeUndefined()
-  expect(state.order).toEqual(["mesh-validate", "validate", "receive", "authority", "mesh-install", "catalog", "activate"])
+  expect(state.order).toEqual(["mesh-validate", "validate", "authority", "receive", "mesh-install", "catalog", "activate"])
 })
 
 test("Given a mesh envelope rejected by invitation admission, when an owner reconnect commits, then leave board and catalog untouched", async () => {

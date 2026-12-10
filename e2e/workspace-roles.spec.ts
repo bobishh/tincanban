@@ -248,14 +248,15 @@ test("Given snapshot preparation fails, when an editor is approved, then guest s
   } finally { await context.close() }
 })
 
-test("Given the first peer-history module request fails after approval, when the same guest retries, then the saved editor membership receives the workspace", async ({ page, browser }, testInfo) => {
+test("Given the first journal module request fails after approval, when the same guest retries, then the saved editor membership receives the workspace", async ({ page, browser }, testInfo) => {
   test.setTimeout(90_000)
   let moduleRequests = 0
   let failedModuleRequests = 0
   let failNextModuleRequest = false
   let firstModuleFailure!: () => void
   const failedModule = new Promise<void>(resolve => { firstModuleFailure = resolve })
-  await page.route(/\/src\/sync\/workspacePeerHistorySource\.ts(?:\?.*)?$/, async route => {
+  const context = await browser.newContext()
+  await context.route(/\/src\/sync\/workspaceJoinReplica\.ts(?:\?.*)?$/, async route => {
     moduleRequests++
     if (failNextModuleRequest) {
       failNextModuleRequest = false
@@ -279,7 +280,6 @@ test("Given the first peer-history module request fails after approval, when the
   await host.getByRole("button", { name: "Add someone" }).click()
   await host.getByRole("button", { name: "Generate link" }).click()
   const invitation = await host.getByLabel("Pairing link").inputValue()
-  const context = await browser.newContext()
   let diagnostics: GuestDiagnostics | undefined
   try {
     const guest = await context.newPage()
@@ -295,7 +295,11 @@ test("Given the first peer-history module request fails after approval, when the
 
     await failedModule
     expect(failedModuleRequests).toBe(1)
-    await expect(guestDialog.getByRole("alert")).toContainText(/snapshot failed.*Failed to fetch dynamically imported module/i, { timeout: 25_000 })
+    await expect(guestDialog.getByRole("alert")).toContainText(/Failed to fetch dynamically imported module/i, { timeout: 25_000 })
+    expect(await guest.evaluate(async () => {
+      const { peerStore } = await import("/src/sync/peerStore.ts")
+      return (await peerStore.listWorkspaceCredentials()).some(credential => credential.localGrant?.payload.role === "editor")
+    })).toBe(true)
     await expect(host.getByLabel("Pairing link")).toHaveValue(invitation)
     const guestPersonId = JSON.parse(await guest.evaluate(async () => (await import("/src/localDb.ts")).readLocal("tincanban.local_profile.v1"))!).identity.personId
     await guest.reload()

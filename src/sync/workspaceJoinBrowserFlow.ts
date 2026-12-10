@@ -17,7 +17,6 @@ import { offlineRetryDelay } from "./offlineRetry"
 import { startPersistentNode } from "./persistentNode"
 import type { SyncConnection, SyncNode, SyncTransport } from "./transport"
 import { liveWorkspaceJoinControl, type LiveWorkspaceSync, type WorkspaceReplica, type WorkspaceSetStore } from "./workspaceSet"
-import { pullInvitedWorkspaces } from "./workspaceJoinReplica"
 
 export type WorkspaceJoinBrowserContext = {
   state: DeviceSyncState
@@ -189,6 +188,7 @@ async function installReceivedInvitation(context: WorkspaceJoinBrowserContext, r
   await context.durableMesh.receiveInvitation(received.meshWorkspaces, workspaceIds, profile, received.grants)
   for (const workspaceId of workspaceIds) await defaultStorage.restoreWorkspaceCopy(workspaceId, received.grants.find(grant =>
     grant.payload.workspaceId === workspaceId && grant.payload.personId === profile.identity.personId)?.payload.accessEpoch)
+  const { pullInvitedWorkspaces } = await import("./workspaceJoinReplica")
   await pullInvitedWorkspaces({ profile, invite, node, grants: received.grants, advertisements, assertActive,
     envelopes: received.meshWorkspaces as MeshWorkspaceEnvelope[] })
   assertActive()

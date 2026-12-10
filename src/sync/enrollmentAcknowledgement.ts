@@ -54,6 +54,14 @@ export function enrollmentDecline(bytes: Uint8Array) {
 
 type EnrollmentReplica = Pick<ReturnType<typeof workspaceSet>, "serveProofPage">
 
+export async function acknowledgeEnrolledWorkspaces(connection: SyncConnection, replica: EnrollmentReplica,
+  secret: string, snapshot: Uint8Array, ensureCurrent: () => void | Promise<void>) {
+  const ack = await connection.openStream()
+  await ack.send(encodePairingFrame("enroll-ack", secret, snapshot))
+  await ack.closeSend()
+  await awaitEnrollmentAcknowledgement(connection, ack, replica, secret, ensureCurrent)
+}
+
 export async function sendEnrollmentRejection(connection: SyncConnection, secret: string, error: unknown) {
   let timer: ReturnType<typeof setTimeout> | undefined
   await Promise.race([

@@ -2,8 +2,22 @@
 import type { IncomingAuthorizationBundle, WorkspaceAdmissionResult } from "./product-replica"
 export type VerifiedIncomingAdmission = Pick<WorkspaceAdmissionResult, "decisions" | "admittedHashes" | "verifiedAuthorizations">
 export function equalIncomingPacket(left: { bytes: Uint8Array; authorization: unknown }, right: { bytes: Uint8Array; authorization: unknown }) {
-  return right.bytes.buffer instanceof ArrayBuffer && left.bytes.length === right.bytes.length &&
-    left.bytes.every((byte, index) => byte === right.bytes[index]) && equalJson(left.authorization, right.authorization)
+  return right.bytes.buffer instanceof ArrayBuffer && equalBytes(left.bytes, right.bytes) &&
+    equalJson(left.authorization, right.authorization)
+}
+
+function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
+  if (left.length !== right.length) return false
+  let offset = 0
+  if (left.byteOffset % 4 === 0 && right.byteOffset % 4 === 0) {
+    const words = Math.floor(left.length / 4)
+    const a = new Uint32Array(left.buffer, left.byteOffset, words)
+    const b = new Uint32Array(right.buffer, right.byteOffset, words)
+    for (let index = 0; index < words; index++) if (a[index] !== b[index]) return false
+    offset = words * 4
+  }
+  for (; offset < left.length; offset++) if (left[offset] !== right[offset]) return false
+  return true
 }
 
 /** Unknown hashes or discarded proof variants must be checked again when local history grows. */

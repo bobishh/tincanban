@@ -209,7 +209,6 @@ export function useMemberAvatars(workspace: ReturnType<typeof useTincanban>, con
       const saved = await saveIdentityPhoto(profile, avatarData, undefined, expectedRevision)
       if (personId() !== profile.identity.personId) throw new Error("Identity changed while saving photo")
       photoOwner = profile.identity.personId; photo.value = saved
-      await projectPhoto(saved, profile.identity.personId)
     })
   }
   const stop = watch(() => {

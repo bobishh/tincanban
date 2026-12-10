@@ -52,7 +52,12 @@ export async function reclassifyStoredWorkspace(workspaceId: string, storage = d
   }
   const { reclassifyStoredWorkspaceInWorker } = await import("./sync/workspaceDocumentWorkerClient")
   const ensureCurrent = () => {
-    if (stateRuntime.currentProfile !== profile) throw new Error("Identity changed during workspace reclassification")
+    const current = stateRuntime.currentProfile
+    // Refreshing display information can replace the profile object during approval.
+    if (current?.identity.personId !== profile?.identity.personId || current?.device.deviceId !== profile?.device.deviceId ||
+        current?.certificate.signature !== profile?.certificate.signature) {
+      throw new Error("Identity changed during workspace reclassification")
+    }
   }
   const request = { workspaceId, profile: profile && captureIdentityProfile(profile),
     editorHeads: editor && workspaceEditorHeads(editor).sort(), diagnostics: telemetryConfig().enabled }

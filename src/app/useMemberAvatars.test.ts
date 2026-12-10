@@ -4,6 +4,7 @@ import type { useTincanban } from "../state"
 import type { WorkspaceDocumentV2 } from "../domain/model"
 import { useMemberAvatars } from "./useMemberAvatars"
 import { emptyIdentityProfileState, observeLegacyIdentityProfile } from "../domain/identityProfileState"
+import * as identityPhoto from "./identityPhoto"
 
 const storage = vi.hoisted(() => ({ loadPersonalRoot: vi.fn(), updatePersonalRootForIdentity: vi.fn() }))
 const worker = vi.hoisted(() => ({ readStoredMemberProfileData: vi.fn() }))
@@ -36,6 +37,33 @@ function scopedPhotoRead(read: (id: string) => unknown) {
   return async <T>(id: string, project: (doc: WorkspaceDocumentV2) => T | Promise<T>): Promise<T> =>
     project(await read(id) as WorkspaceDocumentV2)
 }
+
+it("Given a durable profile photo change, when workspace publication is pending, then saving the profile completes", async () => {
+  const saved = { avatarData: null, changedAt: "2026-10-12T17:00:00.000Z" }
+  const persist = vi.spyOn(identityPhoto, "saveIdentityPhoto").mockImplementation(async () => {
+    storedPhoto = saved
+    identityDevicePreferencesChanged(ownerId)
+    return saved
+  })
+  const doc = { id: "workspace", entities: { [`member-profile:${ownerId}`]: {
+    kind: "member_profile", personId: ownerId, data: JSON.stringify(photo),
+  } } }
+  const publication = Promise.withResolvers<void>()
+  const execute = vi.fn(() => publication.promise)
+  const workspace = { ready: ref(true), docVersion: ref(1), availableWorkspaces: ref([{ id: doc.id }]),
+    getCurrentProfile: () => ({ identity: ownerIdentity }), getActiveDoc: () => doc,
+    executeWorkspaceCommandAsync: execute } as unknown as ReturnType<typeof useTincanban>
+  const scope = effectScope(), avatars = scope.run(() => useMemberAvatars(workspace))!
+  try {
+    await vi.waitFor(() => expect(avatars.profileRevision.value).toBeTruthy())
+    const confirmed = vi.fn()
+    const saving = avatars.saveAvatar(null).then(confirmed)
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledWith(doc.id, { kind: "setMemberAvatar", ...saved }))
+    await vi.waitFor(() => expect(confirmed).toHaveBeenCalledOnce())
+    publication.resolve()
+    await saving
+  } finally { publication.resolve(); scope.stop(); persist.mockRestore() }
+})
 
 it("Given a restored Identity photo and two shared boards, when only one board is open, then publish the photo to both without switching boards", async () => {
   const active = { id: "active-board", entities: {} }

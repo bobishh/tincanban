@@ -43,7 +43,7 @@ async function fixture() {
   vi.spyOn(workspaceSetModule, "workspaceSet").mockReturnValue({ validate, receive: publish,
     resolveProofs: async (value: Uint8Array) => value, snapshot: async () => new Uint8Array(),
   } as unknown as ReturnType<typeof workspaceSetModule.workspaceSet>)
-  vi.spyOn(acknowledgement, "awaitEnrollmentAcknowledgement").mockResolvedValue()
+  vi.spyOn(acknowledgement, "acknowledgeEnrolledWorkspaces").mockResolvedValue()
   const install = vi.fn(async () => {
     expect(validate).toHaveBeenCalledTimes(1)
     await peerStore.putWorkspaceCredential({ version: 1, workspaceId,

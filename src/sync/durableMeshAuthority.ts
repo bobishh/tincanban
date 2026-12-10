@@ -12,7 +12,7 @@ import { type WorkspaceDeparture, createWorkspaceDeviceRevocation, type Workspac
   type WorkspaceSuccessionVote, type WorkspaceSuccessionClaim } from "./meshRecords"
 import { type WorkspaceMeshCredential, type WorkspacePeerRecord } from "./peerStore"
 import { defaultStorage, isWorkspaceAuthorityMutation, type WorkspaceAuthorityMutationContext } from "../storage"
-import { hasLeftWorkspace, deviceRevocations, uniqueCertificates, meshCatalog, revocations, ownershipTransfers, successionPolicy, successionVotes, isDeviceRevoked, type MeshExport, type ScopeAuthoritySnapshot } from "./durableMeshBase"
+import { hasLeftWorkspace, deviceRevocations, uniqueCertificates, meshCatalog, revocations, ownershipTransfers, successionClaims, successionPolicy, successionVotes, isDeviceRevoked, type MeshExport, type ScopeAuthoritySnapshot } from "./durableMeshBase"
 import { DurableMeshCredentials, type InvitationInstallOptions } from "./durableMeshCredentials"
 import { meshTrace } from "./meshTrace"
 import { assertKeeperGrantGeneration, emptyRevocationGeneration, reconcilePriorPersonRevocation } from "./revocationGeneration"
@@ -63,24 +63,21 @@ export abstract class DurableMeshAuthority extends DurableMeshCredentials {
       succession: async () => { credential = await this.mergeSuccessionState(credential!, value.successionPolicy,
         value.successionVotes ?? [], value.successionClaims ?? [], scopeImport.snapshot) },
       peers: () => this.mergePeerBundles(credential!, value.peers),
-      notify: () => this.notify(),
     }
     const actions = await this.traceSlowPhase("catalog.plan", workspaceId, {},
       () => meshRustRuntime().state.planCatalogMerge())
     for (const action of actions) {
-      // Publish derived UI authority only after the imported ledger is durable.
       if (action === "notify") continue
       const effect = effects[action]
       if (!effect) throw new Error(`Unexpected mesh catalog action: ${action}`)
       await this.traceSlowPhase(`effect.${action}`, workspaceId,
         action === "peers" ? { peerCount: value.peers.length } : {}, effect)
     }
-    await this.traceSlowPhase("authority-snapshot.persist", workspaceId, {},
+    if (scopeImport.snapshot) await this.traceSlowPhase("authority-snapshot.persist", workspaceId, {},
       () => defaultStorage.withWorkspaceAuthorityMutation(workspaceId, context =>
         persistScopeAuthoritySnapshot(this.store, workspaceId, scopeImport.snapshot, context.write)))
     await this.reclassifyWorkspaceAuthority(workspaceId, "peer")
-    if (actions.includes("notify"))
-      await this.traceSlowPhase("effect.notify", workspaceId, {}, effects.notify!)
+    if (actions.includes("notify")) await this.traceSlowPhase("effect.notify", workspaceId, {}, () => this.notify())
   }
   protected async reclassifyWorkspaceAuthority(workspaceId: string, source: "local" | "peer" = "local"): Promise<void> {
     return this.authorityClassifications.classifyStored(workspaceId, this.store, this.options.workspaceStore, source,
@@ -146,6 +143,8 @@ export abstract class DurableMeshAuthority extends DurableMeshCredentials {
   }
   protected async mergeSuccessionState(initialCredential: WorkspaceMeshCredential, rawPolicy: WorkspaceSuccessionPolicy | undefined,
     rawVotes: WorkspaceSuccessionVote[], rawClaims: WorkspaceSuccessionClaim[], importedSnapshot?: ScopeAuthoritySnapshot): Promise<WorkspaceMeshCredential> {
+    if (!rawPolicy && !rawVotes.length && !rawClaims.length && !successionPolicy(initialCredential) &&
+        !successionVotes(initialCredential).length && !successionClaims(initialCredential).length) return initialCredential
     return defaultStorage.withWorkspaceAuthorityMutation(initialCredential.workspaceId, context =>
       mergeSuccessionStateInScope(this.store, initialCredential, () => this.options.getProfile(), rawPolicy,
         rawVotes, rawClaims, this.sessions.size > 0, () => this.publishAll(), importedSnapshot, context.write))
@@ -515,8 +514,6 @@ export abstract class DurableMeshAuthority extends DurableMeshCredentials {
   private async leaveWorkspaceHost(workspaceId: string): Promise<void> {
     for (const [, entry] of [...this.sessions]) if (entry.workspaceId === workspaceId) await entry.evict("workspace left")
     this.gossip.close(workspaceId)
-    // Keep the signed departure and its response credential after data sessions close.
-    // A returning participant must receive removal evidence even after a reload.
     this.lastDiagnostic = ""; this.options.onDiagnostic?.("")
     this.clearRouteReconnects(`${workspaceId}:`)
   }

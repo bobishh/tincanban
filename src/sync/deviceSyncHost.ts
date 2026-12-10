@@ -10,7 +10,7 @@ import { defaultInvitationService } from "./invitations"
 import type { LocalProfile } from "../domain/identity"
 import type { WorkspaceGrant } from "../domain/model"
 import { isMeshNetworkFailure, meshNetworkConnection, startMeshHeartbeat } from "@meta-uber/mesh-transport"
-import { BrowserWorkspaceJoinHandoffHost, BrowserWorkspaceJoinHost } from "@meta-uber/mesh-runtime"
+import { BrowserWorkspaceJoinHandoffHost, BrowserWorkspaceJoinHost, WorkspaceJoinRejectedError } from "@meta-uber/mesh-runtime"
 import { BrowserWorkspaceRuntime, readWorkspacePeerOrPairing } from "@meta-uber/mesh-workspace"
 import { WasmWorkspaceJoinHandshake, WasmWorkspaceJoinHandoff } from "../iroh"
 import type { SyncAcceptor, SyncConnection, SyncNode } from "./transport"
@@ -358,7 +358,10 @@ async function receivePeer(runtime: HostRuntime, connection: SyncConnection, con
     await session.done
   } catch (error) {
     traceWorkspaceJoinFailure(error, stage, admitted)
-    reportPeerJoinFailure(runtime, error, stage, admitted)
+    // The guest can retry an approved browser grant after rejecting the transfer.
+    if (!(approvalDigest && !admitted && error instanceof WorkspaceJoinRejectedError)) {
+      reportPeerJoinFailure(runtime, error, stage, admitted)
+    }
   } finally {
     heartbeat?.()
     clearTimeout(timeout)

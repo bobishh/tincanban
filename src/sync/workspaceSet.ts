@@ -98,7 +98,7 @@ export function workspaceSet(store: WorkspaceSetStore, workspaceEntries: Workspa
     }
   }
   return {
-    async snapshot(knownChat?: Map<string, Set<string>>) {
+    async snapshot(knownChat?: Map<string, Set<string>>, includeMesh = true) {
       const entries = await Promise.all(ids.map(async id => {
         try {
           const bytes = await store.read(id)
@@ -111,7 +111,7 @@ export function workspaceSet(store: WorkspaceSetStore, workspaceEntries: Workspa
               knownChat.set(id, known)
               return known
             })() : undefined) } : {}),
-            ...(store.readMesh ? { mesh: await store.readMesh(id) } : {}),
+            ...(includeMesh && store.readMesh ? { mesh: await store.readMesh(id) } : {}),
             ...(historyBaseline === undefined ? {} : { historyBaseline: capturePeerHistoryBaselineDescriptor(historyBaseline) }),
           }
         } catch (error) {

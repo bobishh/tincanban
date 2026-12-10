@@ -18,7 +18,7 @@ import { createPeerHistoryObjectReader, workspaceSet, type PeerHistoryObjectRead
 import { createEnrollmentHistoryAuthorizationGuard } from "./enrollmentHistoryAuthorization"
 import { isPeerHistoryFrame, readPeerHistoryRequestOrPairing } from "./peerHistoryTransport"
 import { createEnrollmentHistoryReader } from "./enrollmentHistoryReader"
-import { awaitEnrollmentAcknowledgement, awaitEnrollmentHandoffConfirmation, enrollmentRejection,
+import { acknowledgeEnrolledWorkspaces, awaitEnrollmentHandoffConfirmation, enrollmentRejection,
   sendEnrollmentHandoffConfirmation } from "./enrollmentAcknowledgement"
 import { peerStore } from "./peerStore"
 import type { SyncConnection, SyncNode } from "./transport"
@@ -138,7 +138,7 @@ async function currentSamePersonEnrollmentAuthority(invite: DeviceEnrollmentInvi
 
 export async function completeEnrollmentApproval(connection: SyncConnection, replica: ReturnType<typeof workspaceSet>,
   remoteDeviceId: string, secret: string, historyGuard: () => Promise<void>, acknowledgementHistory: PeerHistoryObjectReader,
-  rejectionMessage: string) {
+  rejectionMessage: string, offeredSnapshot?: Uint8Array) {
   let ack: Awaited<ReturnType<typeof connection.acceptStream>> | undefined
   let acknowledgement: Uint8Array | undefined
   for (let rounds = 0; rounds < 4096; rounds++) {
@@ -168,12 +168,18 @@ export async function completeEnrollmentApproval(connection: SyncConnection, rep
     await ack.closeSend()
     throw new Error(`${rejectionMessage}: ${reason}`)
   }
-  await replica.receive(await replica.resolveProofs(decodePairingFrame(acknowledgement, "enroll-ack", secret), connection, secret),
-    true, acknowledgementHistory)
+  const acknowledged = decodePairingFrame(acknowledgement, "enroll-ack", secret)
+  if (!isEnrollmentSnapshotEcho(offeredSnapshot, acknowledged)) {
+    await replica.receive(await replica.resolveProofs(acknowledged, connection, secret), true, acknowledgementHistory)
+  }
   await historyGuard()
   await ack.send(encodePairingFrame("enroll-complete", secret, new Uint8Array()))
   await ack.closeSend()
   await awaitEnrollmentHandoffConfirmation(connection, secret)
+}
+
+function isEnrollmentSnapshotEcho(offered: Uint8Array | undefined, acknowledged: Uint8Array) {
+  return offered?.length === acknowledged.length && offered.every((byte, index) => byte === acknowledged[index])
 }
 
 export async function receiveSamePersonWorkspaceBootstrap(context: EnrollmentContext, run: number, node: SyncNode,
@@ -232,10 +238,7 @@ export async function receiveApprovedIdentityWorkspace(input: WorkspaceTransferS
     else await mesh.prepareOwnerWorkspaceTransfer(workspaceId)
   }
   await input.received?.(workspaceId)
-  const ack = await connection.openStream()
-  await ack.send(encodePairingFrame("enroll-ack", invite.secret, await replica.snapshot()))
-  await ack.closeSend()
-  await awaitEnrollmentAcknowledgement(connection, ack, replica, invite.secret, ensureCurrent)
+  await acknowledgeEnrolledWorkspaces(connection, replica, invite.secret, await replica.snapshot(), ensureCurrent)
   await input.handoff?.()
   await sendEnrollmentHandoffConfirmation(connection, invite.secret)
   return workspaceId

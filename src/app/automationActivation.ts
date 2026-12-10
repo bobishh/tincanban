@@ -162,9 +162,9 @@ async function captureApprovalStorage(standing: boolean, config: BlindReplicaCon
 async function serializeApprovedConnection(packet: ActivationPacket, profile: LocalProfile,
   storage: Awaited<ReturnType<typeof captureApprovalStorage>>, mesh: AutomationMeshConnection | undefined,
   ensureCurrent: () => Promise<void>): Promise<string> {
-  if (!storage) return JSON.stringify(mesh ? { ...packet, blind: undefined } : packet, null, 2)
+  if (!storage) return JSON.stringify({ ...packet, workspaceMirror: true, ...(mesh ? { blind: undefined } : {}) }, null, 2)
   const scopeAuthoritySnapshot = await storage.readServiceScopeAuthority(profile, storage.config, ensureCurrent)
-  return JSON.stringify({ ...packet, blind: { ...packet.blind, readToken: "", writeToken: "" },
+  return JSON.stringify({ ...packet, workspaceMirror: true, blind: { ...packet.blind, readToken: "", writeToken: "" },
     initial: { ...packet.initial, scopeAuthoritySnapshot } }, null, 2)
 }
 

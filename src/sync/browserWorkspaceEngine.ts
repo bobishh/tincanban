@@ -13,6 +13,7 @@ import type { WorkspaceEngineConfiguration } from "./workspaceEngineCheckpoint"
 import { localWorkspaceAdmissionAuthority } from "./changeAuthorization"
 import { workspaceEngineHistoryRows } from "./workspaceEngineHistory"
 import { evaluateWorkspaceInWorker } from "./workspaceDocumentWorkerClient"
+import type { BlindObject } from "@meta-uber/mesh-replication/rusty-replica"
 
 type RuntimeInput = Pick<BrowserWorkspaceOptions<WorkspaceDocumentV2>, "workspace" | "connect" | "handshake" | "rusty" | "peerBlobs" | "onError"> & {
   profile: LocalProfile
@@ -55,7 +56,7 @@ export async function openBrowserWorkspaceEngine(input: RuntimeInput) {
   assertActive()
   return new BrowserWorkspaceRuntime<WorkspaceDocumentV2>({
     workspace, config: JSON.parse(configuration), initialSnapshot: null,
-    policy: { evaluateWorkspace: rusty ? evaluateWorkspaceInWorker : evaluateWorkspace }, storage,
+    policy: { evaluateWorkspace: evaluateWorkspaceInWorker }, storage,
     blobs: {
       readRange: readStoredAttachmentRange,
       putStream: (descriptor, source) => writeStoredAttachmentStream(descriptor, source, assertActive),
@@ -101,19 +102,15 @@ async function saveProjection(transaction: IDBTransaction, row: StoredWorkspaceR
   const previous = await requestResult(snapshots.get(workspace)) as StoredWorkspaceSnapshot | undefined
   assertActive()
   const head = history.at(-1)
-  if (head) {
-    const baselines = transaction.objectStore("receivedBaselines")
-    for (const archive of history) {
-      if (!await requestResult(baselines.getKey(archive.id))) baselines.add(archive)
-    }
-    assertActive()
-    if (head.baselineId !== previous?.receivedHistory?.baselineId) {
-      transaction.objectStore("historyProgress").put({ id: workspace, workspaceId: workspace,
-        baselineId: head.baselineId, admittedChanges: 0, encodedBytes: 0 })
-    }
+  if (head) await saveProjectionHistory(transaction, workspace, history, head, previous, assertActive)
+  const heads = [...projection.heads].sort()
+  if (row.editorRevision && sameEditorProjection(previous, heads, state.ownerPersonId, head?.baselineId)) {
+    // Transport progress can change without changing the editable projection.
+    row.editorRevision = row.revision
+    return
   }
   const snapshot: StoredWorkspaceSnapshot = {
-    id: workspace, workspaceId: workspace, bytes: projection.bytes, heads: [...projection.heads].sort(),
+    id: workspace, workspaceId: workspace, bytes: projection.bytes, heads,
     title: state.title, archivedAt: state.archivedAt ?? null, ownerPersonId: state.ownerPersonId,
     savedAt: new Date().toISOString(),
     receivedHistory: head?.baselineId ? { baselineId: head.baselineId, excludedLocalChangeHashes: [] }
@@ -124,6 +121,24 @@ async function saveProjection(transaction: IDBTransaction, row: StoredWorkspaceR
   row.projectionOwner = state.ownerPersonId
   row.startupAdmission = undefined
   row.editorRevision = row.revision
+}
+
+function sameEditorProjection(previous: StoredWorkspaceSnapshot | undefined, heads: string[], owner: string, baseline?: string) {
+  return previous && previous.heads.join() === heads.join() && previous.ownerPersonId === owner &&
+    (baseline === undefined || baseline === previous.receivedHistory?.baselineId)
+}
+
+async function saveProjectionHistory(transaction: IDBTransaction, workspace: string, history: ReturnType<typeof workspaceEngineHistoryRows>,
+  head: ReturnType<typeof workspaceEngineHistoryRows>[number], previous: StoredWorkspaceSnapshot | undefined, assertActive: () => void) {
+  const baselines = transaction.objectStore("receivedBaselines")
+  for (const archive of history) {
+    if (!await requestResult(baselines.getKey(archive.id))) baselines.add(archive)
+  }
+  assertActive()
+  if (head.baselineId !== previous?.receivedHistory?.baselineId) {
+    transaction.objectStore("historyProgress").put({ id: workspace, workspaceId: workspace,
+      baselineId: head.baselineId, admittedChanges: 0, encodedBytes: 0 })
+  }
 }
 
 export async function detachBrowserWorkspaceMirror(workspace: string, scope: string, assertActive: () => void): Promise<void> {
@@ -261,4 +276,30 @@ async function readRevision(database: IDBDatabase, workspace: string) {
   const row = await requestResult(transaction.objectStore("revisions").get(workspace)) as StoredWorkspaceRevision | undefined
   await done
   return row
+}
+
+/** Ask the SDK to seal a full snapshot on a disposable copy of the current journal. */
+export async function captureWorkspaceMirrorSnapshot(workspace: string, scope: string): Promise<BlindObject | undefined> {
+  const row = await readRevision(await openWorkspaceJournal(), workspace)
+  const checkpoint = row?.workspaceEngine
+  if (!checkpoint) return
+  const config = JSON.parse(checkpoint.configuration) as WorkspaceEngineConfiguration
+  if (config.mirror?.scopeId !== scope) return
+  const step = async (configuration: string, bytes: string, action: unknown) => {
+    const result = JSON.parse(await evaluateWorkspaceInWorker(configuration, "null", bytes, JSON.stringify(action), Date.now())) as {
+      checkpoint: string; rejection?: string; archiveSourceReady?: boolean
+      effects: Array<{ type: string; object?: BlindObject }>
+    }
+    if (result.rejection) throw new Error(result.rejection)
+    return result
+  }
+  const current = await step(checkpoint.configuration, checkpoint.bytes, { type: "inspectArchiveSource" })
+  if (!current.archiveSourceReady) return
+  const detached = await step(JSON.stringify({ ...config, mirror: undefined }), checkpoint.bytes,
+    { type: "dispatch", event: { type: "mirrorDetached" } })
+  const sealed = await step(checkpoint.configuration, detached.checkpoint,
+    { type: "dispatch", event: { type: "mirrorSnapshot" } })
+  const delivery = await step(checkpoint.configuration, sealed.checkpoint,
+    { type: "dispatch", event: { type: "tickMirror", send: true } })
+  return delivery.effects.find(effect => effect.type === "putObject")?.object
 }

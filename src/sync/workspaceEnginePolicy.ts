@@ -42,8 +42,8 @@ export function admitWorkspaceEngineBootstrap(input: {
   if (!previous && !baselines) return { authorityFingerprint: fingerprint, configuration: config,
     bytes: transition(config, { snapshot, proofs }, undefined, { type: "inspect" }) }
   const empty = { ...snapshot, document: [] }
-  let checkpoint = previous ? transition(config, null, previous.bytes,
-    { type: "dispatch", event: { type: "authority", snapshot: empty } })
+  let checkpoint = previous ? previous.authorityFingerprint === fingerprint && previous.configuration === config
+    ? previous.bytes : transition(config, null, previous.bytes, { type: "dispatch", event: { type: "authority", snapshot: empty } })
     : transition(config, { empty }, undefined, { type: "inspect" })
   if (baselines) checkpoint = transition(config, null, checkpoint, { type: "dispatch", event: { type: "historyLineage", baselines } })
   const committed = transition(config, null, checkpoint, { type: "mergeSignedHistory", document: snapshot.document, proofs })

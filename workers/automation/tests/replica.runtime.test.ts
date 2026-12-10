@@ -3112,7 +3112,7 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
     const currentKey = crypto.getRandomValues(new Uint8Array(32));
     const history = { "1": encodeBlindBytes(key) };
     packet.blind = { ...packet.blind, keyEpoch: 2, contentKey: encodeBlindBytes(currentKey), historicalContentKeys: history };
-    const locator: AttachmentLocator = { version: 1, blobId: `sha256:${"D".repeat(43)}`,
+    const locator: AttachmentLocator = { version: 1, blobId: `blake3:${"d".repeat(64)}`,
       transferId: "retained-epoch-transfer", manifestId: "E".repeat(43) };
     const remoteObject = await encryptBlindObject(packet.blind.scopeId, 1, key,
       new TextEncoder().encode(JSON.stringify({ version: 1, workspaceId: packet.workspaceId,
@@ -3257,7 +3257,7 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
     packet.transport = transport;
     const replica = await AutomationReplica.activate(packet, automation);
     const initialRevision = JSON.parse(replica.serialize()).replication.contentRevision as string;
-    const locator: AttachmentLocator = { version: 1, blobId: `sha256:${"A".repeat(43)}`,
+    const locator: AttachmentLocator = { version: 1, blobId: `blake3:${"a".repeat(64)}`,
       transferId: "attachment-transfer-one", manifestId: "B".repeat(43) };
     remote.object = await encryptBlindObject(packet.blind.scopeId, packet.blind.keyEpoch, key,
       new TextEncoder().encode(JSON.stringify({ version: 1, workspaceId: packet.workspaceId,
@@ -3289,10 +3289,7 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
 
   it("Given a conflicting attachment transfer in a remote snapshot, when the Worker pulls, then it rejects without durable mutation", async () => {
     const { automation, packet, persisted, key } = await fixture();
-    const replica = await AutomationReplica.activate(packet, automation);
-    const before = replica.serialize();
-    const durableWrites = persisted.length;
-    const first: AttachmentLocator = { version: 1, blobId: `sha256:${"A".repeat(43)}`,
+    const first: AttachmentLocator = { version: 1, blobId: `blake3:${"a".repeat(64)}`,
       transferId: "same-transfer", manifestId: "B".repeat(43) };
     const conflict = { ...first, manifestId: "C".repeat(43) };
     const remoteObject = await encryptBlindObject(packet.blind.scopeId, packet.blind.keyEpoch, key,
@@ -3305,6 +3302,9 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
       download: async () => remoteObject,
       upload: signedReceipt,
     };
+    const replica = await AutomationReplica.activate(packet, automation);
+    const before = replica.serialize();
+    const durableWrites = persisted.length;
     await expect(replica.sync()).rejects.toThrow();
     expect(replica.serialize()).toBe(before);
     expect(persisted).toHaveLength(durableWrites);
@@ -3312,6 +3312,7 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
 
   it("Given browser-supplied storage metadata, when the Worker pulls and uploads through its real adapter, then requests identify automation without claiming a browser build", async () => {
     const { automation, packet, key } = await fixture();
+    delete packet.transport;
     packet.blind.client = "tincanban";
     packet.blind.clientBuild = "f".repeat(40);
     const signer = await receiptSigner();
@@ -3944,6 +3945,7 @@ it.each(applicationReceipts.flatMap(receipt => [
 
 it("Given job email notes without an approved Notes binding, When recording a message, Then keep the card unchanged for review", async () => {
   const data = await fixture();
+  data.packet.workspaceMirror = true;
   delete data.packet.bindings.fieldIds.notes;
   data.packet.grant = await createAutomationWorkspaceGrant(data.owner, data.packet.workspaceId, data.automation.identity.personId,
     { ...data.packet.grant.payload.automation!, fieldIds: Object.values(data.packet.bindings.fieldIds) });
@@ -3958,6 +3960,7 @@ it("Given job email notes without an approved Notes binding, When recording a me
 
 it("Given existing email text in job notes and a failed durable save, When retrying the delivery, Then preserve notes and author one confirmed delivery", async () => {
   const data = await fixture();
+  data.packet.workspaceMirror = true;
   let fail = false;
   const persist = data.packet.persist!;
   data.packet.persist = async value => { if (fail) { fail = false; throw new Error("Note commit failed"); } await persist(value); };

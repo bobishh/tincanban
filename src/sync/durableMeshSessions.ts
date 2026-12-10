@@ -31,6 +31,7 @@ export class DurableMeshSessions extends DurableMeshHandshake {
   private readonly rustyAccessMaintenance = new WeakMap<SyncConnection, ReturnType<typeof participantWorkspaceSession>["maintenance"]>()
   private readonly workspacePublishTasks = new Map<string, Promise<void>>()
   private readonly dirtyWorkspacePublishes = new Set<string>()
+  private readonly dialingDevices = new Set<string>()
   private authorityReadFailure = 0
   private statusRead?: Promise<void>
   private statusDirty = false
@@ -108,11 +109,19 @@ export class DurableMeshSessions extends DurableMeshHandshake {
     return this.lifecycle!.wait(1_000, signal)
   }
 
+  private reserveDial(deviceId: string, key: string) {
+    // The transport admission budget is shared by the endpoint across workspaces.
+    if (this.dialingDevices.has(deviceId) || this.runtime().routeAttemptActive(key)) return
+    const attempt = this.runtime().beginRouteAttempt(key, Date.now())
+    this.dialingDevices.add(deviceId)
+    return attempt
+  }
+
   protected async dialDevice(peers: WorkspacePeerRecord[], signal: AbortSignal, webRtcOnly = false) {
     const peer = peers[0]!
     const key = this.peerKey(peer.workspaceId, peer.deviceId, peer.instanceId)
-    if (this.runtime().routeAttemptActive(key)) return
-    const attempt = this.runtime().beginRouteAttempt(key, Date.now())
+    const attempt = this.reserveDial(peer.deviceId, key)
+    if (!attempt) return
     try {
       this.throwIfDialCancelled(signal, signal)
       if (!this.node || this.hasPeerSession(peer.workspaceId, peer.deviceId, peer.instanceId, webRtcOnly)) return
@@ -169,6 +178,7 @@ export class DurableMeshSessions extends DurableMeshHandshake {
       this.reportProtocolFailure(`Dial ${peer.deviceId.slice(0, 6)}`, error)
       await this.notify()
     } finally {
+      this.dialingDevices.delete(peer.deviceId)
       this.runtime().finishRouteAttempt(key, attempt.token)
     }
   }

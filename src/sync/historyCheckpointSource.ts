@@ -122,7 +122,7 @@ function captureAuthorityGuard(tincanban: ReturnType<typeof useTincanban>, works
 const blockedCheckpointRevisions = new Map<string, string>()
 
 /** Fail closed: presentation/dismissal never turns quarantined raw history into safe retention deletion. */
-async function checkpointAdmissionReady(tincanban: ReturnType<typeof useTincanban>, workspaceId: string, bytes?: Uint8Array): Promise<boolean> {
+export async function checkpointAdmissionReady(tincanban: ReturnType<typeof useTincanban>, workspaceId: string, bytes?: Uint8Array): Promise<boolean> {
   if (!checkpointRuntimeReady(tincanban)) return false
   const profile = tincanban.getCurrentProfile()
   if (!profile) return false

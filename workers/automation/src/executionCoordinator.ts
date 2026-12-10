@@ -1038,7 +1038,7 @@ export class ExecutionCoordinator {
     observeInspector(candidate);
     await guard();
     await this.scheduleEarlierAlarm(Date.now() + controlPollMs);
-    try { await replica.sync(); }
+    try { await replica.sync({ publishAfterPending: true }); }
     catch {
       return { ok: false, status: 503, error: "Approval saved. Workspace synchronization is pending." };
     }
