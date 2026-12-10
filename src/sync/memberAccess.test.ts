@@ -56,7 +56,7 @@ async function fixture() {
   const ownerRaw = (await readLocal("tincanban.local_profile.v1"))!
   const visitor = await identity("Visitor")
   const visitorRaw = (await readLocal("tincanban.local_profile.v1"))!
-  const doc = Automerge.change(Automerge.init<{ value: string }>(), draft => { draft.value = "workspace" })
+  const doc = Automerge.from({ value: "workspace", entities: {} })
   const bytes = Automerge.save(doc)
   const grant = await createWorkspaceGrant(owner, "board", visitor.identity.personId, "visitor")
   const bundle = await createPeerAdvertisement(visitor, { workspaceId: "board", endpoint: "endpoint", grant,

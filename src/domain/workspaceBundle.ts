@@ -1,3 +1,4 @@
+import { blobDescriptor } from "./filePresentation"
 import { hasEntityKind } from "./model"
 import * as Automerge from "@automerge/automerge/slim"
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate"
@@ -76,9 +77,8 @@ function attachmentReferences(doc: WorkspaceDocumentV2): FileReference[] {
   return Object.values(doc.entities).flatMap(entity => hasEntityKind(entity, "document") ? entity.file ? [entity.file] : [] : hasEntityKind(entity, "artifact") ? [entity.pdf, entity.sourceMarkdown].filter((reference): reference is FileReference => reference !== null) : [])
 }
 
-export function referenceBlobId(reference: FileReference): string | undefined {
-  if (reference.type !== "blob") return undefined
-  return reference.sha256 ? `sha256:${reference.sha256}` : reference.hash ? `blake3:${reference.hash}` : undefined
+function referenceBlobId(reference: FileReference): string | undefined {
+  return blobDescriptor(reference)?.blobId
 }
 
 function blobArchivePath(blobId: string): string { return `blobs/${encodeURIComponent(blobId)}` }

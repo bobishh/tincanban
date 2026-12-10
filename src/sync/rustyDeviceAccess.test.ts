@@ -17,7 +17,7 @@ async function fixture() {
     keyEpoch: 3, policyRevision: 4, cursor: 19, lastUploaded: "A".repeat(43) }
   await setReplicaPreference(profile.identity.personId, config)
   const doc = { id: "board", ownerPersonId: profile.identity.personId }
-  const app = { getCurrentProfile: () => profile, readWorkspaceDoc: vi.fn(async () => doc) }
+  const app = { getCurrentProfile: () => profile, readWorkspaceSummary: vi.fn(async () => doc) }
   service.discover.mockResolvedValue({ ...config, personManagement: 1, scopeManagement: 1 })
   service.person.mockResolvedValue({ payload: { revision: 1 } })
   service.scope.mockResolvedValue({ payload: { revision: 1 } })
@@ -29,6 +29,7 @@ it("Given explicit device-access migration on a pinned connection, when the owne
   const { getReplicaConfigurations } = await import("./privateReplicaRepository")
   const before = await getReplicaConfigurations(f.profile.identity.personId)
   await migrateRustyDeviceAccess(f.app as never, f.config.origin, "board", () => {})
+  expect(f.app.readWorkspaceSummary).toHaveBeenCalledWith("board")
   expect(service.person).toHaveBeenCalledWith(expect.objectContaining({ origin: f.config.origin, servicePublicKey: f.config.servicePublicKey }),
     f.profile, true, expect.objectContaining({ allowLegacyMigration: true }))
   expect(service.scope).toHaveBeenCalledWith({ origin: f.config.origin, servicePublicKey: f.config.servicePublicKey,

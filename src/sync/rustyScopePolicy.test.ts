@@ -1,6 +1,6 @@
 import { expect, test } from "vitest"
 import { sha256Base64Url, signEnvelope, toBase64Url } from "../domain/identity"
-import { verifyRustyWriterPolicyReceipt } from "../product-replica/rustyScopePolicy"
+import { verifyRustyScopePolicyReceipt } from "../product-replica/rustyScopePolicy"
 
 async function fixture() {
   const pair = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"])
@@ -16,23 +16,22 @@ async function fixture() {
 test("Given a pinned signed writer-floor receipt, when verifying maintenance evidence, then retain exact proof without granting application rights", async () => {
   const f = await fixture()
   const receipt = await f.sign()
-  expect(await verifyRustyWriterPolicyReceipt(receipt, f.storage, "owner", 3)).toEqual(receipt)
+  expect(await verifyRustyScopePolicyReceipt(receipt, f.storage, "owner", 3)).toEqual(receipt)
 })
 
-test("Given signed but substituted policy metadata, when refreshing access, then reject another scope, owner, floor or revision", async () => {
+test("Given signed but substituted policy metadata, when refreshing access, then reject another scope, owner or revision", async () => {
   const f = await fixture()
-  for (const changes of [{ scopeId: "other" }, { personId: "other" }, { revision: 2 }, { revoked: true }, { minimumWriterVersion: undefined }]) {
+  for (const changes of [{ scopeId: "other" }, { personId: "other" }, { revision: 2 }, { revoked: true }]) {
     const payload = { ...f.payload, ...changes }
-    if (payload.minimumWriterVersion === undefined) delete payload.minimumWriterVersion
     const receipt = await f.sign(payload as typeof f.payload)
-    await expect(verifyRustyWriterPolicyReceipt(receipt, f.storage, "owner", 3)).rejects.toThrow(/receipt|policy|writer/i)
+    await expect(verifyRustyScopePolicyReceipt(receipt, f.storage, "owner", 3)).rejects.toThrow(/receipt|policy|writer/i)
   }
 })
 
 test("Given a tampered receipt or another service pin, when verifying a writer transition, then fail closed", async () => {
   const f = await fixture()
   const receipt = await f.sign()
-  await expect(verifyRustyWriterPolicyReceipt({ ...receipt, payload: { ...receipt.payload, revision: 99 } }, f.storage, "owner", 3)).rejects.toThrow()
-  await expect(verifyRustyWriterPolicyReceipt(receipt, { ...f.storage, servicePublicKey: "A".repeat(43) }, "owner", 3)).rejects.toThrow()
-  await expect(verifyRustyWriterPolicyReceipt({ ...receipt, leaked: "unknown-field" }, f.storage, "owner", 3)).rejects.toThrow()
+  await expect(verifyRustyScopePolicyReceipt({ ...receipt, payload: { ...receipt.payload, revision: 99 } }, f.storage, "owner", 3)).rejects.toThrow()
+  await expect(verifyRustyScopePolicyReceipt(receipt, { ...f.storage, servicePublicKey: "A".repeat(43) }, "owner", 3)).rejects.toThrow()
+  await expect(verifyRustyScopePolicyReceipt({ ...receipt, leaked: "unknown-field" }, f.storage, "owner", 3)).rejects.toThrow()
 })

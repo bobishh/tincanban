@@ -17,6 +17,8 @@ Tincanban includes a browser policy built from its content rules and the pinned
 MetaMesh verification code. To regenerate it, run `sh scripts/build-browser-policy.sh`
 with Rust 1.98.0, the `wasm32-unknown-unknown` target, and `wasm-bindgen-cli` 0.2.118.
 
+Rust and TypeScript use the same MetaMesh revision from the submodule.
+
 ```sh
 git clone --recurse-submodules https://github.com/bobishh/tincanban.git
 cd tincanban
@@ -87,6 +89,22 @@ Set `TINCANBAN_RUSTY_BINARY` to the pinned Rusty test binary and add
 
 - [MetaMesh](https://github.com/bobishh/meta-mesh): identity, transport, and replication SDK.
 - [Rusty](https://github.com/bobishh/rusty): optional storage for encrypted objects and signed receipts.
+
+### Tincanban Keeper
+
+Open **Sync**, select **Add someone**, and generate a link for one workspace.
+Start pairing on the Keeper machine and approve Visitor access in the browser.
+
+```sh
+tincanban-keeper join "$INVITATION_URL" /path/to/replica
+tincanban-keeper run /path/to/replica
+```
+
+Pairing saves the Keeper's local keys and signed approval in the replica
+directory. The running Keeper fetches admitted changes over Iroh and stores its
+encrypted checkpoint there. Reuse the directory to restart. With the Keeper
+stopped, `tincanban-keeper inspect /path/to/replica` prints its saved board
+projection.
 
 ## Sign in and restore boards
 

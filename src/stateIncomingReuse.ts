@@ -1,7 +1,6 @@
 import type { WorkspaceStorage, WorkspaceTransactionContext } from "./storage"
 import type { WorkspaceDocumentV2 } from "./domain/model"
 import type { LocalProfile } from "./domain/identity"
-import type * as Automerge from "@automerge/automerge/slim"
 import { localWorkspaceAdmissionAuthority } from "./sync/changeAuthorization"
 import { admissionPolicy } from "./sync/workspaceAdmissionCheckpoint"
 import { equalIncomingPacket, fullyVerifiedIncomingInput, type VerifiedIncomingAdmission } from "./stateIncomingReuseEquality"
@@ -36,9 +35,18 @@ export function copyIncomingPacket(bytes: Uint8Array, authorization: unknown): I
   return { bytes: bytes.slice(), authorization: structuredClone(authorization) }
 }
 
-export async function rememberIncomingPacket(packet: IncomingPacket, doc: Automerge.Doc<WorkspaceDocumentV2>, storage: WorkspaceStorage,
+export type IncomingPacketBinding = Omit<IncomingPacketEntry, keyof IncomingPacket>
+
+export async function rememberIncomingPacket(packet: IncomingPacket, doc: IncomingPacketBinding["root"], storage: WorkspaceStorage,
   credentialFingerprint: string, profile?: LocalProfile, admission?: VerifiedIncomingAdmission, baselineId?: string | null,
   boundRevision?: string) {
+  const binding = await incomingPacketBinding(packet, doc, storage, credentialFingerprint, profile, admission, baselineId, boundRevision)
+  if (binding) rememberIncomingPacketBinding(packet, binding)
+}
+
+export async function incomingPacketBinding(packet: IncomingPacket, doc: Pick<WorkspaceDocumentV2, "id" | "ownerPersonId">,
+  storage: WorkspaceStorage, credentialFingerprint: string, profile?: Pick<LocalProfile, "identity" | "certificate">,
+  admission?: VerifiedIncomingAdmission, baselineId?: string | null, boundRevision?: string): Promise<IncomingPacketBinding | undefined> {
   let context: Context
   // Lack of binding disables reuse; it cannot turn a durable success into an error.
   try {
@@ -57,9 +65,13 @@ export async function rememberIncomingPacket(packet: IncomingPacket, doc: Autome
   // An unchanged reread can happen after the delta basis was installed.
   // Bind this fully admitted packet to the same durable generation before caching it.
   const generation = currentPacketGeneration(frontier, doc.id, policy, context.fingerprint)
-  recentIncomingPackets.delete(doc.id)
-  recentIncomingPackets.set(doc.id, { ...packet, root: { id: doc.id, ownerPersonId: doc.ownerPersonId }, policy,
-    authority: context.fingerprint, revision, generation, baselineId: baselineId ?? null, weight })
+  return { root: { id: doc.id, ownerPersonId: doc.ownerPersonId }, policy,
+    authority: context.fingerprint, revision, generation, baselineId: baselineId ?? null, weight }
+}
+
+export function rememberIncomingPacketBinding(packet: IncomingPacket, binding: IncomingPacketBinding) {
+  recentIncomingPackets.delete(binding.root.id)
+  recentIncomingPackets.set(binding.root.id, { ...packet, ...binding })
   while (recentIncomingPackets.size > 8 || [...recentIncomingPackets.values()].reduce((sum, entry) => sum + entry.weight, 0) > maximumBytes)
     recentIncomingPackets.delete(recentIncomingPackets.keys().next().value!)
 }

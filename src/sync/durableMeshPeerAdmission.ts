@@ -146,3 +146,22 @@ export async function persistVerifiedPeerBundle(input: {
   if (authorizationChanged) await persist(upsert)
   else await upsert()
 }
+
+export async function pruneInvalidStoredPeers(store: PeerStore, credential: WorkspaceMeshCredential, localDeviceId: string,
+  clearRouteReconnects: (scope: string) => void) {
+  for (const peer of await store.listPeers(credential.workspaceId)) {
+    if (peer.deviceId === localDeviceId || peer.revokedAt || !peer.advertisement) continue
+    try {
+      await verifyWorkspaceMemberBundle(peer.advertisement, {
+        workspaceId: credential.workspaceId, ownerPersonId: credential.ownerPersonId,
+        ownerPublicKey: credential.ownerPublicKey, ownerCertificates: credential.ownerCertificates as DeviceCertificate[],
+        ownerHistory: ownerAuthorities(credential).slice(1),
+        allowStaleRoute: true,
+      })
+    } catch {
+      await defaultStorage.withWorkspaceAuthorityMutation(credential.workspaceId,
+        context => context.write(() => store.removePeer(credential.workspaceId, peer.deviceId)))
+      clearRouteReconnects(`${credential.workspaceId}:${peer.deviceId}:`)
+    }
+  }
+}

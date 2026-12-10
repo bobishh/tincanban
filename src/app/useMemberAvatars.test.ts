@@ -6,10 +6,12 @@ import { useMemberAvatars } from "./useMemberAvatars"
 import { emptyIdentityProfileState, observeLegacyIdentityProfile } from "../domain/identityProfileState"
 
 const storage = vi.hoisted(() => ({ loadPersonalRoot: vi.fn(), updatePersonalRootForIdentity: vi.fn() }))
+const worker = vi.hoisted(() => ({ readStoredMemberProfileData: vi.fn() }))
 const preferences = vi.hoisted(() => ({ listeners: new Set<(owner: string) => void>() }))
 const ownerId = "A".repeat(43)
 const ownerIdentity = { personId: ownerId, publicKey: "public-key", displayName: "Owner Example" }
 vi.mock("../storage", () => ({ defaultStorage: storage }))
+vi.mock("../sync/workspaceDocumentWorkerClient", () => worker)
 vi.mock("../sync/identityDevicePreferenceEvents", () => ({
   subscribeIdentityDevicePreferences: (listener: (owner: string) => void) => {
     preferences.listeners.add(listener)
@@ -94,6 +96,35 @@ it("Given a saved photo whose board write fails once, when storage recovers, the
       expect(avatars.avatarNotice.value).toBe("")
     })
   } finally { scope.stop(); vi.useRealTimers() }
+})
+
+it("Given a failed background profile read in the browser, when projection retries, then check saved data in the worker without opening a native document", async () => {
+  vi.useFakeTimers()
+  vi.stubGlobal("window", new EventTarget())
+  const active = { id: "active-board", entities: { [`member-profile:${ownerId}`]: { kind: "member_profile", data: JSON.stringify(photo) } } }
+  const background = "background-board"
+  const legacyRead = vi.fn(scopedPhotoRead(() => active))
+  const execute = vi.fn(async () => {})
+  const workspace = { ready: ref(true), docVersion: ref(1), availableWorkspaces: ref([{ id: background }]),
+    getCurrentProfile: () => ({ identity: ownerIdentity }), getActiveDoc: () => active,
+    withWorkspaceDoc: legacyRead, executeWorkspaceCommandAsync: execute } as unknown as ReturnType<typeof useTincanban>
+  let backgroundAttempts = 0
+  worker.readStoredMemberProfileData.mockImplementation(async (id: string) => {
+    if (id !== background) return JSON.stringify(photo)
+    if (++backgroundAttempts === 1) throw new Error("Member profile worker stopped")
+    return null
+  })
+  const scope = effectScope()
+  try {
+    const avatars = scope.run(() => useMemberAvatars(workspace))!
+    await vi.waitFor(() => expect(avatars.avatarNotice.value).toMatch(/sharing.*pending/i))
+    expect(execute).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(60_000)
+    await vi.waitFor(() => expect(avatars.avatarNotice.value).toBe(""))
+    expect(execute).toHaveBeenCalledExactlyOnceWith(background, { kind: "setMemberAvatar", ...photo })
+    expect(worker.readStoredMemberProfileData).toHaveBeenCalledWith(background, ownerId)
+    expect(legacyRead).not.toHaveBeenCalled()
+  } finally { scope.stop(); vi.useRealTimers(); vi.unstubAllGlobals(); worker.readStoredMemberProfileData.mockReset() }
 })
 
 it("Given a saved identity photo while startup checks are pending, when the workspace becomes ready, then publish the photo without another upload", async () => {

@@ -26,7 +26,7 @@ test("Given a mobile board with over 312k signed operations, When cold loading a
     const lead = Object.values(doc.entities).find(entity => entity.kind === "column" && entity.title === "Lead")!
     await app.executeCommandAsync({ kind: "createItem", id: "mobile-history-card", parentId: lead.id,
       title: "Memory check — Engineer", body: "Description line.\n".repeat(18400) })
-    const saved = app.getActiveDoc()!
+    const saved = await (await import("/e2e/support/nativeDocument.ts")).readNativeFixtureDocument(app.activeWorkspace.id)
     return { workspaceId: saved.id, heads: A.getHeads(saved).sort(), operations: A.getChangesMetaSince(saved, []).reduce((count, change) => count + change.maxOp - change.startOp + 1, 0) }
   })
   expect(fixture.operations).toBeGreaterThan(312_000)
@@ -37,14 +37,14 @@ test("Given a mobile board with over 312k signed operations, When cold loading a
   // Saved cards appear before history and access checks finish on reload.
   await expect(page.getByRole("button", { name: "Open workspaces", exact: true })).toBeEnabled({ timeout: 30_000 })
   expect(await page.evaluate(() => (window as Window & { __policyWorkers?: string[] }).__policyWorkers))
-    .toEqual(["workspace-admission"])
+    .toEqual(expect.arrayContaining(["workspace-document", "workspace-admission"]))
   // Current admission reuses the saved projection without a write. Exercise
   // failed persistence only when an older policy requires reclassification.
   await page.evaluate(async () => {
     const app = (await import("/src/test/stateFixture.ts")).useTincanban()
     const storage = (await import("/src/storage.ts")).defaultStorage
     const A = await import("/@id/@automerge/automerge/slim")
-    const doc = app.getActiveDoc()!
+    const doc = await (await import("/e2e/support/nativeDocument.ts")).readNativeFixtureDocument(app.activeWorkspace.id)
     const evidence = (await storage.loadCausalEvidence(doc.id))!
     evidence.admissionCheckpoint!.policy = "previous-policy"
     await storage.withWorkspaceTransaction(doc.id, transaction =>
@@ -68,7 +68,7 @@ test("Given a mobile board with over 312k signed operations, When cold loading a
   expect(await page.evaluate(async () => {
     const app = (await import("/src/test/stateFixture.ts")).useTincanban()
     await app.whenReady()
-    return (await import("/@id/@automerge/automerge/slim")).getHeads(app.getActiveDoc()!).sort()
+    return (await app.readWorkspaceHeads(app.activeWorkspace.id)).sort()
   })).toEqual(fixture.heads)
   await page.screenshot({ path: info.outputPath("mobile-large-history.png") })
 })

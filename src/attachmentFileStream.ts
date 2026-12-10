@@ -1,5 +1,6 @@
-import { BLOB_CHUNK_BYTES, type BlobDescriptor, type MeshBlobStore } from "@meta-uber/mesh-blob"
-import { createBlobStreamDescriptor } from "@meta-uber/mesh-blob/stream"
+import { BLOB_CHUNK_BYTES, createBlobDescriptorFromId, type BlobDescriptor, type BlobStorage } from "@meta-uber/mesh-blob"
+import { blake3 } from "@noble/hashes/blake3.js"
+import { bytesToHex } from "@noble/hashes/utils.js"
 
 async function* fileSlices(file: File) {
   for (let offset = 0; offset < file.size; offset += BLOB_CHUNK_BYTES) {
@@ -8,8 +9,11 @@ async function* fileSlices(file: File) {
 }
 
 /** Hash then replay bounded File slices; persistence publishes only after a second complete digest check. */
-export async function storeFileAttachment(store: MeshBlobStore, file: File): Promise<BlobDescriptor> {
-  const descriptor = await createBlobStreamDescriptor(fileSlices(file), file.size, file.name, file.type || "application/octet-stream")
+export async function storeFileAttachment(store: BlobStorage, file: File): Promise<BlobDescriptor> {
+  if (!file.size) throw new Error("File is empty")
+  const hash = blake3.create()
+  for await (const bytes of fileSlices(file)) hash.update(bytes)
+  const descriptor = createBlobDescriptorFromId(`blake3:${bytesToHex(hash.digest())}`, file.size, file.name, file.type)
   await store.putStream(descriptor, fileSlices(file))
   return descriptor
 }

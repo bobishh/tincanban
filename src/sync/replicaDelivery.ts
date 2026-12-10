@@ -14,7 +14,6 @@ type ReplicaDeliveryHost = {
   prepare(): Promise<void>
   reload(session: DeliverySession): Promise<void>
   provision(session: DeliverySession): Promise<string[]>
-  maintainWriters(session: DeliverySession): void
   catchingUp(): boolean
   begin(boardOnly: boolean): void
   end(): void
@@ -211,7 +210,6 @@ async function runDeliveryPass(pass: PassContext, session: DeliverySession, boar
   await Promise.all(appeared.map(config => queueBoard(config, !foreground.has(config.workspaceId))))
   await drainScopes(inflight)
   if (!pass.canContinue()) return
-  host.maintainWriters(session)
   host.report(failures, false)
 }
 

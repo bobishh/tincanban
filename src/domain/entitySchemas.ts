@@ -81,7 +81,13 @@ const fieldSchema = z.discriminatedUnion("valueType", [
   z.strictObject({ ...fieldBase, valueType: z.literal("number"), min: z.number().nullable(), max: z.number().nullable() }),
   z.strictObject({ ...fieldBase, valueType: z.literal("select"), options: z.record(z.string(), fieldOptionSchema) }),
 ])
-export const fileReferenceSchema = z.discriminatedUnion("type", [
+const blobDescriptorSchema = z.strictObject({
+  blobId: z.string().regex(/^blake3:[0-9a-f]{64}$/),
+  size: z.number().int().positive(),
+  name: z.string().min(1),
+  mediaType: z.string().min(1),
+})
+export const fileReferenceSchema = z.union([blobDescriptorSchema, z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("blob"),
     sha256: z.string().optional(),
@@ -92,7 +98,7 @@ export const fileReferenceSchema = z.discriminatedUnion("type", [
     fileName: z.string(),
   }),
   z.strictObject({ type: z.literal("local-file"), fileId: z.string(), fileName: z.string() }),
-])
+])])
 const documentSchema = z.strictObject({
   ...common, kind: z.literal("document"), documentKind: z.string().min(1),
   format: z.enum(["markdown", "html", "pdf", "file", "path"]), content: z.string().nullable(), file: fileReferenceSchema.nullable(),

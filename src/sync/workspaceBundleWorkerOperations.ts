@@ -1,8 +1,7 @@
 import { free, toJS } from "@automerge/automerge/slim"
-import { verifyBlobBytes } from "@meta-uber/mesh-blob"
 import { blobDescriptor, readStoredAttachment, writeStoredAttachment } from "../attachments"
 import { hasEntityKind, type FileReference } from "../domain/model"
-import { buildWorkspaceBundle, createAllWorkspaceArchive, readWorkspaceBundleV2, referenceBlobId,
+import { buildWorkspaceBundle, createAllWorkspaceArchive, readWorkspaceBundleV2,
   type WorkspaceExportProgress, type WorkspaceExportSummary } from "../domain/workspaceBundle"
 import { initializePolicyBrowserRuntime } from "../iroh"
 import { defaultStorage } from "../storage"
@@ -44,23 +43,24 @@ export async function importWorkspaceBundle(file: File) {
   if (!result.ok) throw new Error(result.error.message)
   const { doc, blobs, manifest } = result.value
   try {
+    const importedDocument = toJS(doc)
     let omittedAutomations = 0
     const bytesById = new Map(blobs.map(blob => [blob.blobId, blob.bytes]))
-    for (const entity of Object.values(doc.entities)) {
+    const restoreAttachment = async (reference: FileReference): Promise<FileReference> => {
+      const descriptor = blobDescriptor(reference)
+      const bytes = descriptor && bytesById.get(descriptor.blobId)
+      if (!descriptor || !bytes) return reference
+      await writeStoredAttachment(descriptor, bytes)
+      return descriptor
+    }
+    for (const entity of Object.values(importedDocument.entities)) {
       if (hasEntityKind(entity, "automation")) omittedAutomations++
-      const references = hasEntityKind(entity, "document") ? [entity.file]
-        : hasEntityKind(entity, "artifact") ? [entity.pdf, entity.sourceMarkdown] : []
-      for (const reference of references) {
-        if (!reference) continue
-        const descriptor = blobDescriptor(reference)
-        const blobId = referenceBlobId(reference)
-        const bytes = blobId ? bytesById.get(blobId) : undefined
-        if (descriptor && bytes) {
-          await verifyBlobBytes(descriptor, bytes)
-          await writeStoredAttachment(descriptor, bytes)
-        }
+      if (hasEntityKind(entity, "document") && entity.file) entity.file = await restoreAttachment(entity.file)
+      if (hasEntityKind(entity, "artifact")) {
+        entity.pdf = await restoreAttachment(entity.pdf)
+        if (entity.sourceMarkdown) entity.sourceMarkdown = await restoreAttachment(entity.sourceMarkdown)
       }
     }
-    return { importedDocument: toJS(doc), omittedAutomations, missingAttachments: manifest.missingBlobHashes.length }
+    return { importedDocument, omittedAutomations, missingAttachments: manifest.missingBlobHashes.length }
   } finally { free(doc) }
 }

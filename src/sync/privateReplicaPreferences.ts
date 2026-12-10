@@ -1,11 +1,9 @@
 import { canonicalizeJson } from "../domain/identity"
 import { parsePrivateReplicaConfig } from "./blindReplicaConfig"
-import type { BlindReplicaConfig, PrivateReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig, PrivateReplicaConfig } from "../product-replica/config"
 import { rustyOrigin as blindOrigin } from "@meta-uber/mesh-replication/rusty-replica"
 import type { ReplicaState } from "@meta-uber/mesh-replication/replica-engine"
 import type { BlindObject } from "@meta-uber/mesh-replication/rusty-replica"
-import type { RustyScopePolicyReceipt } from "../product-replica"
-import type { ReplicaWriterWorker } from "./replicaWriterWorkersState"
 import { assertRetainsReplicaContentKeys } from "./replicaContentKeys"
 
 type Clock = Record<string, number>
@@ -15,10 +13,7 @@ type Operation = { dot: Dot; context: Clock; purpose: ReplicaPurpose; config: Pr
 type Entry = { origin: string; scopeId: string; operations: Operation[] }
 type Progress = { revision: string; cursor: number; lastUploaded: string; replication?: ReplicaState<BlindObject> }
 export type PrivateReplicaWire = { version: 3 | 4 | 5; personId: string; clock: Clock; entries: Entry[] }
-export type ReplicaWriterUpgrade = { id: string; config: BlindReplicaConfig; confirmed?: RustyScopePolicyReceipt; workers?: ReplicaWriterWorker[];
-  localActivated?: true }
-export type PrivateReplicaState = PrivateReplicaWire & { actorId: string; progress: Record<string, Progress>;
-  writerUpgrades?: Record<string, ReplicaWriterUpgrade> }
+export type PrivateReplicaState = PrivateReplicaWire & { actorId: string; progress: Record<string, Progress> }
 const entryKey = (entry: Pick<Entry, "origin" | "scopeId">) => `${entry.origin}/${entry.scopeId}`
 const dotKey = (dot: Dot) => `${dot.actorId}:${dot.counter}`
 const copy = <T>(value: T): T => structuredClone(value)
@@ -245,20 +240,14 @@ export function mergePrivateReplicaState(state: PrivateReplicaState, incoming: u
 function selectedConfig(entry: Entry): PrivateReplicaConfig | undefined {
   if (entry.operations.some(operation => operation.config === null)) return
   const configs = entry.operations.map(operation => operation.config!)
-  // Policy revisions and the writer floor advance independently on enrolled devices.
-  // They do not rotate keys. Preserve causal evidence while joining only these monotonic fields.
+  // Join monotonic policy revisions only when the installed credentials match.
   const credentials = configs.map(config => {
     const { policyRevision, ...value } = config
     void policyRevision
-    if (value.purpose !== "identity") delete value.minimumWriterVersion
     return canonicalizeJson(value)
   })
   if (new Set(credentials).size !== 1) return
-  const selected = { ...configs[0]!, policyRevision: Math.max(...configs.map(config => config.policyRevision)) }
-  if (selected.purpose !== "identity" && configs.some(config => config.purpose !== "identity" && config.minimumWriterVersion === 2)) {
-    selected.minimumWriterVersion = 2
-  }
-  return selected
+  return { ...configs[0]!, policyRevision: Math.max(...configs.map(config => config.policyRevision)) }
 }
 
 function assertRetainedResourceKeys(previous: PrivateReplicaConfig, next: PrivateReplicaConfig): void {
@@ -297,8 +286,7 @@ export function canReplaceRetiredParticipantConfig(entry: Entry, incoming: Priva
   const previous = selectedConfig(entry)
   return Boolean(previous?.purpose === "workspace" && isRetiredParticipantConfig(previous) && !previous.removalPending &&
     previous.workspaceId === incoming.workspaceId && previous.servicePublicKey === incoming.servicePublicKey &&
-    previous.policyRevision <= incoming.policyRevision &&
-    (previous.minimumWriterVersion === undefined || incoming.minimumWriterVersion === previous.minimumWriterVersion))
+    previous.policyRevision <= incoming.policyRevision)
 }
 
 export function effectivePrivateReplicaConfigs(state: PrivateReplicaState): PrivateReplicaConfig[] {

@@ -3,7 +3,7 @@ import * as local from "../localDb"
 import type { LocalStatePlan } from "../localDb"
 import { encodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
 import { changeReplicaPreference, emptyPrivateReplicaState, mergePrivateReplicaState, portableReplicaState } from "./privateReplicaPreferences"
-import type { BlindReplicaConfig, IdentityReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig, IdentityReplicaConfig } from "../product-replica/config"
 import { exportPrivateReplicaState, getIdentityReplicaConfigurations, getPrivateReplicaProgress, getReplicaConfigurations, getReplicaPreferenceConflicts, persistPrivateReplicaProgress, persistPrivateReplicaState,
   receivePrivateReplicaState, setReplicaPreference } from "./privateReplicaRepository"
 
@@ -145,11 +145,11 @@ it("Given unchanged keys with concurrent policy observations and an uncertain up
   const pending = { requestId: crypto.randomUUID(), hash: token, bytes: 1, object: { version: 1 as const,
     scopeId: config.scopeId, keyEpoch: 1, nonce: "A".repeat(16), ciphertext: "A".repeat(23) } }
   await persistPrivateReplicaState(owner, selected, progress.generation, { ...progress, cursor: 17, generation: progress.generation + 1, pending })
-  await setReplicaPreference(owner, { ...selected, policyRevision: 2, minimumWriterVersion: 2 })
+  await setReplicaPreference(owner, { ...selected, policyRevision: 2 })
   await receivePrivateReplicaState(owner, portableReplicaState(changeReplicaPreference(peer, { ...config, policyRevision: 3 })))
   expect(await getReplicaPreferenceConflicts(owner)).toEqual([])
   const updated = (await getReplicaConfigurations(owner))[0]!
-  expect(updated).toMatchObject({ policyRevision: 3, minimumWriterVersion: 2, cursor: 17 })
+  expect(updated).toMatchObject({ policyRevision: 3, cursor: 17 })
   expect((await getPrivateReplicaProgress(owner, updated)).pending).toEqual(pending)
   expect(await getReplicaConfigurations(owner)).toEqual([updated])
 })

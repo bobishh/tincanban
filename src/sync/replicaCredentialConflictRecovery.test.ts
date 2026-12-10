@@ -16,7 +16,7 @@ const request = { origin: config.origin, scopeId: config.scopeId, servicePublicK
 it('Given incompatible same-epoch credentials, when an Owner proposes recovery, then preserve both keys, exact source evidence and every original binding', () => {
   const wire = conflicted(), before = structuredClone(wire)
   const proposal = buildReplicaCredentialConflictRecovery(wire, request)
-  expect(proposal.next).toMatchObject({ keyEpoch: 2, contentKey: key(3), policyRevision: 10, cursor: 0, lastUploaded: '', minimumWriterVersion: 2 })
+  expect(proposal.next).toMatchObject({ keyEpoch: 2, contentKey: key(3), policyRevision: 10, cursor: 0, lastUploaded: '' })
   expect(contentKeysForEpoch(proposal.next, 1)).toEqual([key(1), key(2)].sort())
   expect(proposal.previousVariants).toHaveLength(2)
   expect(proposal.sourceWire).toEqual(before)

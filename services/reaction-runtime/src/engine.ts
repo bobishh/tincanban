@@ -1,5 +1,5 @@
 import { initSync } from "@meta-uber/mesh-transport/wasm";
-import policy from "../../../vendor/meta-mesh/packages/mesh-transport/wasm/policy/meta_mesh_policy_bg.wasm";
+import policy from "../../../src/vendor/browser-policy/tincanban_browser_policy_bg.wasm";
 
 // Rusty-only participants also verify the certificates on signed chat records.
 initSync({ module: policy });

@@ -3,8 +3,19 @@ import { faviconRole } from "./support/favicon"
 import { createJobSearchWorkspace } from "./support/workspaces"
 
 test("Given an unreadable authority on one board, when creating and importing another board, then its owner access survives", async ({ page }) => {
+  await page.addInitScript(() => {
+    const post = Worker.prototype.postMessage
+    const genesisJobs: string[] = []
+    Object.assign(window, { genesisJobs })
+    Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+      const request = (message as { request?: { kind?: string; source?: { kind?: string } } })?.request
+      if (request?.kind === "workspace-genesis") genesisJobs.push(request.source?.kind ?? "")
+      Reflect.apply(post, this, [message, ...args])
+    }
+  })
   await page.goto("/")
   await createJobSearchWorkspace(page, "Broken authority")
+  expect(await page.evaluate(() => (window as Window & { genesisJobs: string[] }).genesisJobs)).toEqual(["new", "new"])
   await expect(page.getByLabel("Workspace role: owner")).toBeVisible()
   const brokenWorkspaceId = await page.evaluate(async () => (await import("/src/test/stateFixture.ts")).useTincanban().activeWorkspace.id)
   await createJobSearchWorkspace(page, "Healthy sibling")
@@ -43,6 +54,7 @@ test("Given an unreadable authority on one board, when creating and importing an
   await expect(workspaces).toBeHidden()
   await expect(page.getByRole("status").filter({ hasText: "Imported as a new board" })).toBeVisible()
   await expect(page.getByLabel("Workspace role: owner")).toBeVisible()
+  expect(await page.evaluate(() => (window as Window & { genesisJobs: string[] }).genesisJobs)).toEqual(["copy"])
   await page.reload()
   await expect(page.getByLabel("Workspace role: owner")).toBeVisible()
 })

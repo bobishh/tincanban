@@ -33,7 +33,7 @@ import { parseAutomationInstanceBody, type AutomationInstanceActivateBody, type 
 import { createAutomationInstanceIdentity, verifyAutomationInstanceIdentity, type AutomationInstanceIdentityProof } from "../../../src/domain/automationInstanceIdentity";
 import { resolveSigningContext } from "../../../src/domain/signingContext";
 import { parseAutomationDefinition } from "../../../src/domain/automationContract";
-import { verifyRustyWriterPolicyReceipt } from "../../../src/product-replica";
+import { verifyRustyScopePolicyReceipt } from "../../../src/product-replica";
 
 /** Publish a complete encrypted generation atomically; callers encrypt before entering this sync transaction. */
 export function writeReplicaChunksAtomically(storage: ExecutionSqlTransactionPort, generation: string, chunks: string[], updatedAt: number,
@@ -882,13 +882,13 @@ export class ExecutionCoordinator {
     const next = body.credentials;
     if (next.workspaceId !== body.workspaceId || next.origin !== body.storage.origin || next.scopeId !== body.storage.scopeId ||
       next.servicePublicKey !== body.storage.servicePublicKey || next.keyEpoch <= body.storage.keyEpoch) throw new Error("Replacement storage changed scope, service or epoch");
-    const receipt = await verifyRustyWriterPolicyReceipt(body.receipt, next, ownerPersonId, next.policyRevision);
+    const receipt = await verifyRustyScopePolicyReceipt(body.receipt, next, ownerPersonId, next.policyRevision);
     if (receipt.payload.revision !== next.policyRevision) throw new Error("Replacement storage policy differs from its confirmation");
     await guard();
     const targetHash = async (blind: AutomationActivationPacket["blind"]) => sha256Base64Url(new TextEncoder().encode(canonicalizeJson([
       blind.workspaceId, blind.origin, blind.scopeId, blind.servicePublicKey, blind.policyRevision, blind.keyEpoch,
       blind.contentKey, blind.historicalContentKeys ?? null, blind.historicalContentKeyVariants ?? null,
-      blind.readToken, blind.writeToken, blind.minimumWriterVersion ?? null,
+      blind.readToken, blind.writeToken,
     ])));
     const requestedTarget = await targetHash(next);
     const frozen = this.storageTransition();
@@ -943,7 +943,7 @@ export class ExecutionCoordinator {
     const storage = { origin: prior.blind.origin, scopeId: prior.blind.scopeId, keyEpoch: prior.blind.keyEpoch,
       servicePublicKey: prior.blind.servicePublicKey };
     if (canonicalizeJson(storage) !== canonicalizeJson(body.storage)) throw new Error("Storage maintenance targets another Rusty scope or key");
-    const receipt = await verifyRustyWriterPolicyReceipt(body.receipt, storage, owner, prior.blind.policyRevision);
+    const receipt = await verifyRustyScopePolicyReceipt(body.receipt, storage, owner, prior.blind.policyRevision);
     await guard();
     const secret = this.env.EVENT_STORAGE_SECRET!;
     const original = await this.loadReplicaState(secret);

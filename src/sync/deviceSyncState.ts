@@ -88,6 +88,18 @@ export function createDeviceSyncState() {
 
 export type DeviceSyncState = ReturnType<typeof createDeviceSyncState>
 
+export function resetPairingDialog(state: DeviceSyncState) {
+  state.isOpen.value = false
+  state.step.value = "idle"
+  state.qrCode.value = ""
+  state.inviteUrl.value = ""
+  state.copyNotice.value = ""
+  state.error.value = ""
+  state.authCode.value = ""
+  state.parsedInvite.value = null
+  state.ownerReconnectReview.value = null
+}
+
 export function formatSyncError(err: unknown, fallback: string) {
   const message = err instanceof Error ? err.message : String(err)
   return (message || fallback).slice(0, MAX_SYNC_ERROR_LENGTH)
@@ -107,14 +119,15 @@ export function userMessage(err: unknown, fallback: string) {
 }
 
 export type WorkspaceJoinGrant = WorkspaceGrant & { payload?: { workspaceId?: unknown; personId?: unknown } }
-export type WorkspaceJoinPayload = { error?: unknown; snapshot?: unknown; grants?: unknown; meshWorkspaces?: unknown }
+export type WorkspaceJoinPayload = { error?: unknown; grants?: unknown; meshWorkspaces?: unknown }
 
 export function validWorkspaceJoinPayload(payload: WorkspaceJoinPayload, workspaceIds: string[], personId: string):
-  payload is WorkspaceJoinPayload & { snapshot: string; grants: Array<WorkspaceJoinGrant & { payload: { workspaceId: string; personId: string } }> } {
-  if (typeof payload.snapshot !== "string" || !Array.isArray(payload.grants) || payload.grants.length !== workspaceIds.length) return false
+  payload is WorkspaceJoinPayload & { grants: Array<WorkspaceJoinGrant & { payload: { workspaceId: string; personId: string } }> } {
+  if (!Array.isArray(payload.grants) || payload.grants.length !== workspaceIds.length ||
+      !Array.isArray(payload.meshWorkspaces) || payload.meshWorkspaces.length !== workspaceIds.length) return false
   const grants = payload.grants as WorkspaceJoinGrant[]
-  return new Set(grants.map(grant => grant.payload?.workspaceId)).size === workspaceIds.length && grants.every(grant =>
-    grant.payload?.personId === personId && typeof grant.payload.workspaceId === "string" && workspaceIds.includes(grant.payload.workspaceId))
+  return new Set(grants.map(grant => grant?.payload?.workspaceId)).size === workspaceIds.length && grants.every(grant =>
+    grant?.payload?.personId === personId && typeof grant.payload.workspaceId === "string" && workspaceIds.includes(grant.payload.workspaceId))
 }
 
 export function meshOwnersMatch(meshWorkspaces: unknown, ownerPersonId: string): boolean {

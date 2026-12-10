@@ -9,7 +9,7 @@ import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
 import { WasmStateCore } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { importWorkspaceHistory } from "../product-replica/workspaceHistoryImport"
 import type { IncomingAuthorizationBundle } from "../product-replica/workspaceAdmission"
-import { liveAutomergeWorkspaceSync, workspaceSet } from "./workspaceSet"
+import { liveWorkspaceControl, workspaceSet } from "./workspaceSet"
 import { registerOwnerOfferProofs, serveOwnerOfferProofs, publishOwnerWorkspaceOffer, OwnerOfferAccessDenied } from "./ownerOfferProofs"
 import { createLiveWorkspaceSession } from "@meta-uber/mesh-runtime"
 import { clearProofPages } from "./proofPageCache"
@@ -114,9 +114,9 @@ it("Given approved future-board offer, pages bypass current scope and ACK waits 
     readPairingOrRawPrefix: async () => frame }
   let sent = false
   f.connection.acceptStream = async () => { if (!sent) { sent = true; return inbound }; return new Promise<never>(() => {}) }
-  const session = liveAutomergeWorkspaceSync(f.connection, "old-secret", {
+  const session = liveWorkspaceControl(f.connection, "old-secret", {
     read: async () => new Uint8Array(), merge: vi.fn(), activate: vi.fn(),
-  }, "existing-board", "local", "remote", undefined, {
+  }, "existing-board", "remote", undefined, {
     ownerWorkspaceOfferFrame: "mesh-owner-workspace-offer",
     onOwnerWorkspaceOffer: async () => f.target.receive(await f.target.resolveProofs(f.snapshot, f.connection, "old-secret"), false),
   })
@@ -140,9 +140,9 @@ it.each(["missing", "forged"] as const)("Given %s owner proof page, no durable w
     readPairingOrRawPrefix: async () => frame }
   let sent = false
   f.connection.acceptStream = async () => { if (!sent) { sent = true; return inbound }; return new Promise<never>(() => {}) }
-  const session = liveAutomergeWorkspaceSync(f.connection, "old-secret", {
+  const session = liveWorkspaceControl(f.connection, "old-secret", {
     read: async () => new Uint8Array(), merge: vi.fn(), activate: vi.fn(),
-  }, "existing-board", "local", "remote", undefined, {
+  }, "existing-board", "remote", undefined, {
     ownerWorkspaceOfferFrame: "mesh-owner-workspace-offer",
     onOwnerWorkspaceOffer: async () => f.target.receive(await f.target.resolveProofs(f.snapshot, f.connection, "old-secret"), false),
   })

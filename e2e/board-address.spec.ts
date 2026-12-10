@@ -2,6 +2,15 @@ import { expect, test } from "./support/coverage"
 import { createJobSearchWorkspace } from "./support/workspaces"
 
 test("Given two private boards, when switching, reloading and using history, then each stable address reopens that same board", async ({ page }) => {
+  await page.addInitScript(() => {
+    const send = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+      if ((message as { request?: { kind?: string } })?.request?.kind === "stored-workspace-summary") {
+        sessionStorage.setItem("board-address-worker", "used")
+      }
+      Reflect.apply(send, this, [message, ...args])
+    }
+  })
   await page.goto("/")
   await createJobSearchWorkspace(page, "First private board")
   await expect(page).toHaveURL(/\/boards\/[^/]+\/first-private-board$/)
@@ -19,6 +28,7 @@ test("Given two private boards, when switching, reloading and using history, the
   await page.goto(new URL(first).pathname.replace(/\/first-private-board$/, "/old-title") + "?view=board&rusty=https%3A%2F%2Frusty.example#target")
   await expect(page.getByRole("region", { name: "First private board", exact: true })).toBeVisible()
   await expect(page).toHaveURL(first + "?view=board#target")
+  expect(await page.evaluate(() => sessionStorage.getItem("board-address-worker"))).toBe("used")
   await page.reload()
   await expect(page.getByRole("region", { name: "First private board", exact: true })).toBeVisible()
   await expect(page).toHaveURL(first + "?view=board#target")

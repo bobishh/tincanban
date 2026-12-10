@@ -10,9 +10,6 @@ export function parseReplicaConfig(text: string): BlindReplicaConfig {
   if ((value.purpose !== undefined && value.purpose !== "workspace") || Object.hasOwn(value, "personId")) {
     throw new Error("Invalid Rusty workspace purpose")
   }
-  if (Object.hasOwn(value, "minimumWriterVersion") && value.minimumWriterVersion !== 2) {
-    throw new Error("Invalid Rusty writer version")
-  }
   validateConnectionFields(value)
   const keys = validateCredentialFields(value)
   validateLocalFields(value)
@@ -20,7 +17,6 @@ export function parseReplicaConfig(text: string): BlindReplicaConfig {
   return { purpose: "workspace", origin: blindOrigin(input.origin), scopeId: input.scopeId, workspaceId: input.workspaceId, servicePublicKey: input.servicePublicKey,
     readToken: input.readToken, writeToken: input.writeToken, ...keys, policyRevision: input.policyRevision,
     cursor: input.cursor, lastUploaded: input.lastUploaded, ...(input.removalPending ? { removalPending: true } : {}),
-    ...(input.minimumWriterVersion === 2 ? { minimumWriterVersion: 2 as const } : {}),
     ...(input.preferenceRevision ? { preferenceRevision: input.preferenceRevision } : {}),
     ...(input.boardAccess ? { boardAccess: parseStoredBoardStorageAccess(input.boardAccess) } : {}) }
 }
@@ -30,7 +26,6 @@ export function parsePrivateReplicaConfig(text: string, expectedPersonId?: strin
   const value: unknown = JSON.parse(text)
   if (!isRecord(value)) throw new Error("Invalid private Rusty settings")
   if (value.purpose === undefined || value.purpose === "workspace") return parseReplicaConfig(text)
-  if (Object.hasOwn(value, "minimumWriterVersion")) throw new Error("Rusty writer version is workspace-only")
   if (value.purpose !== "identity" || Object.hasOwn(value, "workspaceId")) throw new Error("Invalid private Rusty purpose")
   validateIdentityFields(value, expectedPersonId)
   validateConnectionFields(value, false)

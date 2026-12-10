@@ -5,9 +5,9 @@ import { resolveLocalSigningContext } from "../domain/localSigningContext"
 import type { useTincanban } from "../state"
 import { stateRuntime } from "../stateContext"
 import { assertWorkspaceWritesAllowed } from "../stateWorkspaceWriteGuard"
+import { verifyHistoryCheckpoint } from "./peerHistoryArchiveClient"
 import { defaultStorage } from "../storage"
 import { exportDocumentAuthorizationBundle, localWorkspaceAdmissionAuthority, workspaceRole } from "./changeAuthorization"
-import { verifyHistoryCheckpoint } from "./peerHistoryArchiveClient"
 
 export type HistoryCaptureSigner = { personId: string; deviceId: string; certificates: unknown[] }
 export type NativeHistorySource = {
@@ -28,16 +28,6 @@ export type NativeHistorySource = {
   nowMs: number
 }
 
-export class HistoryCaptureSourceChangedError extends Error {
-  constructor(readonly baselineId: string) {
-    super("The board changed during history capture. Sync and retry to archive the new changes.")
-    this.name = "HistoryCaptureSourceChangedError"
-  }
-}
-
-export function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
-  return left.length === right.length && left.every((byte, index) => byte === right[index])
-}
 export async function prepareWorkspaceHistorySource(tincanban: ReturnType<typeof useTincanban>, workspaceId: string,
   profile: ReturnType<typeof captureProfile>, transitionId: string, ensureCurrent: () => void | Promise<void>) {
   const { doc, bytes, authorization } = await loadCaptureSource(tincanban, workspaceId, profile, ensureCurrent)
@@ -49,7 +39,7 @@ export async function prepareWorkspaceHistorySource(tincanban: ReturnType<typeof
     binding, { certificates, currentAuthority, ensureCurrent, domain: "MESH-HISTORY/1", expiresAt: Date.now() + 60_000 })
   const preparationSigner = await resolveSigningContext({ workspaceId, transitionId })
   const signer = { personId: profile.identity.personId, deviceId: profile.device.deviceId, certificates: signingEvidence(preparationSigner).certificates }
-  return { source, signer, bytes, resolveSigningContext }
+  return { source, signer, resolveSigningContext }
 }
 
 export function captureProfile(tincanban: ReturnType<typeof useTincanban>) {
@@ -131,7 +121,7 @@ function captureAuthorityGuard(tincanban: ReturnType<typeof useTincanban>, works
 const blockedCheckpointRevisions = new Map<string, string>()
 
 /** Fail closed: presentation/dismissal never turns quarantined raw history into safe retention deletion. */
-export async function checkpointAdmissionReady(tincanban: ReturnType<typeof useTincanban>, workspaceId: string, bytes?: Uint8Array): Promise<boolean> {
+async function checkpointAdmissionReady(tincanban: ReturnType<typeof useTincanban>, workspaceId: string, bytes?: Uint8Array): Promise<boolean> {
   if (!checkpointRuntimeReady(tincanban)) return false
   const profile = tincanban.getCurrentProfile()
   if (!profile) return false

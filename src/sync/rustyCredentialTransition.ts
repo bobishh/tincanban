@@ -11,7 +11,6 @@ import { drainFrozenReplica } from "./replicaCredentialDrain"
 import { workspaceOwnerSigningContext } from "./workspaceOwnerSigning"
 import { ensureRustyPersonPolicy, updateRustyManagementPolicy } from "./rustyManagementClient"
 import { approveRustyScope } from "./rustyEnrollment"
-import { ensureWorkspaceReplicaWriter } from "./workspaceReplicaWriter"
 import { discoverWorkspaceReplicaWorkers } from "./workspaceReplicaWorkers"
 import { assertAutomationStorageRotationSupported, prepareAutomationStorageRotation, readAutomationInstance,
   rotateAutomationStorageCredentials } from "../app/automationInstanceClient"
@@ -19,7 +18,7 @@ import { activateCredentialTransitionJournal, beginCredentialTransitionJournal, 
   completeCredentialTransitionJournal, readCompletedDeviceRevocation, confirmCredentialTransitionPerson, confirmCredentialTransitionScope,
   confirmCredentialTransitionWorker, readCredentialTransitionJournal, type CredentialTransitionJournal } from "./replicaCredentialTransitionJournal"
 import { withLocalStateWriteLock } from "../localStateLock"
-import type { PrivateReplicaConfig } from "./blindReplication"
+import type { PrivateReplicaConfig } from "../product-replica/config"
 import { completeScopeEnrollmentIntent } from "./rustyEnrollmentJournal"
 import { traceDiagnosticOperation } from "./telemetry"
 
@@ -99,9 +98,9 @@ async function prepareTransitionPhase(seed: TransitionSeed, journal: CredentialT
     throw new Error("Current pinned Rusty connections are required")
   const workspaceIds = [...new Set(configurations.flatMap(config => config.purpose === "identity" ? [] : [config.workspaceId]))]
   const contexts = await Promise.all(workspaceIds.map(async workspaceId => {
-    const doc = await app.readWorkspaceDoc(workspaceId)
+    const workspace = await app.readWorkspaceSummary(workspaceId)
     guardIdentity()
-    if (doc.id !== workspaceId || doc.ownerPersonId !== owner)
+    if (workspace.id !== workspaceId || workspace.ownerPersonId !== owner)
       throw new Error("Only the current Owner of every connected board can revoke this identity's Rusty access")
     return workspaceOwnerSigningContext(profile, workspaceId, "rusty-credential-transition", { origin, revokedDeviceId: deviceId })
   }))
@@ -113,7 +112,6 @@ async function prepareTransitionPhase(seed: TransitionSeed, journal: CredentialT
   await guard()
   if (!journal && !await readReplicaCredentialFreeze(owner, origin)) {
     await ensureRustyPersonPolicy(service, profile, true, { ensureCurrent: guard })
-    await upgradeTransitionWriters(seed, configurations)
     await guard()
   }
   let preparedCohorts: WorkerCohort[] | undefined
@@ -124,18 +122,7 @@ async function prepareTransitionPhase(seed: TransitionSeed, journal: CredentialT
 }
 
 function assertTransitionService(service: Awaited<ReturnType<typeof discoverBlindKeeper>>) {
-  if (service.personManagement !== 1 || service.scopeManagement !== 1 || service.scopeEnrollmentRetry !== 1 ||
-      service.writerPolicy?.maximumWriterVersion !== 2) throw new Error("Update Rusty before removing device access")
-}
-
-async function upgradeTransitionWriters(seed: TransitionSeed, configurations: PrivateReplicaConfig[]) {
-  for (const config of configurations) {
-    if (config.purpose === "identity" || config.minimumWriterVersion === 2) continue
-    const { createBlindReplica } = await import("./blindReplicaStore")
-    await createBlindReplica(config, seed.app, seed.guardIdentity, async () => {}).drainPending()
-    const upgraded = await ensureWorkspaceReplicaWriter(seed.app, config, seed.guardIdentity)
-    if (upgraded.minimumWriterVersion !== 2) throw new Error("Finish Rusty writer compatibility before revoking a device")
-  }
+  if (service.personManagement !== 1 || service.scopeManagement !== 1 || service.scopeEnrollmentRetry !== 1) throw new Error("Update Rusty before removing device access")
 }
 
 async function inspectTransitionWorkers(seed: TransitionSeed, configurations: readonly PrivateReplicaConfig[], guard: () => Promise<void>) {
@@ -201,7 +188,7 @@ async function confirmTransitionScopes(phase: TransitionPhase, initial: Credenti
     await guard()
     await approveRustyScope(selected.next, profile, false, { scopePurpose: selected.next.purpose === "identity" ? "person-identity" : "workspace",
       requireExactRetry: true, expectedPolicyRevision: selected.previous.policyRevision,
-      ...(selected.previous.purpose === "identity" ? {} : { minimumWriterVersion: 2 }), ensureCurrent: guard,
+      ensureCurrent: guard,
       confirmed: async receipt => {
         await guard()
         journal = await confirmCredentialTransitionScope(pending, profile, selected.previous.scopeId, receipt, guardIdentity)
@@ -218,7 +205,7 @@ async function rotateTransitionWorkers(phase: TransitionPhase, initial: Credenti
     const selected = pending.resources.find(item => item.previous.scopeId === worker.scopeId)!
     if (selected.next.purpose === "identity") throw new Error("Identity scope cannot have a Worker")
     const confirmation = journal.scopes.find(item => item.scopeId === worker.scopeId)!
-    const credentials = { ...selected.next, policyRevision: confirmation.receipt.payload.revision, minimumWriterVersion: 2 as const }
+    const credentials = { ...selected.next, policyRevision: confirmation.receipt.payload.revision }
     const rotated = await rotateAutomationStorageCredentials(profile, { ...worker.route, storage: pin(selected.previous),
       transitionId: pending.id, credentials, receipt: confirmation.receipt }, { ensureCurrent: guard })
     journal = await confirmCredentialTransitionWorker(pending, profile, worker.route, worker.scopeId, "rotated", rotated.proof, guardIdentity)
@@ -237,8 +224,8 @@ async function finishActivatedTransition(app: TransitionApp, profile: LocalProfi
       const { createIdentityReplica } = await import("./identityReplicaStore")
       if (!await createIdentityReplica(config, profile, guard).push()) throw new Error("Private profile is still changing; resume fresh-epoch confirmation")
     } else {
-      const { createBlindReplica } = await import("./blindReplicaStore")
-      await createBlindReplica(config, app, guard, async () => {}).flushCurrentSnapshot()
+      const { createWorkspaceMirrorReplica } = await import("./workspaceMirrorReplica")
+      await (await createWorkspaceMirrorReplica(app, config, guard)).flushCurrentSnapshot()
     }
     guard()
   }

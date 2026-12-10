@@ -168,25 +168,22 @@ describe("Iroh gossip and blobs support in match", () => {
     expect(() => codec.decode(frame, "sync-request", "secret-b")).toThrow("Pairing authorization failed")
   })
 
-  it("WasmBlobEngine creates content-addressed blob with ticket and verifies payload", () => {
+  it("WasmBlobEngine creates content-addressed blob and verifies payload", () => {
     const engine = new WasmBlobEngine()
     const data = new TextEncoder().encode("resume attachment markdown")
-    const blob = engine.createBlob(data, "resume.md", "text/markdown", null)
+    const blob = engine.createBlob(data, "resume.md", "text/markdown")
 
     expect(blob.blobId).toMatch(/^blake3:[0-9a-f]{64}$/)
-    expect(blob.hash).toMatch(/^[0-9a-f]{64}$/)
-    expect(blob.ticket).toBeDefined()
+    expect(blob).toMatchObject({ name: "resume.md", mediaType: "text/markdown", size: data.length })
     expect(blob.size).toBe(data.byteLength)
 
-    expect(engine.hasBlob(blob.hash)).toBe(true)
-    expect(engine.getBlob(blob.hash)).toEqual(data)
-    expect(engine.verifyBlob(blob.hash, data)).toBe(true)
+    expect(engine.hasBlob(blob.blobId.slice("blake3:".length))).toBe(true)
+    expect(engine.getBlob(blob.blobId.slice("blake3:".length))).toEqual(data)
+    expect(engine.verifyBlob(blob.blobId.slice("blake3:".length), data)).toBe(true)
 
-    // Verify Automerge entity schema validates the blob reference with ticket
     const fileRef = {
       type: "blob" as const,
-      hash: blob.hash,
-      ticket: blob.ticket,
+      hash: blob.blobId.slice("blake3:".length),
       byteLength: blob.size,
       mimeType: blob.mediaType,
       fileName: blob.name,

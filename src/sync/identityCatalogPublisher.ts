@@ -11,7 +11,7 @@ import { requireIdentityAuthorityView } from "./identityAuthorityStore"
 import { readIdentityRustyServicePin } from "./identityRustyServiceCatalog"
 import { getIdentityReplicaConfigurations } from "./privateReplicaRepository"
 import { captureIdentityCatalogAccess } from "./identityCatalogAccess"
-import type { IdentityReplicaConfig } from "./blindReplication"
+import type { IdentityReplicaConfig } from "../product-replica/config"
 
 type RetainedAuthorization = { version: 1; personId: string; deviceId: string;
   request: DeviceAuthorizationRequest; approval: DeviceAuthorizationApproval }

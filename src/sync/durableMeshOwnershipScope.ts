@@ -7,10 +7,10 @@ import { workspaceOwnerSigningContext } from "./workspaceOwnerSigning"
 import { meshRecordSigning } from "./meshRecordSigning"
 import type { DeviceCertificate } from "../domain/model"
 import type { WorkspaceSetStore } from "./workspaceSet"
-import { publishConfirmedWorkspace, workspaceSet } from "./workspaceSet"
 import type { WorkspaceOwnershipTransfer, WorkspaceRevocation, WorkspaceSuccessionClaim, WorkspaceSuccessionPolicy,
-  WorkspaceSuccessionVote, WorkspaceMemberBundle, verifyWorkspaceMemberBundle } from "./meshRecords"
-import { createWorkspaceOwnershipTransfer } from "./meshRecords"
+  WorkspaceSuccessionVote, WorkspaceMemberBundle } from "./meshRecords"
+import { publishConfirmedWorkspace } from "./workspaceSet"
+import { createWorkspaceOwnershipTransfer, verifyWorkspaceMemberBundle } from "./meshRecords"
 import { defaultStorage } from "../storage"
 import type { WorkspaceAuthorityRecord, PeerStore, WorkspaceMeshCredential, WorkspacePeerRecord } from "./peerStore"
 import { meshCatalog, ownerAuthorities, ownershipTransfers, revocations, revokedPersonIds, successionClaims, successionPolicy,
@@ -25,7 +25,6 @@ export type OwnershipTransferState = {
   targetAdvertisement?: WorkspaceMemberBundle
   target?: VerifiedWorkspaceMember
   transfer?: WorkspaceOwnershipTransfer
-  current: WorkspaceMeshCredential
   nextScopeAuthoritySnapshot?: ScopeAuthoritySnapshot
 }
 
@@ -33,6 +32,13 @@ export type OwnershipMergePlan = {
   accepted: WorkspaceOwnershipTransfer[]
   steps: Array<{ record: WorkspaceOwnershipTransfer; accepted: WorkspaceOwnershipTransfer[]; previousOwnerEpoch: number }>
   persistCatalog: boolean
+}
+
+export function verifyOwnershipRecipient({ credential, targetAdvertisement }: OwnershipTransferState) {
+  return verifyWorkspaceMemberBundle(targetAdvertisement!, {
+    workspaceId: credential.workspaceId, ownerPersonId: credential.ownerPersonId, ownerPublicKey: credential.ownerPublicKey,
+    ownerCertificates: credential.ownerCertificates as DeviceCertificate[], ownerHistory: ownerAuthorities(credential).slice(1),
+  })
 }
 
 function appendScopeSuccessionTransfer(snapshot: ScopeAuthoritySnapshot, claim: WorkspaceSuccessionClaim,
@@ -254,16 +260,6 @@ export async function persistScopeAuthoritySnapshot(store: PeerStore, workspaceI
   await write(() => store.putWorkspaceAuthority({ ...authority, scopeAuthoritySnapshot: merged }))
 }
 
-export async function confirmedOwnershipSnapshot(store: WorkspaceSetStore, workspaceId: string, transfer: WorkspaceOwnershipTransfer,
-  scopeAuthoritySnapshot: ScopeAuthoritySnapshot | undefined, exportWorkspace: (workspaceId: string) => Promise<MeshExport>) {
-  return workspaceSet({ ...store, readMesh: async id => {
-    const mesh = await exportWorkspace(id)
-    if (id !== workspaceId) return mesh
-    return { ...mesh, ownershipTransfers: [...(mesh.ownershipTransfers ?? []), transfer],
-      scopeAuthoritySnapshot: scopeAuthoritySnapshot ?? mesh.scopeAuthoritySnapshot }
-  } }, [workspaceId]).snapshot()
-}
-
 export async function createOwnershipProposal(profile: LocalProfile, workspaceId: string,
   target: { payload: { personId: string }; publicKey: string; certificates: DeviceCertificate[] }, credential: WorkspaceMeshCredential,
   store: PeerStore, workspaceStore: Pick<WorkspaceSetStore, "readAuthorityHeads">) {
@@ -284,12 +280,6 @@ export async function createOwnershipProposal(profile: LocalProfile, workspaceId
   return { transfer, scopeAuthoritySnapshot }
 }
 
-export async function publishConfirmedToSessions(sessions: SessionEntry[], secret: string, snapshot: Uint8Array, message: string, timeoutMs?: number) {
-  const receipts = await Promise.allSettled(sessions.map(session => publishConfirmedWorkspace(session.connection, secret, snapshot, timeoutMs)))
-  await Promise.all(sessions.flatMap((session, index) => receipts[index]?.status === "rejected" ? [session.evict(message)] : []))
-  return receipts.some(receipt => receipt.status === "fulfilled")
-}
-
 export async function recoverScopeAuthority(store: PeerStore, workspaceId: string, snapshots: unknown[],
   ensureCurrent: () => void = () => {}): Promise<WorkspaceAuthorityRecord | undefined> {
   return defaultStorage.withWorkspaceAuthorityMutation(workspaceId, async context => {
@@ -302,4 +292,89 @@ export async function recoverScopeAuthority(store: PeerStore, workspaceId: strin
     }
     return authority ?? current ?? undefined
   })
+}
+
+export function ownershipTransferReceipt(raw: unknown, workspaceId: string, remotePersonId: string, recipient: string) {
+  const catalog = meshRustRuntime().state.validateMeshCatalog(raw, Date.now()) as MeshExport
+  const [transfer] = catalog.ownershipTransfers ?? []
+  if (catalog.ownershipTransfers?.length !== 1 || typeof transfer?.signature !== "string" ||
+      transfer.payload?.workspaceId !== workspaceId || transfer.payload.fromOwnerPersonId !== remotePersonId ||
+      transfer.payload.toOwnerPersonId !== recipient ||
+      !Array.isArray(transfer.payload.workspaceHeads) || !transfer.payload.workspaceHeads.length ||
+      transfer.payload.workspaceHeads.length > 256 ||
+      transfer.payload.workspaceHeads.some(head => typeof head !== "string" || !head)) {
+    throw new Error("Invalid workspace ownership transfer")
+  }
+  return { catalog, transfer }
+}
+
+export async function confirmOwnershipDelivery(workspaceId: string, state: OwnershipTransferState,
+  flushPeer: (workspaceId: string, endpoint: string) => Promise<void>,
+  trace: (event: string, detail: Record<string, unknown>, level: "warn") => void) {
+  const mesh: MeshExport = { version: 1, peers: [], revocations: [], ownershipTransfers: [state.transfer!],
+    scopeAuthoritySnapshot: state.nextScopeAuthoritySnapshot }
+  const bytes = meshRustRuntime().state.encodeWorkspaceSet([{ id: workspaceId, bytes: "", mesh }])
+  const results = await Promise.allSettled(state.sessions.map(async session => {
+    try {
+      await flushPeer(workspaceId, session.endpoint)
+    } catch (error) {
+      trace("ownership.frontier.delivery-failed", { workspaceId,
+        reason: error instanceof Error ? error.message : String(error) }, "warn")
+      throw error
+    }
+    await publishConfirmedWorkspace(session.connection, state.credential.transportSecret, bytes)
+  }))
+  if (!results.some(result => result.status === "fulfilled")) {
+    for (const result of results) if (result.status === "rejected") {
+      trace("ownership.receipt.failed", { workspaceId,
+        reason: result.reason instanceof Error ? result.reason.message : String(result.reason) }, "warn")
+    }
+    throw new Error("Ownership delivery is unconfirmed. Keep both devices open and retry the same recipient.")
+  }
+}
+
+export async function planWorkspaceOwnershipTransfer(workspaceId: string, personId: string, store: PeerStore,
+  profilePromise: Promise<LocalProfile>, peersPromise: Promise<WorkspacePeerRecord[]>, activeSessions: Iterable<SessionEntry>) {
+  const [profile, credential, allPeers, pendingProposal] = await Promise.all([
+    profilePromise, store.getWorkspaceCredential(workspaceId), peersPromise,
+    store.getPendingOwnershipTransfer(workspaceId),
+  ])
+  if (pendingProposal) planOwnershipMerge(credential!, [pendingProposal.transfer as WorkspaceOwnershipTransfer])
+  const advertisements = allPeers.map(peer => peer.advertisement)
+  const targetPeers = allPeers.filter(peer => peer.personId === personId && !peer.revokedAt)
+  const sessions = [...activeSessions].filter(session => session.workspaceId === workspaceId &&
+    session.remotePersonId === personId && session.ownershipReceiptSupported)
+  const plan = meshRustRuntime().state.planOwnershipAuthorityFlow({
+    localPersonId: profile.identity.personId, ownerPersonId: credential?.ownerPersonId ?? null,
+    credentialEpoch: credential?.epoch ?? null, targetPersonId: personId,
+    peers: allPeers.map((peer, index) => ({ personId: peer.personId, revoked: Boolean(peer.revokedAt),
+      online: targetPeers.some(target => target.deviceId === peer.deviceId && sessions.some(session => session.deviceId === target.deviceId)),
+      hasAdvertisement: Boolean(advertisements[index]) })),
+    transfers: credential ? [...ownershipTransfers(credential), ...(pendingProposal ? [pendingProposal.transfer as WorkspaceOwnershipTransfer] : [])]
+      .map(record => record.payload) : [],
+    confirmationSessionCount: sessions.length,
+  })
+  const targetAdvertisement = plan.selection.advertisementIndex === null ? undefined
+    : advertisements[plan.selection.advertisementIndex] as WorkspaceMemberBundle | undefined
+  const pending = pendingProposal && plan.selection.pendingIndex === ownershipTransfers(credential!).length
+    ? pendingProposal : undefined
+  const state: OwnershipTransferState = { profile, credential: credential!, sessions,
+    targetAdvertisement, transfer: pending?.transfer as WorkspaceOwnershipTransfer | undefined,
+    nextScopeAuthoritySnapshot: pending?.scopeAuthoritySnapshot }
+  return { actions: plan.actions, state }
+}
+
+export async function assertOwnershipFrontier(store: PeerStore, credential: WorkspaceMeshCredential,
+  remotePersonId: string, heads: string[], ensureCurrent: () => Promise<void>) {
+  const workspaceId = credential.workspaceId
+  await ensureCurrent()
+  const current = await store.getWorkspaceCredential(workspaceId)
+  if (current?.ownerPersonId !== remotePersonId || current.epoch !== credential.epoch) {
+    throw new Error("Workspace ownership changed before confirmation")
+  }
+  const { coversStoredWorkspaceFrontier } = await import("./workspaceDocumentWorkerClient")
+  if (!await coversStoredWorkspaceFrontier(workspaceId, heads)) {
+    throw new Error("Ownership transfer requires the signed workspace frontier")
+  }
+  await ensureCurrent()
 }

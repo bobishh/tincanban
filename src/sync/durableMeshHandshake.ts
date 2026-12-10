@@ -19,7 +19,7 @@ import { DurableMeshBase, MeshNodeRestart, assertRequiredMeshCapabilities, CAUSA
 import { DurableMeshAuthority } from "./durableMeshAuthority"
 import { subscribeIdentityDevicePreferences } from "./identityDevicePreferenceEvents"
 import { meshRecordSigning } from "./meshRecordSigning"
-import { defaultStorage } from "../storage"
+import { pruneInvalidStoredPeers } from "./durableMeshPeerAdmission"
 import { WorkspaceConnectionConflict } from "./identityWorkspaceRouteRecovery"
 
 type InstallSessionArguments = [
@@ -36,7 +36,6 @@ type InstallSessionArguments = [
   remotePersonId?: string,
   ownerWorkspaceSupported?: boolean,
   ownerWorkspaceOfferFrame?: "mesh-owner-workspace-offer" | "mesh-owner-workspace-offer-page-v1",
-  blobTransferSupported?: boolean,
   remoteEndpoint?: string,
 ]
 
@@ -196,6 +195,7 @@ export abstract class DurableMeshHandshake extends DurableMeshAuthority {
     this.trace("node.shutdown", { sessions: this.sessions.size, pendingIncoming: this.pendingIncomingConnections })
     this.stopWatch?.()
     this.stopWatch = undefined
+    this.options.workspacePeers?.stop()
     this.activeWorkspaceIds = undefined
     const offline = this.offlineHandler
     this.offlineHandler = undefined
@@ -285,11 +285,22 @@ export abstract class DurableMeshHandshake extends DurableMeshAuthority {
       credential = await this.refreshOwnerCertificates(credential, profile, certificates)
       await this.refreshOwnBundle(credential, profile, endpoint, certificates)
       await this.pruneInvalidStoredPeers(credential, profile.device.deviceId)
+      await this.announceWorkspaceRoute(credential, profile)
       // Diagnostic hashing must never delay or fail connection preparation.
       void sha256Base64Url(new TextEncoder().encode(credential.transportSecret)).then(credentialId =>
         this.trace("credential.prepared", { workspaceId: credential.workspaceId, localDeviceId: profile.device.deviceId,
           localEndpointId: endpoint, credentialId })).catch(() => {})
     }
+  }
+
+  protected async announceWorkspaceRoute(credential: WorkspaceMeshCredential, profile: LocalProfile): Promise<void> {
+    const node = this.node
+    const peers = this.options.workspacePeers
+    if (!node || !peers || typeof window === "undefined") return
+    await peers.attach({ node, credential, profile, peer: await this.ownBundle(credential),
+      peers: () => this.peerInstances(credential.workspaceId), ensureCurrent: () => {
+        if (this.stopped || this.node !== node) throw new Error("Workspace transport changed")
+      } })
   }
 
   protected async dropSessions() {
@@ -344,12 +355,10 @@ export abstract class DurableMeshHandshake extends DurableMeshAuthority {
       credential.workspaceId, remote.deviceId, remote.instanceId, remote.issuedAt, remote.routeSequence,
       "incoming", connection as SyncConnection, features.heartbeatSupported,
       connectionId, features.ownershipReceiptSupported, remote.personId, features.ownerWorkspaceSupported, features.ownerWorkspaceOfferFrame,
-      features.blobTransferSupported, remote.endpoint)
+      remote.endpoint)
     },
-    afterInstalled: ({ credential, remote, request, connection, features }) => {
-      if (request.capabilities.includes("departure-delivery-v1")) this.departureDeliveryConnections.add(connection as SyncConnection)
-      return this.afterIncomingInstall(credential, remote, request.ownerWorkspaceIds, connection as SyncConnection, features.ownerWorkspaceOfferFrame)
-    },
+    afterInstalled: ({ credential, remote, request, connection, features }) =>
+      this.afterIncomingInstall(credential, remote, request.ownerWorkspaceIds, connection as SyncConnection, features.ownerWorkspaceOfferFrame),
     trace: (event, detail, level) => this.trace(event, detail, level),
     failed: (stage, error) => this.reportProtocolFailure(stage, error),
   }, this.handshakeCodec)
@@ -368,7 +377,16 @@ export abstract class DurableMeshHandshake extends DurableMeshAuthority {
 
   protected async acceptConnection(connection: SyncConnection, signal?: AbortSignal,
     initial?: { stream: DuplexStream; frame: Uint8Array }, connectionId = this.connectionId("incoming")) {
-    await this.browserHandshake.accept(connection, initial, connectionId, signal)
+    const acceptControl = async (frame?: { stream: DuplexStream; frame: Uint8Array }) => {
+      await this.browserHandshake.accept(connection, frame, connectionId, signal)
+    }
+    if (initial || !this.options.workspacePeers) return acceptControl(initial)
+    try {
+      await this.options.workspacePeers.accept(connection, signal, acceptControl)
+    } catch (error) {
+      if (!signal?.aborted) this.reportProtocolFailure("Incoming workspace", error)
+      await connection.close().catch(() => undefined)
+    }
   }
 
   protected async mergeIncomingAuthority(credential: WorkspaceMeshCredential, request: {
@@ -418,7 +436,7 @@ export abstract class DurableMeshHandshake extends DurableMeshAuthority {
       ownershipTransfers: ownershipTransfers(credential), successionPolicy: successionPolicy(credential),
       successionVotes: successionVotes(credential), successionClaims: successionClaims(credential),
       revocations: revocations(credential), deviceRevocations: deviceRevocations(credential), departures: departures(credential),
-      ownerWorkspaceIds, capabilities: [...this.handshakeCodec.capabilities(), CAUSAL_WRITE_ADMISSION_CAPABILITY, "identity-device-preferences-v1", "departure-delivery-v1"] }, credential.workspaceId)
+      ownerWorkspaceIds, capabilities: [...this.handshakeCodec.capabilities(), CAUSAL_WRITE_ADMISSION_CAPABILITY, "identity-device-preferences-v1"] }, credential.workspaceId)
   }
 
   protected async afterIncomingInstall(credential: WorkspaceMeshCredential, remote: IncomingPeer,
@@ -511,23 +529,7 @@ export abstract class DurableMeshHandshake extends DurableMeshAuthority {
     const index = meshRustRuntime().state.selectMeshHandshakeBundle(peers, deviceId, this.instanceId)
     return index === null ? undefined : peers[index]
   }
-
-  protected async pruneInvalidStoredPeers(credential: WorkspaceMeshCredential, localDeviceId: string) {
-    for (const peer of await this.store.listPeers(credential.workspaceId)) {
-      if (peer.deviceId === localDeviceId || peer.revokedAt || !peer.advertisement) continue
-      try {
-        await verifyWorkspaceMemberBundle(peer.advertisement, {
-          workspaceId: credential.workspaceId, ownerPersonId: credential.ownerPersonId,
-          ownerPublicKey: credential.ownerPublicKey, ownerCertificates: credential.ownerCertificates as DeviceCertificate[],
-          ownerHistory: ownerAuthorities(credential).slice(1),
-          allowStaleRoute: true,
-        })
-      } catch {
-        await defaultStorage.withWorkspaceAuthorityMutation(credential.workspaceId,
-          context => context.write(() => this.store.removePeer(credential.workspaceId, peer.deviceId)))
-        this.clearRouteReconnects(`${credential.workspaceId}:${peer.deviceId}:`)
-      }
-    }
+  protected pruneInvalidStoredPeers(credential: WorkspaceMeshCredential, localDeviceId: string) {
+    return pruneInvalidStoredPeers(this.store, credential, localDeviceId, route => this.clearRouteReconnects(route))
   }
-
 }

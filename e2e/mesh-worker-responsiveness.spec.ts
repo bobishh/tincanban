@@ -3,32 +3,27 @@ import { populatedBoard } from "./support/detailedBoard"
 
 test("Given mesh computation pending in its worker, when searching cards, then board responds before computation completes", async ({ page }) => {
   await populatedBoard(page)
-  const workerCreated = page.waitForEvent("worker", worker => worker.url().includes("meshScopeWorker"))
-  await page.evaluate(async () => {
-    const { createBackgroundMeshScope } = await import("/src/sync/meshScopeClient.ts")
-    const state = (await import("/src/test/stateFixture.ts")).useTincanban()
-    const runtime = createBackgroundMeshScope(state.activeWorkspace.id, "test-secret")
-    await runtime.startDocumentSync("test-local", "test-remote")
-    Object.assign(window, { testMeshScope: runtime, testMeshDocument: await state.readWorkspaceBytes(state.activeWorkspace.id) })
-  })
-  const worker = await workerCreated
+  const worker = page.workers().find(worker => worker.url().includes("workspaceDocumentWorker"))
+  if (!worker) throw new Error("The board did not start its document worker")
   let finished = false
   const busy = worker.evaluate(() => {
     const until = Date.now() + 2_000
     while (Date.now() < until) { /* deterministic pending CPU work outside UI */ }
   }).then(() => { finished = true })
-  const publishing = page.evaluate(async () => {
-    const fixture = window as unknown as { testMeshScope: import("@meta-uber/mesh-runtime").MeshScopeExecutor; testMeshDocument: Uint8Array }
-    return Boolean((await fixture.testMeshScope.preparePublish(fixture.testMeshDocument, undefined, undefined, undefined, undefined)).documentFrame)
+  const computing = page.evaluate(async () => {
+    const { evaluateWorkspaceInWorker } = await import("/src/sync/workspaceDocumentWorkerClient.ts")
+    const { readWorkspaceEngineCheckpoint } = await import("/src/sync/workspaceEngineCheckpoint.ts")
+    const state = (await import("/src/test/stateFixture.ts")).useTincanban()
+    const checkpoint = (await readWorkspaceEngineCheckpoint(state.activeWorkspace.id))!
+    const reply = await evaluateWorkspaceInWorker(checkpoint.configuration, "null", checkpoint.bytes,
+      '{"type":"inspectEditor"}', Date.now())
+    return JSON.parse(reply).editorDocument.length > 0
   })
   await page.getByRole("searchbox", { name: "Search cards" }).fill("missing-while-syncing")
   await expect(page.getByText("No matching cards", { exact: true })).toBeVisible()
   expect(finished).toBe(false)
   await busy
-  expect(await publishing).toBe(true)
-  await page.evaluate(async () => {
-    await (window as unknown as { testMeshScope: import("@meta-uber/mesh-runtime").MeshScopeExecutor }).testMeshScope.free?.()
-  })
+  expect(await computing).toBe(true)
   await page.getByRole("button", { name: "Clear search and filters" }).click()
   await expect(page.locator(".board .lead-card")).toHaveCount(55)
 })
@@ -36,16 +31,17 @@ test("Given mesh computation pending in its worker, when searching cards, then b
 test("Given malformed mesh data, when worker rejects it, then board remains usable and valid computation can retry", async ({ page }) => {
   await populatedBoard(page)
   const result = await page.evaluate(async () => {
-    const { createBackgroundMeshScope } = await import("/src/sync/meshScopeClient.ts")
+    const { evaluateWorkspaceInWorker } = await import("/src/sync/workspaceDocumentWorkerClient.ts")
+    const { readWorkspaceEngineCheckpoint } = await import("/src/sync/workspaceEngineCheckpoint.ts")
     const state = (await import("/src/test/stateFixture.ts")).useTincanban()
-    const runtime = createBackgroundMeshScope(state.activeWorkspace.id, "test-secret")
-    await runtime.startDocumentSync("test-local", "test-remote")
+    const checkpoint = (await readWorkspaceEngineCheckpoint(state.activeWorkspace.id))!
+    const inspect = (bytes: string) => evaluateWorkspaceInWorker(checkpoint.configuration, "null", bytes,
+      '{"type":"inspectEditor"}', Date.now())
     let rejected = false
-    try { await runtime.preparePublish(new Uint8Array([1, 2, 3]), undefined, undefined, undefined, undefined) }
+    try { await inspect("damaged") }
     catch { rejected = true }
-    const plan = await runtime.preparePublish(await state.readWorkspaceBytes(state.activeWorkspace.id), undefined, undefined, undefined, undefined)
-    await runtime.free?.()
-    return { rejected, retried: Boolean(plan.documentFrame) }
+    const recovered = JSON.parse(await inspect(checkpoint.bytes))
+    return { rejected, retried: recovered.editorDocument.length > 0 }
   })
   expect(result).toEqual({ rejected: true, retried: true })
   await page.getByRole("searchbox", { name: "Search cards" }).fill("Performance card 54")

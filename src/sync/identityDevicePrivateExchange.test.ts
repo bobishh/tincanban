@@ -55,7 +55,7 @@ it("Given an active credential freeze targeting a peer before server confirmatio
   const key = (byte: number) => toBase64Url(new Uint8Array(32).fill(byte))
   const config = { purpose: "workspace" as const, workspaceId: "board", scopeId: "scope-1", origin: f.origin,
     servicePublicKey: f.servicePublicKey, contentKey: key(2), readToken: key(3), writeToken: key(4), keyEpoch: 1,
-    policyRevision: 1, cursor: 0, lastUploaded: "", minimumWriterVersion: 2 as const }
+    policyRevision: 1, cursor: 0, lastUploaded: "" }
   await setReplicaPreference(f.profile.identity.personId, config)
   await prepareReplicaCredentialFreeze(f.profile, f.origin, f.servicePublicKey, "revoked-peer", () => {})
   await expect(assertIdentityDevicePrivateExchangeAllowed(f.profile, "revoked-peer", () => {})).rejects.toThrow(/revok|transition|private.*exchange/i)
@@ -68,7 +68,7 @@ it("Given a strictly validated conflict freeze, When profile state is published 
   const key = (byte: number) => toBase64Url(new Uint8Array(32).fill(byte))
   const config = { purpose: "workspace" as const, workspaceId: "board", scopeId: "scope-1", origin: f.origin,
     servicePublicKey: f.servicePublicKey, contentKey: key(2), readToken: key(3), writeToken: key(4), keyEpoch: 1,
-    policyRevision: 2, cursor: 0, lastUploaded: "", minimumWriterVersion: 2 as const }
+    policyRevision: 2, cursor: 0, lastUploaded: "" }
   await setReplicaPreference(owner, config)
   await receivePrivateReplicaState(owner, portableReplicaState(changeReplicaPreference(emptyPrivateReplicaState(owner, "remote"),
     { ...config, contentKey: key(5) })))

@@ -1,6 +1,7 @@
+import { privateReplicaBinding } from "../sync/privateReplicaBinding"
+import { workspaceEditorHeads } from "../workspaceEditorDocument"
 import type { prepareAutomationActivation as prepareActivation } from "./automation"
 import type { useTincanban } from "../state"
-import * as Automerge from "@automerge/automerge/slim"
 import type { BlindReplicaConfig } from "./blindReplication"
 import type { AutomationWorkerIdentity, AutomationConfiguration } from "./automation"
 import { automationEntityId, automationLifecycle } from "../domain/automationLifecycle"
@@ -15,7 +16,6 @@ import { encodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
 import { assertWorkspaceReplicaPurpose } from "../sync/replicaPurpose"
 import { withLocalStateWriteLock } from "../localStateLock"
 import { assertReplicaCredentialsUnfrozen, replicaCredentialFreezeKey } from "../sync/replicaCredentialFreeze"
-import { privateReplicaBinding } from "../sync/privateReplicaBinding"
 import { parseAutomationMeshConnection, type AutomationMeshConnection } from "../domain/automationMeshConnection"
 import { withWorkspaceAuthorityRaceRetry } from "./workspaceAuthorityRetry"
 
@@ -79,15 +79,15 @@ export async function exportApprovedAutomation(tincanban: ReturnType<typeof useT
     if (config) await assertReplicaCredentialsUnfrozen(profile.identity.personId, config)
     verifyOwnerDevice()
   }
-  if (config && !mesh) config = await readCurrentWriterConfig(tincanban, config, profile, ensureCurrent)
+  if (config && !mesh) config = await readCurrentScopeConfig(tincanban, config, profile, ensureCurrent)
   await ensureCurrent()
   const doc = await tincanban.readWorkspaceDoc(workspaceId)
   const worker = JSON.parse(workerIdentity) as AutomationWorkerIdentity
   if (renewal) requireRenewalBinding(doc, worker.definitionId, config, renewal)
-  const capturedHeads = Automerge.getHeads(doc).sort().join(",")
+  const capturedHeads = workspaceEditorHeads(doc).sort().join(",")
   const activeWorkspaceMatches = () => {
     const active = tincanban.getActiveDoc()
-    return Boolean(active && active.id === doc.id && Automerge.getHeads(active).sort().join(",") === capturedHeads)
+    return Boolean(active && active.id === doc.id && workspaceEditorHeads(active).sort().join(",") === capturedHeads)
   }
   const currentAuthority = async () => {
     await ensureCurrent()
@@ -136,6 +136,11 @@ export async function exportApprovedAutomation(tincanban: ReturnType<typeof useT
     await ensureCurrent()
   }
   packet.initial = await recordBoardApproval(tincanban, doc, packet, profile, worker, Boolean(configuration || standing), ensureCurrent)
+  if (config && (!mesh || storage)) {
+    const { createWorkspaceMirrorReplica } = await import("../sync/workspaceMirrorReplica")
+    const mirror = await createWorkspaceMirrorReplica(tincanban, config, verifyOwnerDevice)
+    await mirror.flushCurrentSnapshot()
+  }
   await ensureCurrent()
   return serializeApprovedConnection(packet, profile, storage, mesh, ensureCurrent)
   }
@@ -204,13 +209,15 @@ async function recordBoardApproval(tincanban: ReturnType<typeof useTincanban>, d
   const currentAuthorization = { ...latestAuthorization, authority: { ...latestAuthorization.authority,
     currentOwner: { ...latestAuthorization.authority.currentOwner, certificates: [...certificates.values()] } } }
   const workspaceId = packet.workspaceId
-  const { readOwnerHistorySnapshot } = await import("../sync/receivedHistoryBaselineRepository")
+  const { readOwnerHistorySnapshotInWorker } = await import("../sync/peerHistoryArchiveClient")
   const guard = () => {
     if (tincanban.getActiveDoc()?.id !== workspaceId || tincanban.getCurrentProfile()?.device.deviceId !== profile.device.deviceId) {
       throw new Error("Workspace or identity changed while exporting the checkpoint")
     }
   }
-  const [authority, history] = await Promise.all([readWorkspaceSigningAuthority(workspaceId), readOwnerHistorySnapshot(workspaceId, guard)])
+  const [authority, history] = await Promise.all([
+    readWorkspaceSigningAuthority(workspaceId), readOwnerHistorySnapshotInWorker(workspaceId, guard),
+  ])
   await ensureCurrent()
   if (authority.invalid || !authority.authority?.scopeAuthoritySnapshot) throw new Error("Board is missing its signed authority record")
   return { ...packet.initial, document: encodeBlindBytes(currentBytes), authorization: currentAuthorization,
@@ -256,12 +263,10 @@ export async function registerConnectionServiceAccess(tincanban: ReturnType<type
   await registerAutomationServiceAccess(profile, packet.blind, identity, grant, packet.initial.scopeAuthoritySnapshot, ensureCurrent)
 }
 
-async function readCurrentWriterConfig(tincanban: ReturnType<typeof useTincanban>, requested: BlindReplicaConfig,
+async function readCurrentScopeConfig(tincanban: ReturnType<typeof useTincanban>, requested: BlindReplicaConfig,
   profile: LocalProfile, ensureCurrent: () => Promise<void>): Promise<BlindReplicaConfig> {
-  const [{ getReplicaConfigurations }, { ensureWorkspaceReplicaWriter }] = await Promise.all([
-    import("../sync/privateReplicaRepository"), import("../sync/workspaceReplicaWriter"),
-  ])
   await ensureCurrent()
+  const { getReplicaConfigurations } = await import("../sync/privateReplicaRepository")
   const configs = await getReplicaConfigurations(profile.identity.personId)
   await ensureCurrent()
   const saved = configs.find(value => value.origin === requested.origin &&
@@ -277,13 +282,12 @@ async function readCurrentWriterConfig(tincanban: ReturnType<typeof useTincanban
   }
   await assertReplicaCredentialsUnfrozen(profile.identity.personId, saved)
   ensureIdentity()
-  const confirmed = await ensureWorkspaceReplicaWriter(tincanban, saved, ensureIdentity)
-  await ensureCurrent()
   const refreshed = (await getReplicaConfigurations(profile.identity.personId)).find(value => value.origin === saved.origin &&
     value.scopeId === saved.scopeId && value.workspaceId === saved.workspaceId)
   await ensureCurrent()
-  if (!refreshed || refreshed.removalPending || refreshed.minimumWriterVersion !== confirmed.minimumWriterVersion ||
-    privateReplicaBinding(profile.identity.personId, refreshed) !== privateReplicaBinding(profile.identity.personId, confirmed)) {
+  ensureIdentity()
+  if (!refreshed || refreshed.removalPending ||
+    privateReplicaBinding(profile.identity.personId, refreshed) !== privateReplicaBinding(profile.identity.personId, saved)) {
     throw new Error("Rusty workspace policy changed during automation approval; retry with refreshed access")
   }
   await assertReplicaCredentialsUnfrozen(profile.identity.personId, refreshed)

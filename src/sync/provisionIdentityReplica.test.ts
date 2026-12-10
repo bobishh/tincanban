@@ -14,7 +14,7 @@ it("Given profile provisioning shares a frozen Rusty origin, when its background
   const config = { purpose: "workspace" as const, workspaceId: "board", scopeId: "scope", ...access,
     contentKey: toBase64Url(new Uint8Array(32).fill(2)), readToken: toBase64Url(new Uint8Array(32).fill(3)),
     writeToken: toBase64Url(new Uint8Array(32).fill(4)), keyEpoch: 1, policyRevision: 1, cursor: 0,
-    lastUploaded: "", minimumWriterVersion: 2 as const }
+    lastUploaded: "" }
   await setReplicaPreference(profile.identity.personId, config)
   await prepareReplicaCredentialFreeze(profile, access.origin, servicePublicKey, "revoked-device", () => {})
   const fetch = vi.fn(async () => { throw new Error("discovery must not run while frozen") })

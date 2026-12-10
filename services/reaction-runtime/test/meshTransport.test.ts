@@ -1,19 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BrowserNode, initSync } from "@meta-uber/mesh-transport/transport-wasm";
-import { initSync as initPolicy, WasmMeshAuthenticatedSessions } from "@meta-uber/mesh-transport/wasm";
+import { evaluateWorkspace, initSync as initPolicy } from "../../../src/vendor/browser-policy/tincanban_browser_policy.js";
 import { meshNetworkConnection } from "@meta-uber/mesh-transport";
-import { MeshHandshakeCodec } from "@meta-uber/mesh-runtime";
 import { profileFromIdentitySeedForDevice } from "@meta-uber/mesh-identity";
-import { createPeerAdvertisement } from "@meta-uber/mesh-workspace";
+import { BrowserWorkspaceRuntime, createPeerAdvertisement } from "@meta-uber/mesh-workspace";
 import * as Automerge from "@automerge/automerge/slim";
 import automerge from "@automerge/automerge/automerge.wasm";
-import policy from "../../../vendor/meta-mesh/packages/mesh-transport/wasm/policy/meta_mesh_policy_bg.wasm";
+import policy from "../../../src/vendor/browser-policy/tincanban_browser_policy_bg.wasm";
 import transport from "../../../vendor/meta-mesh/packages/mesh-transport/transport-wasm/meta_mesh_bg.wasm";
 import { initializePolicyBrowserRuntime, meshIngressBudgetProfile } from "../../../src/iroh";
 import { createAutomationMembershipGrant } from "../../../src/product-replica/automationGrant";
-import { liveAutomergeWorkspaceSync, type LiveWorkspaceSync, type WorkspaceSetStore } from "../../../src/sync/workspaceSet";
+import { recordGenesisAuthority } from "../../../src/sync/changeAuthorization";
+import { bootstrapIdentity } from "../../../src/domain/identity";
 import { createWorkspaceDoc } from "../../../src/test/boardFixture";
+import type { AutomationMeshStore } from "../../../workers/automation/src/replica";
 import { dialWorkspacePeer, withAutomationMeshPeer } from "../src/meshTransport";
 
 const relay = process.env.TINCANBAN_E2E_IROH_RELAY_ORIGIN;
@@ -47,16 +48,15 @@ test("Given a reachable Mesh peer, the Reflux runtime can use the board's config
   } finally { await remote.close("Mesh transport acceptance complete"); }
 });
 
-test("Given a standing automation member, when it dials a workspace peer, then reconcile current data and confirm durable delivery", {
+test("A freshly approved Reflux participant reads the shared workspace and retains it across restart", {
   skip: !relay, timeout: 15_000,
 }, async () => {
   initPolicy({ module: policy });
   await initializePolicyBrowserRuntime();
   await Automerge.initializeWasm(automerge as unknown as Uint8Array);
-  const owner = await profileFromIdentitySeedForDevice(seed(), "Owner", seed());
+  const owner = await bootstrapIdentity("Owner");
   const participant = await profileFromIdentitySeedForDevice(seed(), "Reflux", seed());
   const workspaceId = "automation-workspace";
-  const secret = crypto.randomUUID();
   const ownerAuthority = { personId: owner.identity.personId, publicKey: owner.identity.publicKey, certificates: [owner.certificate] };
   const authority = { currentOwner: ownerAuthority, genesisOwner: ownerAuthority, currentEpoch: 1, genesisEpoch: 1,
     ownershipTransfers: [], successionClaims: [], revocations: [], departures: [], deviceRevocations: [] };
@@ -68,56 +68,69 @@ test("Given a standing automation member, when it dials a workspace peer, then r
     columns: { lead: bindings["status.lead"]!, interview: bindings["status.interview"]!, rejected: bindings["status.rejected"]! },
     fieldIds: [bindings["field.company"]!],
   } });
-  const bytes = Automerge.save(document);
-  const newer = Automerge.change(document, draft => { draft.title = "Current peer copy"; });
-  let remoteBytes = Automerge.save(newer);
-  let localBytes = bytes;
-  Automerge.free(newer);
+  const [proof] = await recordGenesisAuthority(document, owner);
+  const [change] = Automerge.getAllChanges(document);
+  let retained: Awaited<ReturnType<AutomationMeshStore["checkpoint"]["read"]>>;
   initSync({ module: transport });
   const remote = await BrowserNode.start(seed(), [relay!]);
-  let remoteLive: LiveWorkspaceSync | undefined;
   try {
     await remote.waitForRelayUrl();
     const inbox = await remote.accept();
     const peer = await createPeerAdvertisement(owner, workspaceId, remote.endpointId);
-    const codec = new MeshHandshakeCodec();
-    const remoteAdmitted = inbox.accept().then(async incoming => {
+    const handshake = { workspaceId, peer, capabilities: ["iroh-gossip-v1", "automerge-sync-v1", "device-revocation-v1"] };
+    const store: AutomationMeshStore = {
+      checkpoint: {
+        read: async () => retained,
+        async compareAndSet(revision, bytes) {
+          if ((retained?.revision ?? 0) !== revision) return false;
+          retained = { revision: crypto.randomUUID(), bytes };
+          return true;
+        },
+      },
+      read: async () => Automerge.save(document),
+      readProofs: async () => [proof!],
+      async applyProjection(bytes) {
+        const view = Automerge.load<{ title: string }>(bytes);
+        try { assert.equal(view.title, "Applications"); } finally { Automerge.free(view); }
+      },
+      ensureCurrent: () => {},
+    };
+    let checkpoint: typeof retained;
+    const runtime = new BrowserWorkspaceRuntime({
+      workspace: workspaceId, handshake: () => handshake, policy: { evaluateWorkspace },
+      config: { localDevice: owner.device.deviceId, localPerson: owner.identity.personId, localAccessEpoch: 1 },
+      initialSnapshot: { empty: { workspaceId, genesisOwner: ownerAuthority, genesisEpoch: 1,
+        expectedCurrentOwner: ownerAuthority, document: [] } },
+      storage: {
+        read: async () => checkpoint,
+        async compareAndSet(revision, bytes) {
+          if ((checkpoint?.revision ?? 0) !== revision) return false;
+          checkpoint = { revision: crypto.randomUUID(), bytes };
+          return true;
+        },
+      },
+      blobs: { readRange: async () => undefined, putStream: async () => { throw new Error("Unexpected attachment"); } },
+      connect: async () => { throw new Error("Unexpected outbound connection"); },
+    });
+    await runtime.commitSignedChange(change!, proof!);
+    async function serve() {
+      const incoming = await inbox.accept();
       assert.ok(incoming);
       const connection = meshNetworkConnection(incoming, meshIngressBudgetProfile());
-      const stream = await connection.acceptStream();
-      const request = codec.readRequest(await stream.read(), secret, workspaceId);
-      const sessions = new WasmMeshAuthenticatedSessions();
       try {
-        const admitted = sessions.admit(request, { workspaceId, genesisOwner: ownerAuthority, genesisEpoch: 1,
-          expectedCurrentOwner: ownerAuthority, document: Array.from(bytes), ownershipTransfers: [], successionClaims: [],
-          revocations: [], deviceRevocations: [], departures: [] }, connection.remoteEndpointId!, Date.now());
-        await stream.send(codec.encodeResponse(secret, { workspaceId, peer, revocations: [], ownershipTransfers: [],
-          successionVotes: [], successionClaims: [], capabilities: [...codec.capabilities(), "causal-write-admission-v1"] }));
-        await stream.closeSend();
-        remoteLive = liveAutomergeWorkspaceSync(connection, secret, {
-          read: async () => remoteBytes, merge: async (_id, value) => { remoteBytes = value; }, activate: async () => {},
-        }, workspaceId, owner.device.deviceId, participant.device.deviceId);
-        void remoteLive.done.catch(() => {});
-        return admitted;
-      } finally { sessions.free(); }
-    });
-    const store: WorkspaceSetStore = {
-      read: async () => localBytes, merge: async (_id, value) => { localBytes = value; }, activate: async () => {},
-    };
-    await withAutomationMeshPeer({ workspaceId, secret, peer, relayUrl: relay!, authority, document: bytes, profile: participant, grant }, store, async link => {
-      assert.equal((await remoteAdmitted).role, "automation");
-      const current = Automerge.load<{ title: string }>(localBytes);
-      let edited = current;
-      try {
-        assert.equal(current.title, "Current peer copy");
-        edited = Automerge.change(current, draft => { draft.title = "Durably delivered"; });
-        localBytes = Automerge.save(edited);
-      } finally { Automerge.free(edited); }
-      await link.publish();
-      assert.deepEqual(remoteBytes, localBytes);
-    });
+        await runtime.receivePeer(connection);
+        await runtime.receivePeer(connection);
+      } finally { await connection.close(); }
+    }
+    const input = { workspaceId, peer, relayUrl: relay!, authority, profile: participant, grant };
+    await Promise.all([serve(), withAutomationMeshPeer(input, store, async () => {})]);
+    assert.ok(retained?.bytes);
+    await Promise.all([serve(), withAutomationMeshPeer(input, store, async link => {
+      const receipt = await link.publish();
+      assert.equal(receipt.peerDeviceId, owner.device.deviceId);
+    })]);
   } finally {
-    await remoteLive?.close().catch(() => {});
     await remote.close("Mesh admission acceptance complete");
+    Automerge.free(document);
   }
 });

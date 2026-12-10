@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { browserPolicyAlias } from '../../scripts/browser-policy-alias.mjs';
 
 const service = dirname(fileURLToPath(import.meta.url));
 const root = resolve(service, '../..');
@@ -15,6 +16,7 @@ for (const value of [sourceSha, sdkSha]) if (!/^[a-f0-9]{40}$/.test(value)) thro
 const wasm = {
   name: 'participant-wasm',
   setup(builder) {
+    builder.onResolve({ filter: browserPolicyAlias.find }, () => ({ path: browserPolicyAlias.replacement }));
     builder.onResolve({ filter: /\.wasm$/ }, async args => {
       if (args.pluginData?.participantWasmResolved) return;
       const resolved = await builder.resolve(args.path, {

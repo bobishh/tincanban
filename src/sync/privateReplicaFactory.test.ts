@@ -1,17 +1,17 @@
 import { ref } from "vue"
 import { beforeEach, expect, test, vi } from "vitest"
-import type { BlindReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig } from "../product-replica/config"
+import type { AttachmentCoverageStatus } from "./attachmentReplicationTypes"
 
 const mocks = vi.hoisted(() => ({
   provision: vi.fn(async () => ({})), pending: vi.fn(), create: vi.fn(), resume: vi.fn(), configurations: vi.fn(), conflicts: vi.fn(), persist: vi.fn(),
 }))
 
-vi.mock("./privateReplicaRepository", () => ({ privateReplicaBinding: () => "fixture-binding", readReplicaWriterUpgrade: mocks.pending,
+vi.mock("./privateReplicaRepository", () => ({ privateReplicaBinding: () => "fixture-binding",
   getPrivateReplicaConfigurations: mocks.configurations, getPrivateReplicaConflictSummaries: mocks.conflicts,
   persistPrivateReplicaProgress: mocks.persist }))
 vi.mock("./provisionIdentityReplicas", () => ({ provisionIdentityReplicas: mocks.provision }))
-vi.mock("./blindReplicaStore", () => ({ createBlindReplica: mocks.create }))
-vi.mock("./workspaceReplicaWriter", () => ({ ensureWorkspaceReplicaWriter: mocks.resume }))
+vi.mock("./workspaceMirrorReplica", () => ({ createWorkspaceMirrorReplica: mocks.create }))
 
 const config: BlindReplicaConfig = {
   workspaceId: "workspace-route", origin: "https://rusty.example", scopeId: "scope-route",
@@ -26,88 +26,23 @@ beforeEach(() => {
   mocks.resume.mockResolvedValue({ ...config, minimumWriterVersion: 2 })
 })
 
-test("Given no durable writer transition, when a legacy replica resolves and syncs, then maintenance is queued after ordinary sync instead of awaited", async () => {
+test("Given a workspace mirror reports coverage, then it cannot restore a removed credential or replace other connections", async () => {
   const { resolvePrivateReplica } = await import("./privateReplicaFactory")
-  const sync = vi.fn(async () => true)
-  mocks.create.mockReturnValue({ sync })
-  const queueWriterMaintenance = vi.fn()
-  const cache = new Map()
-  const session = { owner: "owner", guard: vi.fn(), configs: ref([config]), cache,
-    reload: vi.fn(async () => {}), queueWriterMaintenance }
-  const app = { getCurrentProfile: () => ({ identity: { personId: "owner" } }) }
-
-  const replica = await resolvePrivateReplica(app as never, config, session as never)
-  expect(mocks.resume).not.toHaveBeenCalled()
-  expect(await replica.sync()).toBe(true)
-  expect(sync).toHaveBeenCalledOnce()
-  expect(queueWriterMaintenance).toHaveBeenCalledOnce()
-})
-
-test("Given a durable writer transition, when strict resume fails, then do not construct a writer that can bypass it", async () => {
-  const { resolvePrivateReplica } = await import("./privateReplicaFactory")
-  const transition = { id: "pending-transition" }
-  mocks.pending.mockResolvedValue(transition)
-  mocks.resume.mockRejectedValue(new Error("Worker discovery unavailable"))
-  const session = { owner: "owner", guard: vi.fn(), configs: ref([config]), cache: new Map(), reload: vi.fn(async () => {}) }
-  const app = { getCurrentProfile: () => ({ identity: { personId: "owner" } }) }
-
-  await expect(resolvePrivateReplica(app as never, config, session as never)).rejects.toThrow("Worker discovery unavailable")
-  expect(mocks.resume).toHaveBeenCalledOnce()
-  expect(mocks.resume).toHaveBeenCalledWith(app, config, session.guard, { storageOnly: true })
-  expect(mocks.create).not.toHaveBeenCalled()
-})
-
-test("Given locally activated Rusty policy and unfinished automation confirmation, when resolving and syncing, then never await automation or its maintenance lock", async () => {
-  const { resolvePrivateReplica } = await import("./privateReplicaFactory")
-  mocks.pending.mockResolvedValue({ id: "pending-transition", localActivated: true })
-  mocks.resume.mockImplementation(() => new Promise(() => {}))
-  const sync = vi.fn(async () => true)
-  mocks.create.mockReturnValue({ sync })
-  const queueWriterMaintenance = vi.fn()
-  const current = { ...config, minimumWriterVersion: 2 as const }
-  const session = { owner: "owner", guard: vi.fn(), configs: ref([current]), cache: new Map(),
-    reload: vi.fn(async () => {}), queueWriterMaintenance }
-  const app = { getCurrentProfile: () => ({ identity: { personId: "owner" } }) }
-  const replica = await resolvePrivateReplica(app as never, current, session as never)
-  expect(await replica.sync()).toBe(true)
-  expect(mocks.resume).not.toHaveBeenCalled()
-  expect(sync).toHaveBeenCalledOnce()
-  expect(queueWriterMaintenance).toHaveBeenCalledWith(current)
-})
-
-test("Given locally active policy and a newer signed receipt retained after interruption, when resolving storage, then recover only its exact Rusty policy before constructing the writer", async () => {
-  const { resolvePrivateReplica } = await import("./privateReplicaFactory")
-  const current = { ...config, minimumWriterVersion: 2 as const }
-  const updated = { ...current, policyRevision: current.policyRevision + 1 }
-  mocks.pending.mockResolvedValue({ id: "retained-policy-receipt", localActivated: true,
-    confirmed: { payload: { revision: updated.policyRevision } } })
-  mocks.resume.mockResolvedValue(updated)
-  const session = { owner: "owner", guard: vi.fn(), configs: ref([current]), cache: new Map(), reload: vi.fn(async () => {}) }
-  const app = { getCurrentProfile: () => ({ identity: { personId: "owner" } }) }
-  await resolvePrivateReplica(app as never, current, session as never)
-  expect(mocks.resume).toHaveBeenCalledWith(app, current, session.guard, { storageOnly: true })
-  expect(mocks.create.mock.calls[0]?.[0]).toEqual(updated)
-})
-
-test("Given a stale full-list completion, when one scope reports progress, then keep other scopes and do not restore a removed credential", async () => {
-  const { resolvePrivateReplica } = await import("./privateReplicaFactory")
-  let report: ((value: BlindReplicaConfig, configurations?: BlindReplicaConfig[]) => Promise<void>) | undefined
-  mocks.create.mockImplementation((_config, _app, _guard, persist) => {
-    report = persist
+  let report: ((statuses: AttachmentCoverageStatus[]) => void) | undefined
+  mocks.create.mockImplementation((_app, _config, _guard, reportCoverage) => {
+    report = reportCoverage
     return { sync: vi.fn(async () => true) }
   })
   const other = { ...config, workspaceId: "other-board", scopeId: "other-scope" }
-  const removed = { ...config, workspaceId: "removed-board", scopeId: "removed-scope" }
-  const session = { owner: "owner", guard: vi.fn(), configs: ref([config, other]), cache: new Map(), reload: vi.fn(async () => {}) }
+  const session = { owner: "owner", guard: vi.fn(), configs: ref([config, other]), cache: new Map(),
+    attachmentCoverage: ref<Record<string, AttachmentCoverageStatus[]>>({}), reload: vi.fn(async () => {}) }
   const app = { getCurrentProfile: () => ({ identity: { personId: "owner" } }) }
   await resolvePrivateReplica(app as never, config, session as never)
   expect(report).toBeTypeOf("function")
-  await report!({ ...config, cursor: 4, lastUploaded: "fresh-hash" }, [{ ...config, cursor: 4, lastUploaded: "fresh-hash" }, removed])
-  expect(session.configs.value.map(item => item.scopeId)).toEqual([config.scopeId, other.scopeId])
-  expect(session.configs.value[0]).toMatchObject({ cursor: 4, lastUploaded: "fresh-hash" })
-  expect(session.configs.value[1]).toEqual(other)
+  report!([])
+  expect(session.configs.value).toEqual([config, other])
   session.configs.value = [other]
-  await report!({ ...config, cursor: 9, lastUploaded: "later-hash" }, [{ ...config, cursor: 9, lastUploaded: "later-hash" }, other])
+  report!([])
   expect(session.configs.value).toEqual([other])
 })
 

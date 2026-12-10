@@ -58,16 +58,31 @@ test.describe("Rusty-only archived history", () => {
       await page.close()
       await rusty.restart()
       restored = await browser.newContext({ storageState: credentials })
+      await restored.addInitScript(() => {
+        const send = Worker.prototype.postMessage
+        Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+          const job = message as { kind?: string; request?: { kind?: string; action?: string } }
+          if (job?.kind === "rusty-history-backup") sessionStorage.setItem("rusty-history-backup-worker", "used")
+          if (job?.request?.kind === "workspace-engine" && job.request.action) {
+            const event = JSON.parse(job.request.action).event?.type
+            if (event === "mirrorObject" || event === "tickMirror") sessionStorage.setItem(`workspace-engine-${event}`, "used")
+          }
+          Reflect.apply(send, this, [message, ...args])
+        }
+      })
       await restored.routeWebSocket("**/*", socket => socket.close())
       const sender = await restored.newPage()
       await sender.goto(boardUrl)
       await expect(sender.getByRole("button", { name: "Open Rusty history card — Latest version", exact: true })).toBeVisible({ timeout: 60_000 })
       await expect.poll(() => historyFixtureGenerations(sender, board.workspaceId, rusty.origin, false), { timeout: 30_000 }).toBe(2)
+      expect(await sender.evaluate(() => sessionStorage.getItem("workspace-engine-mirrorObject"))).toBe("used")
 
       replacement = await startRustyService({}, baseURL!)
       const replacementOrigin = replacement.origin
       await connectFixtureBoard(sender, replacementOrigin)
       await expect.poll(() => historyFixtureGenerations(sender, board.workspaceId, replacementOrigin, true), { timeout: 90_000 }).toBe(2)
+      expect(await sender.evaluate(() => sessionStorage.getItem("rusty-history-backup-worker"))).toBe("used")
+      expect(await sender.evaluate(() => sessionStorage.getItem("workspace-engine-tickMirror"))).toBe("used")
       const replacementCredentials = await restored.storageState({ indexedDB: true })
       retainOnlyWorkspaceAccess(replacementCredentials, baseURL!, board.replicaKey, replacementOrigin)
       await restored.close()
@@ -96,7 +111,9 @@ test.describe("Rusty-only archived history", () => {
         await expect(history.getByRole("alert")).toHaveCount(0)
       }
       await original.getByRole("button", { name: "Restore this version", exact: true }).click()
-      await expect(history.getByText("Version restored", { exact: true })).toBeVisible()
+      const restoredVersion = history.getByText("Version restored", { exact: true })
+      await expect(restoredVersion.or(history.getByRole("alert"))).toBeVisible({ timeout: 30_000 })
+      await expect(restoredVersion).toBeVisible()
       await expect(cold.getByRole("button", { name: "Open Rusty history card — Engineer", exact: true, includeHidden: true })).toBeAttached()
       expect(archiveRequests).toBeGreaterThan(0)
     } finally {

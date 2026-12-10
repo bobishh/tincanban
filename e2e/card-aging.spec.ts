@@ -2,6 +2,26 @@ import { expect, test } from "./support/coverage"
 
 test("idle cards age while the page stays open and editing restores freshness", async ({ page }, testInfo) => {
   await page.clock.install({ time: new Date("2026-09-01T12:00:00Z") })
+  await page.addInitScript(() => {
+    const send = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+      const job = message as { request?: unknown }
+      Reflect.apply(send, this, [job.request ? { ...job, testNow: Date.now() } : message, ...args])
+    }
+  })
+  await page.route(/\/src\/sync\/workspaceDocumentWorker\.ts\?worker_file/, async route => {
+    const response = await route.fetch()
+    const clock = `
+      const RealDate = globalThis.Date;
+      let testNow;
+      addEventListener("message", ({ data }) => { testNow = data.testNow; });
+      globalThis.Date = class extends RealDate {
+        constructor(...args) { super(...(args.length ? args : [testNow ?? RealDate.now()])); }
+        static now() { return testNow ?? RealDate.now(); }
+      };
+    `
+    await route.fulfill({ response, body: clock + await response.text() })
+  })
   await page.goto("/")
   const id = await page.evaluate(async () => {
     const { useTincanban } = await import("/src/test/stateFixture.ts")

@@ -2,19 +2,22 @@ import { type ScopedInvitation } from "@meta-uber/mesh-pairing"
 import { BrowserWorkspaceJoinGuest, BrowserWorkspaceJoinHandoffGuest } from "@meta-uber/mesh-runtime"
 import { isMeshNetworkFailure, meshNetworkConnection, meshNetworkIO } from "@meta-uber/mesh-transport"
 import type { LocalProfile } from "../domain/identity"
-import { fromBase64Url } from "../domain/identity"
+import type { WorkspaceMemberBundle } from "@meta-uber/mesh-workspace"
 import { defaultProofStore } from "../domain/proofs"
 import { registerWorkspaceInRoot } from "../domain/personalRoot"
+import { SigningAuthorityChangedError } from "../domain/signingContext"
 import { defaultStorage } from "../storage"
 import { WasmWorkspaceJoinHandshake, WasmWorkspaceJoinHandoff } from "../iroh"
 import { meshIngressBudgetProfile } from "../iroh"
 import type { DeviceSyncState, WorkspaceJoinPayload } from "./deviceSyncState"
 import { meshOwnersMatch, validWorkspaceJoinPayload } from "./deviceSyncState"
 import type { DurableMesh } from "./durableMesh"
+import type { MeshWorkspaceEnvelope } from "./durableMeshBase"
 import { offlineRetryDelay } from "./offlineRetry"
 import { startPersistentNode } from "./persistentNode"
 import type { SyncConnection, SyncNode, SyncTransport } from "./transport"
-import { createPeerHistoryObjectReader, liveWorkspaceSetSync, type LiveWorkspaceSync, type WorkspaceReplica, type WorkspaceSetStore, workspaceSet } from "./workspaceSet"
+import { liveWorkspaceJoinControl, type LiveWorkspaceSync, type WorkspaceReplica, type WorkspaceSetStore } from "./workspaceSet"
+import { pullInvitedWorkspaces } from "./workspaceJoinReplica"
 
 export type WorkspaceJoinBrowserContext = {
   state: DeviceSyncState
@@ -49,7 +52,6 @@ export async function connectWorkspaceJoin(context: WorkspaceJoinBrowserContext,
   if (profile.identity.personId === invite.issuerPersonId) {
     throw new Error("This invite is for another person, but this browser uses the owner's identity. Use a separate identity to join as an editor.")
   }
-  const replica = workspaceSet(context.meshWorkspaceStore ?? context.workspaceStore, invite.workspaces.map(item => item.id))
   let attempts = 0
   while (context.currentRun() === run) {
     if (!navigator.onLine) {
@@ -57,7 +59,7 @@ export async function connectWorkspaceJoin(context: WorkspaceJoinBrowserContext,
       await context.waitToReconnect(offlineRetryDelay(attempts + 1))
       continue
     }
-    const cycle = await connectGuestCycle(context, run, invite, profile, replica, attempts)
+    const cycle = await connectGuestCycle(context, run, invite, profile, attempts)
     if (context.currentRun() !== run) return
     if (cycle.adopted) return
     attempts += 1
@@ -66,7 +68,7 @@ export async function connectWorkspaceJoin(context: WorkspaceJoinBrowserContext,
 }
 
 async function connectGuestCycle(context: WorkspaceJoinBrowserContext, run: number, invite: WorkspaceJoinInvite,
-  profile: LocalProfile, replica: ReturnType<typeof workspaceSet>, attempts: number): Promise<GuestCycle> {
+  profile: LocalProfile, attempts: number): Promise<GuestCycle> {
   const cycle: GuestCycle = { adopted: false }
   const offline = () => {
     if (context.currentRun() !== run) return
@@ -83,8 +85,8 @@ async function connectGuestCycle(context: WorkspaceJoinBrowserContext, run: numb
     cycle.registered = true
     cycle.connection = meshNetworkConnection(await meshNetworkIO(dialGuest(cycle.node, invite.issuerEndpoint)),
       meshIngressBudgetProfile())
-    await installGuestInvitation(context, run, invite, profile, replica, cycle)
-    cycle.session = liveWorkspaceSetSync(cycle.connection, invite.secret, replica, {
+    await installGuestInvitation(context, run, invite, profile, cycle)
+    cycle.session = liveWorkspaceJoinControl(cycle.connection, invite.secret, {
       remoteDeviceId: invite.issuerDeviceId,
       ensureCurrent: () => { if (context.currentRun() !== run) throw new Error("Workspace join was cancelled") },
     })
@@ -92,10 +94,6 @@ async function connectGuestCycle(context: WorkspaceJoinBrowserContext, run: numb
     context.state.isEnabled.value = true
     context.state.revokedWorkspaceIds.value = context.state.revokedWorkspaceIds.value.filter(id => !invite.workspaces.some(item => item.id === id))
     context.state.directLive.value = true
-    context.setStopWatching(context.workspace.subscribe?.(() => {
-      void cycle.session?.publish().catch(() => { void cycle.session?.close() })
-    }))
-    await cycle.session.publish()
     const handoff = new BrowserWorkspaceJoinHandoffGuest(new WasmWorkspaceJoinHandoff(invite.secret, "guest"))
     const outcome = await handoff.run(cycle.connection, async () => {
       // Transfer ownership before awaiting startup: closing the pairing UI cannot close an adopted mesh node.
@@ -150,40 +148,50 @@ function dialGuest(node: SyncNode, endpoint: string) {
 }
 
 async function installGuestInvitation(context: WorkspaceJoinBrowserContext, run: number, invite: WorkspaceJoinInvite,
-  profile: LocalProfile, replica: ReturnType<typeof workspaceSet>, cycle: GuestCycle) {
+  profile: LocalProfile, cycle: GuestCycle) {
   const connection = cycle.connection!
-  const stream = await connection.openStream()
   const workspaceIds = invite.workspaces.map(item => item.id)
+  // An identity view may arrive while assembling the initial advertisements.
+  // Prepare again with the same profile before sending any invitation frames.
+  const advertise = () => context.durableMesh?.createGuestAdvertisements(workspaceIds, cycle.node!.endpointId, profile)
+  const meshPeers = await advertise()?.catch(error => {
+    if (!(error instanceof SigningAuthorityChangedError) || context.currentRun() !== run) throw error
+    return advertise()
+  })
+  if (!meshPeers) throw new Error("Device sync is unavailable.")
+  if (context.currentRun() !== run) throw new Error("Workspace join was cancelled")
+  const stream = await connection.openStream()
   const request = new TextEncoder().encode(JSON.stringify({
     invitationId: invite.invitationId,
     personId: profile.identity.personId,
     displayName: context.displayName?.() || profile.identity.displayName,
-    meshPeers: await context.durableMesh?.createGuestAdvertisements(workspaceIds, cycle.node!.endpointId, profile),
+    meshPeers,
   }))
   context.state.step.value = "workspace-guest-waiting"
   const guest = new BrowserWorkspaceJoinGuest(new WasmWorkspaceJoinHandshake(invite.secret, "guest"))
-  await guest.handle(stream, connection, request, bytes => installReceivedInvitation(context, run, invite, profile, replica, workspaceIds, bytes, connection))
+  await guest.handle(stream, connection, request, bytes =>
+    installReceivedInvitation(context, run, invite, profile, workspaceIds, bytes, cycle.node!, meshPeers))
 }
 
 async function installReceivedInvitation(context: WorkspaceJoinBrowserContext, run: number, invite: WorkspaceJoinInvite,
-  profile: LocalProfile, replica: ReturnType<typeof workspaceSet>, workspaceIds: string[], bytes: Uint8Array, connection: SyncConnection) {
+  profile: LocalProfile, workspaceIds: string[], bytes: Uint8Array, node: SyncNode, advertisements: WorkspaceMemberBundle[]) {
   const received = JSON.parse(new TextDecoder().decode(bytes)) as WorkspaceJoinPayload
-  if (context.durableMesh && received.meshWorkspaces === undefined) throw new Error("The other device needs an update. Reload it and generate a new invitation.")
-  if (!validWorkspaceJoinPayload(received, workspaceIds, profile.identity.personId)) throw new Error("The other device needs an update. Reload it and generate a new invitation.")
-  if (context.currentRun() !== run) throw new Error("Workspace join was cancelled.")
+  if (!context.durableMesh || !received || !validWorkspaceJoinPayload(received, workspaceIds, profile.identity.personId)) {
+    throw new Error("Workspace approval is incomplete.")
+  }
+  const assertActive = () => { if (context.currentRun() !== run) throw new Error("Workspace join was cancelled.") }
+  assertActive()
   if (!meshOwnersMatch(received.meshWorkspaces, invite.issuerPersonId)) throw new Error("Invitation owner mismatch")
-  const snapshot = await replica.resolveProofs(fromBase64Url(received.snapshot), connection, invite.secret)
-  const admittedScopes = await context.durableMesh?.validateInvitation(received.meshWorkspaces, workspaceIds, profile, received.grants)
-  const historyReader = createPeerHistoryObjectReader(connection, () => {
-    if (context.currentRun() !== run) throw new Error("Workspace join was cancelled")
-  }, admittedScopes)
-  await replica.validate(snapshot, historyReader)
+  await context.durableMesh.validateInvitation(received.meshWorkspaces, workspaceIds, profile, received.grants)
+  assertActive()
   for (const grant of received.grants) await defaultStorage.withWorkspaceAuthorityMutation(grant.payload.workspaceId,
     context => context.write(() => defaultProofStore.putGrant(grant.payload.grantId, grant)))
-  await context.durableMesh?.receiveInvitation(received.meshWorkspaces, workspaceIds, profile, received.grants)
+  await context.durableMesh.receiveInvitation(received.meshWorkspaces, workspaceIds, profile, received.grants)
   for (const workspaceId of workspaceIds) await defaultStorage.restoreWorkspaceCopy(workspaceId, received.grants.find(grant =>
     grant.payload.workspaceId === workspaceId && grant.payload.personId === profile.identity.personId)?.payload.accessEpoch)
-  await replica.receive(snapshot, true, historyReader)
+  await pullInvitedWorkspaces({ profile, invite, node, grants: received.grants, advertisements, assertActive,
+    envelopes: received.meshWorkspaces as MeshWorkspaceEnvelope[] })
+  assertActive()
   await defaultStorage.updatePersonalRootForIdentity(profile.identity.personId, personalRoot => {
     if (!personalRoot) return null
     personalRoot.workspaces ??= {}
@@ -191,5 +199,5 @@ async function installReceivedInvitation(context: WorkspaceJoinBrowserContext, r
     return personalRoot
   })
   await context.workspaceStore.activate(invite.workspaces[0]!.id)
-  return { value: received, acknowledgement: await replica.snapshot() }
+  return { value: received, acknowledgement: new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(bytes))) }
 }

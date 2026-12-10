@@ -3,13 +3,11 @@ import { ReplicaProgressConflictError } from "./replicationErrors"
 import { canonicalizeJson } from "../domain/identity"
 import { compareAndSwapLocal,readLocal,type LocalStatePlan } from "../localDb"
 import { withLocalStateWriteLock } from "../localStateLock"
-import { parsePrivateReplicaConfig,parseReplicaConfig } from "./blindReplicaConfig"
-import type { BlindReplicaConfig,IdentityReplicaConfig,PrivateReplicaConfig } from "./blindReplication"
+import { parsePrivateReplicaConfig } from "./blindReplicaConfig"
+import type { BlindReplicaConfig,IdentityReplicaConfig,PrivateReplicaConfig } from "../product-replica/config"
 import { emptyReplicaState,parseReplicaState,type ReplicaState } from "@meta-uber/mesh-replication/replica-engine"
 import { type BlindObject } from "@meta-uber/mesh-replication/rusty-replica"
 import { privateReplicaBinding } from "./privateReplicaBinding"
-import { verifyRustyWriterPolicyReceipt } from "../product-replica"
-import { parseReplicaWriterWorkers } from "./replicaWriterWorkersState"
 import { replicaCredentialFreezeCondition,replicaCredentialOriginCondition,type ReplicaCredentialFreeze } from "./replicaCredentialFreezeState"
 import { replicaCredentialFreezeKey } from "./replicaCredentialFreezeState"
 import { parseReplicaCredentialConflictFreeze,type ReplicaCredentialConflictFreeze } from "./replicaCredentialConflictFreeze"
@@ -18,11 +16,11 @@ import { verifyBlindReceipt,type BlindReceipt } from "./blindClient"
 import {
 canReplaceRetiredParticipantConfig,changeReplicaPreference,effectiveIdentityReplicaConfigs,effectivePrivateReplicaConfigs,effectiveReplicaConfigs,mergePrivateReplicaState,
 parsePrivateReplicaWire,portableReplicaState,replicaPreferenceConflicts,updateReplicaProgress,
-emptyPrivateReplicaState,type PrivateReplicaState,type PrivateReplicaWire,type ReplicaWriterUpgrade
+emptyPrivateReplicaState,type PrivateReplicaState,type PrivateReplicaWire
 } from "./privateReplicaPreferences"
 export { privateReplicaBinding } from "./privateReplicaBinding"
 
-import { stateKey,scopeKey,isPlainRecord,parseState,assertNoWriterUpgrade,matchingConfig,serialize,changedCredentialOrigins,mutate,read } from "./privateReplicaRepositoryState"
+import { stateKey,scopeKey,isPlainRecord,parseState,matchingConfig,serialize,changedCredentialOrigins,mutate,read } from "./privateReplicaRepositoryState"
 export { stateKey as privateReplicaStateStorageKey } from "./privateReplicaRepositoryState"
 
 export async function getReplicaConfigurations(owner: string): Promise<BlindReplicaConfig[]> { return effectiveReplicaConfigs(await read(owner)) }
@@ -93,7 +91,7 @@ function configFromProgressBinding(owner: string, origin: string, scopeId: strin
 function conflictEntry(state: PrivateReplicaState, origin: string, scopeId: string, frozen = false) {
   const entry = state.entries.find(entry => entry.origin === origin && entry.scopeId === scopeId)
   if (!entry || (!frozen && !replicaPreferenceConflicts(state).some(entry => entry.origin === origin && entry.scopeId === scopeId)) ||
-    entry.operations.some(operation => !operation.config || operation.config.removalPending) || state.writerUpgrades?.[scopeKey(entry)]) {
+    entry.operations.some(operation => !operation.config || operation.config.removalPending)) {
     throw new Error("An unresolved active credential conflict without a writer upgrade is required")
   }
   return entry
@@ -208,7 +206,6 @@ export async function setReplicaPreference(owner: string, config: PrivateReplica
         if (entry && !canReplaceRetiredParticipantConfig(entry, checked)) return state
       }
     }
-    assertNoWriterUpgrade(state, checked)
     return reconcileReplicaProgress(state, changeReplicaPreference(state, checked, removed))
   }, undefined, [freeze])
   return canonicalizeJson(portableReplicaState(before)) !== canonicalizeJson(portableReplicaState(after))
@@ -234,18 +231,8 @@ function storageContext(config: PrivateReplicaConfig): string {
     config.readToken, config.writeToken, config.removalPending ?? false])
 }
 
-function compatibleWriterPolicy(previous: PrivateReplicaConfig, next: PrivateReplicaConfig): boolean {
-  return next.policyRevision >= previous.policyRevision &&
-    (previous.purpose === "identity" || previous.minimumWriterVersion !== 2 ||
-      (next.purpose !== "identity" && next.minimumWriterVersion === 2))
-}
-
-function writerUpgradeSelection(state: PrivateReplicaState, config: BlindReplicaConfig): BlindReplicaConfig {
-  const selected = effectiveReplicaConfigs(state).find(value => scopeKey(value) === scopeKey(config))
-  const exact = selected && privateReplicaBinding(state.personId, selected) === privateReplicaBinding(state.personId, config)
-  if (!selected || (!exact && (selected.minimumWriterVersion !== 2 || !compatibleWriterPolicy(config, selected) ||
-    storageContext(config) !== storageContext(selected)))) throw new Error("Writer upgrade credential revision changed or conflicted")
-  return selected
+function compatibleScopePolicy(previous: PrivateReplicaConfig, next: PrivateReplicaConfig): boolean {
+  return next.policyRevision >= previous.policyRevision
 }
 
 /** Policy-only causal updates keep the same encrypted outbox valid; key/token changes require explicit migration. */
@@ -256,7 +243,7 @@ function reconcileReplicaProgress(previous: PrivateReplicaState, next: PrivateRe
     const progress = previous.progress[key]
     const updated = configurations.find(value => scopeKey(value) === key)
     if (!progress || progress.revision !== config.preferenceRevision || !updated || updated.preferenceRevision === config.preferenceRevision) continue
-    const sameContext = storageContext(config) === storageContext(updated) && compatibleWriterPolicy(config, updated)
+    const sameContext = storageContext(config) === storageContext(updated) && compatibleScopePolicy(config, updated)
     if (!sameContext) {
       if (progress.replication?.pending) throw new Error("Pending Rusty outbox requires explicit credential migration")
       continue
@@ -301,143 +288,11 @@ function resumeSelectedReplicaProgress(owner: string, selected: PrivateReplicaCo
   let original: PrivateReplicaConfig | undefined
   try { original = configFromProgressBinding(owner, selected.origin, selected.scopeId, saved!) }
   catch { /* An unsupported binding cannot supply an acknowledgment or an outbox to this writer. */ }
-  if (original && storageContext(original) === storageContext(selected) && compatibleWriterPolicy(original, selected)) {
+  if (original && storageContext(original) === storageContext(selected) && compatibleScopePolicy(original, selected)) {
     return parseReplicaState<BlindObject>({ ...previous, binding }, binding)
   }
   if (previous.pending) throw new Error("Pending Rusty outbox requires explicit credential migration")
   return { ...emptyReplicaState<BlindObject>(binding), generation: previous.generation }
-}
-
-/** Freeze one exact device-local writer before any remote policy mutation. Portable preferences exclude this intent. */
-export async function prepareReplicaWriterUpgrade(owner: string, config: BlindReplicaConfig,
-  ensureIdentity: () => void = () => {}): Promise<ReplicaWriterUpgrade> {
-  config = parseReplicaConfig(serialize(config))
-  const freeze = await replicaCredentialFreezeCondition(owner, config)
-  const state = await mutate(owner, current => {
-    const selected = matchingConfig(current, config, true)
-    if (selected.purpose === "identity" || config.minimumWriterVersion !== undefined || config.removalPending) throw new Error("Workspace writer upgrade is not applicable")
-    const key = scopeKey(config)
-    const previous = current.writerUpgrades?.[key]
-    if (previous) {
-      if (privateReplicaBinding(owner, previous.config) !== privateReplicaBinding(owner, config)) throw new Error("Writer upgrade intent revision changed")
-      return current
-    }
-    if (current.progress[key]?.replication?.pending) throw new Error("Pending Rusty upload must be acknowledged before writer upgrade")
-    return { ...current, writerUpgrades: { ...current.writerUpgrades, [key]: { id: crypto.randomUUID(), config: selected as BlindReplicaConfig } } }
-  }, ensureIdentity, [freeze])
-  return structuredClone(state.writerUpgrades![scopeKey(config)]!)
-}
-
-export async function readReplicaWriterUpgrade(owner: string, config: BlindReplicaConfig): Promise<ReplicaWriterUpgrade | undefined> {
-  return structuredClone((await read(owner)).writerUpgrades?.[scopeKey(config)])
-}
-
-/** Add newly discovered routes before remote maintenance; retries cannot forget an already captured Worker. */
-export async function captureReplicaWriterWorkers(owner: string, upgrade: ReplicaWriterUpgrade, incoming: unknown,
-  ensureIdentity: () => void = () => {}): Promise<ReplicaWriterUpgrade> {
-  upgrade = structuredClone(upgrade)
-  const freeze = await replicaCredentialFreezeCondition(owner, upgrade.config)
-  const workers = parseReplicaWriterWorkers(incoming, upgrade.config.workspaceId)
-  const key = scopeKey(upgrade.config)
-  const state = await mutate(owner, current => {
-    if (canonicalizeJson(current.writerUpgrades?.[key] ?? null) !== canonicalizeJson(upgrade)) throw new Error("Writer upgrade intent changed before Worker capture")
-    writerUpgradeSelection(current, upgrade.config)
-    const captured = new Map([...(upgrade.workers ?? []), ...workers].map(worker =>
-      [canonicalizeJson([worker.origin, worker.definitionId, worker.executorPersonId, worker.integrationId]), worker]))
-    const union = parseReplicaWriterWorkers([...captured.values()], upgrade.config.workspaceId)
-    return { ...current, writerUpgrades: { ...current.writerUpgrades, [key]: { ...upgrade, workers: union } } }
-  }, ensureIdentity, [freeze])
-  return structuredClone(state.writerUpgrades![key]!)
-}
-
-/** Retain the exact verified policy confirmation before refreshing any dependent Worker. */
-export async function confirmReplicaWriterUpgrade(owner: string, upgrade: ReplicaWriterUpgrade, value: unknown,
-  ensureIdentity: () => void = () => {}): Promise<ReplicaWriterUpgrade> {
-  upgrade = structuredClone(upgrade)
-  const freeze = await replicaCredentialFreezeCondition(owner, upgrade.config)
-  const capturedReceipt = structuredClone(value)
-  ensureIdentity()
-  const receipt = await verifyRustyWriterPolicyReceipt(capturedReceipt, upgrade.config, owner,
-    Math.max(upgrade.config.policyRevision, upgrade.confirmed?.payload.revision ?? 0))
-  ensureIdentity()
-  const key = scopeKey(upgrade.config)
-  const state = await mutate(owner, current => {
-    if (canonicalizeJson(current.writerUpgrades?.[key] ?? null) !== canonicalizeJson(upgrade)) throw new Error("Writer upgrade intent changed before confirmation")
-    writerUpgradeSelection(current, upgrade.config)
-    return { ...current, writerUpgrades: { ...current.writerUpgrades, [key]: { ...upgrade, confirmed: receipt } } }
-  }, ensureIdentity, [freeze])
-  return structuredClone(state.writerUpgrades![key]!)
-}
-
-/** Caller has verified Rusty's signed floor-2 receipt. Publish new causal credentials and retained progress in one transaction. */
-function assertConfirmedWriterRevision(revision: number, currentRevision: number, upgrade: ReplicaWriterUpgrade): void {
-  const noOpConfirmed = upgrade.confirmed?.payload.minimumWriterVersion === 2 && upgrade.confirmed.payload.revision === revision
-  if (!Number.isSafeInteger(revision) || revision < currentRevision || (revision === currentRevision && !noOpConfirmed)) {
-    throw new Error("Writer upgrade policy revision did not confirm current credentials")
-  }
-}
-
-export async function completeReplicaWriterUpgrade(owner: string, upgrade: ReplicaWriterUpgrade, policyRevision: number,
-  ensureIdentity: () => void = () => {}): Promise<BlindReplicaConfig> {
-  return finishReplicaWriterUpgrade(owner, upgrade, policyRevision, ensureIdentity, false)
-}
-
-/** Rusty's verified receipt activates this device independently of automation availability. */
-export async function activateReplicaWriterUpgrade(owner: string, upgrade: ReplicaWriterUpgrade, policyRevision: number,
-  ensureIdentity: () => void = () => {}): Promise<BlindReplicaConfig> {
-  const receipt = await verifyRustyWriterPolicyReceipt(upgrade.confirmed, upgrade.config, owner, policyRevision)
-  if (receipt.payload.revision !== policyRevision) throw new Error("Writer activation requires the exact signed policy revision")
-  ensureIdentity()
-  return finishReplicaWriterUpgrade(owner, upgrade, policyRevision, ensureIdentity, true)
-}
-
-async function finishReplicaWriterUpgrade(owner: string, upgrade: ReplicaWriterUpgrade, policyRevision: number,
-  ensureIdentity: () => void, retainMaintenance: boolean): Promise<BlindReplicaConfig> {
-  upgrade = structuredClone(upgrade)
-  const freeze = await replicaCredentialFreezeCondition(owner, upgrade.config)
-  const config = parseReplicaConfig(serialize(upgrade.config))
-  assertConfirmedWriterRevision(policyRevision, config.policyRevision, upgrade)
-  if (policyRevision === config.policyRevision) await verifyRustyWriterPolicyReceipt(upgrade.confirmed!, config, owner, config.policyRevision)
-  const key = scopeKey(config)
-  const state = await mutate(owner, current => {
-    const pending = current.writerUpgrades?.[key]
-    if (!pending || canonicalizeJson(pending) !== canonicalizeJson(upgrade)) throw new Error("Writer upgrade intent is no longer pending")
-    const selected = writerUpgradeSelection(current, config)
-    const progress = current.progress[key]
-    assertConfirmedWriterRevision(policyRevision, selected.policyRevision, upgrade)
-    if (upgrade.localActivated) {
-      return finishActiveWriterMaintenance(current, selected, policyRevision, key, retainMaintenance)
-    }
-    if (progress?.replication?.pending) throw new Error("Pending Rusty upload prevents writer upgrade completion")
-    const next = changeReplicaPreference(current, { ...selected, policyRevision, minimumWriterVersion: 2 } as BlindReplicaConfig)
-    const [updated] = effectiveReplicaConfigs(next).filter(value => scopeKey(value) === key)
-    if (!updated) throw new Error("Writer upgrade preference conflict")
-    if (progress) {
-      if (progress.revision !== selected.preferenceRevision) throw new Error("Writer upgrade progress revision changed")
-      const replication = progress.replication ? { ...progress.replication, binding: privateReplicaBinding(owner, updated),
-        generation: progress.replication.generation + 1 } : undefined
-      next.progress[key] = { ...progress, revision: updated.preferenceRevision!, ...(replication ? { replication } : {}) }
-    }
-    if (retainMaintenance) next.writerUpgrades![key] = { ...upgrade, localActivated: true }
-    else delete next.writerUpgrades![key]
-    if (!Object.keys(next.writerUpgrades!).length) delete next.writerUpgrades
-    return next
-  }, ensureIdentity, [freeze])
-  return effectiveReplicaConfigs(state).find(value => scopeKey(value) === key)!
-}
-
-function finishActiveWriterMaintenance(current: PrivateReplicaState, selected: BlindReplicaConfig, policyRevision: number,
-  key: string, retainMaintenance: boolean): PrivateReplicaState {
-  if (retainMaintenance && policyRevision > selected.policyRevision) {
-    return reconcileReplicaProgress(current, changeReplicaPreference(current,
-      { ...selected, policyRevision, minimumWriterVersion: 2 }))
-  }
-  if (selected.minimumWriterVersion !== 2 || selected.policyRevision !== policyRevision) throw new Error("Activated writer policy changed before maintenance completion")
-  if (retainMaintenance) return current
-  const next = structuredClone(current)
-  delete next.writerUpgrades![key]
-  if (!Object.keys(next.writerUpgrades!).length) delete next.writerUpgrades
-  return next
 }
 
 /** Prepare a portable private-state merge against the one authoritative record; never writes during planning. */
@@ -454,18 +309,9 @@ export async function planPrivateReplicaImport(owner: string, incoming: unknown)
   const freezes = await Promise.all(changedOrigins.map(origin => replicaCredentialOriginCondition(owner, origin)))
   const encoded = JSON.stringify(next)
   parseState(encoded, owner)
-  const selected = effectiveReplicaConfigs(next)
-  const changed = effectiveReplicaConfigs(state).filter(config => {
-    const updated = selected.find(value => scopeKey(value) === scopeKey(config))
-    return updated && updated.preferenceRevision !== config.preferenceRevision
-  })
-  const migrations = changed.length ? await import("./attachmentIndexScope").then(module =>
-    Promise.all(changed.map(config => module.planWorkspaceAttachmentIndexMigration(owner, config)))) : []
   return {
-    conditions: [{ key: stateKey(owner), value: stateRaw }, ...freezes,
-      ...migrations.flatMap(plan => plan.conditions)],
-    writes: [...(encoded === stateRaw ? [] : [{ key: stateKey(owner), value: encoded }]),
-      ...migrations.flatMap(plan => plan.writes)],
+    conditions: [{ key: stateKey(owner), value: stateRaw }, ...freezes],
+    writes: encoded === stateRaw ? [] : [{ key: stateKey(owner), value: encoded }],
   }
 }
 
@@ -485,16 +331,13 @@ function activateFrozenResource(owner: string, state: PrivateReplicaState, next:
   current: PrivateReplicaConfig[], resource: ReplicaCredentialFreeze["resources"][number], revision: number | undefined): PrivateReplicaState {
     const previous = resource.previous
     const selected = current.find(config => scopeKey(config) === scopeKey(previous))
-    if (!selected || privateReplicaBinding(owner, selected) !== privateReplicaBinding(owner, previous) ||
-      state.writerUpgrades?.[scopeKey(previous)]) throw new Error("Frozen credential revision or writer policy changed")
+    if (!selected || privateReplicaBinding(owner, selected) !== privateReplicaBinding(owner, previous)) throw new Error("Frozen credential policy revision changed")
     if (!Number.isSafeInteger(revision) || revision! <= previous.policyRevision) throw new Error("Confirmed scope policy did not advance")
     const progress = state.progress[scopeKey(previous)]
     if (progress && progress.revision !== selected.preferenceRevision || progress?.replication?.pending) {
       throw new Error("Pending or changed Rusty outbox prevents credential activation")
     }
-    const replacement: PrivateReplicaConfig = resource.next.purpose === "identity"
-      ? { ...resource.next, policyRevision: revision! }
-      : { ...resource.next, policyRevision: revision!, minimumWriterVersion: 2 }
+    const replacement: PrivateReplicaConfig = { ...resource.next, policyRevision: revision! }
     next = changeReplicaPreference(next, replacement)
     installActivatedResourceProgress(next, owner, previous, progress)
     return next

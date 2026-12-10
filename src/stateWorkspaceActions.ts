@@ -1,12 +1,13 @@
-import { initialWorkspaceAdmission, reclassifyStoredWorkspace, sameWorkspaceHeads, trackWorkspaceAdmission, waitForWorkspaceAdmission } from "./stateCausalAdmission"
+import { reclassifyStoredWorkspace, sameWorkspaceHeads, trackWorkspaceAdmission, waitForWorkspaceAdmission } from "./stateCausalAdmission"
 import type { Preset } from "./domain/seeds"
 import * as Automerge from "@automerge/automerge/slim";
 import type { WorkspaceRole } from "./domain/permissions";
-import { bootstrapIdentity } from "./domain/identity";
+import { bootstrapIdentity, type LocalProfile } from "./domain/identity";
+import { cloneJsonData } from "./domain/jsonData"
 import { createWorkspaceDoc, type WorkspaceCreationDraft } from "./domain/seeds";
 import type { WorkspaceDocumentV2 } from "./domain/model";
 import { registerWorkspaceInRoot } from "./domain/personalRoot";
-import { recordGenesisAuthority, workspaceRole } from "./sync/changeAuthorization";
+import { workspaceRole } from "./sync/changeAuthorization";
 import { defaultStorage, type WorkspaceStorage } from "./storage";
 import {
   commitAndPersist,
@@ -16,6 +17,10 @@ import {
 } from "./statePersistence";
 import { stateRuntime } from "./stateContext";
 import { writeLocal } from "./localDb";
+import type { WorkspaceView } from "./stateProjection"
+import type { Command } from "./domain/commands"
+import type { WorkspaceGenesisSource } from "./sync/workspaceGenesis"
+import { registerWorkspaceInCurrentRoot } from "./statePersonalRoot"
 
 let selectionCommit = Promise.resolve()
 
@@ -53,28 +58,9 @@ async function createWorkspaceAsync(
       if (!validation.valid) throw new Error(validation.errors[0]?.message ?? "Board configuration is invalid")
     }
     const initialDocument = creationDraft
-      ? await import("./domain/workspaceCreation").then(({ createWorkspaceDocFromDraft }) => createWorkspaceDocFromDraft(id, cleanTitle, profile.identity.personId, presetKey, creationDraft))
+      ? await import("./domain/workspaceCreation").then(({ createWorkspaceDocFromDraft }) => createWorkspaceDocFromDraft(id, cleanTitle, profile.identity.personId, presetKey, cloneJsonData(creationDraft)))
       : createWorkspaceDoc(id, cleanTitle, profile.identity.personId, presetKey)
-    const doc = Automerge.from<WorkspaceDocumentV2>(initialDocument)
-    let transferred = false
-    try {
-      const authorizations = await recordGenesisAuthority(doc, profile);
-      await storage.withWorkspaceTransaction(id, async transaction => {
-        const existing = await transaction.loadWorkspaceDoc()
-        if (existing) {
-          Automerge.free(existing.doc)
-          throw new Error("Workspace already exists")
-        }
-        await transaction.commitWorkspace(doc, Automerge.save(doc), authorizations, undefined,
-          await initialWorkspaceAdmission(doc, profile, authorizations));
-      });
-      await addWorkspaceToPersonalRoot(id, "genesis", storage);
-      await activateSelectedWorkspace(doc, selectionVersion)
-      transferred = true
-      await refreshAvailableWorkspaces(storage);
-      stateRuntime.storageChannel?.postMessage({ type: "workspace-persisted", workspaceId: id });
-      return doc;
-    } finally { if (!transferred) Automerge.free(doc) }
+    return createSelectedWorkspace(id, { kind: "new", document: initialDocument }, selectionVersion, profile, storage)
   })
 }
 
@@ -82,36 +68,23 @@ async function importWorkspaceAsNew(
   source: WorkspaceDocumentV2,
   storage = defaultStorage,
 ): Promise<Automerge.Doc<WorkspaceDocumentV2>> {
-  return withWorkspaceSelection(async selectionVersion => {
-    const profile = await requireProfile();
-    const { forkWorkspaceDocumentV2 } = await import("./domain/forkWorkspaceDocument");
-    const copied = forkWorkspaceDocumentV2(
-      source,
-      crypto.randomUUID(),
-      profile.identity.personId,
-    );
-    if (!copied.ok) throw new Error(copied.error.message);
-    const doc = copied.value;
-    let transferred = false
-    try {
-      const authorizations = await recordGenesisAuthority(doc, profile);
-      await storage.withWorkspaceTransaction(doc.id, async transaction => {
-        const existing = await transaction.loadWorkspaceDoc()
-        if (existing) {
-          Automerge.free(existing.doc)
-          throw new Error("Workspace already exists")
-        }
-        await transaction.commitWorkspace(doc, Automerge.save(doc), authorizations, undefined,
-          await initialWorkspaceAdmission(doc, profile, authorizations));
-      });
-      await addWorkspaceToPersonalRoot(doc.id, "genesis", storage);
-      await activateSelectedWorkspace(doc, selectionVersion)
-      transferred = true
-      await refreshAvailableWorkspaces(storage);
-      stateRuntime.storageChannel?.postMessage({ type: "workspace-persisted", workspaceId: doc.id });
-      return doc;
-    } finally { if (!transferred) Automerge.free(doc) }
-  })
+  return withWorkspaceSelection(async selectionVersion => createSelectedWorkspace(crypto.randomUUID(),
+    { kind: "copy", document: source }, selectionVersion, await requireProfile(), storage))
+}
+
+async function createSelectedWorkspace(id: string, source: WorkspaceGenesisSource, selectionVersion: number,
+  profile: LocalProfile, storage: WorkspaceStorage) {
+  const { createWorkspaceEditor } = await import("./stateEditorOpening")
+  const { doc, view } = await createWorkspaceEditor(id, source, profile, storage)
+  let retained = false
+  try {
+    await registerWorkspaceInCurrentRoot(storage, profile, doc.id, "genesis")
+    await activateSelectedWorkspace(doc, selectionVersion, view)
+    retained = true
+    await refreshAvailableWorkspaces(storage)
+    stateRuntime.storageChannel?.postMessage({ type: "workspace-persisted", workspaceId: doc.id })
+    return doc
+  } finally { if (!retained && Automerge.isAutomerge(doc)) Automerge.free(doc) }
 }
 
 export async function switchWorkspace(
@@ -119,7 +92,8 @@ export async function switchWorkspace(
   storage = defaultStorage,
 ): Promise<void> {
   return withWorkspaceSelection(async selectionVersion => {
-    const loaded = await storage.loadWorkspaceDoc(workspaceId);
+    const { openWorkspaceEditor } = await import("./stateEditorOpening")
+    const loaded = await openWorkspaceEditor(workspaceId, storage);
     if (!loaded) return;
     const doc = loaded.doc;
     let transferred = false
@@ -128,20 +102,21 @@ export async function switchWorkspace(
       let begin!: () => void
       const previewReady = new Promise<void>(resolve => { begin = resolve })
       const checking = previewReady.then(async () => {
-        const checked = await reclassifyStoredWorkspace(workspaceId, storage)
-        if (!checked.doc) throw new Error("Saved workspace is unavailable")
+        const checked = await reclassifyStoredWorkspace(workspaceId, storage, undefined, doc)
+        if (!checked.present) throw new Error("Saved workspace is unavailable")
+        if (!checked.doc) return
         if (selectionVersion === stateRuntime.workspaceSelectionVersion && !sameWorkspaceHeads(doc, checked.doc)) {
-          updateReactiveState(checked.doc)
-        } else {
+          await updateReactiveState(checked.doc, checked.view)
+        } else if (Automerge.isAutomerge(checked.doc)) {
           Automerge.free(checked.doc)
         }
       })
       void trackWorkspaceAdmission(workspaceId, checking)
       try {
-        transferred = await activateSelectedWorkspace(doc, selectionVersion)
+        transferred = await activateSelectedWorkspace(doc, selectionVersion, loaded.view)
       } finally { begin() }
       await checking
-    } finally { if (!transferred) Automerge.free(doc) }
+    } finally { if (!transferred && Automerge.isAutomerge(doc)) Automerge.free(doc) }
   })
 }
 
@@ -154,12 +129,12 @@ async function withWorkspaceSelection<T>(operation: (version: number) => Promise
   }
 }
 
-async function activateSelectedWorkspace(doc: Automerge.Doc<WorkspaceDocumentV2>, version: number): Promise<boolean> {
+async function activateSelectedWorkspace(doc: Automerge.Doc<WorkspaceDocumentV2>, version: number, view?: WorkspaceView): Promise<boolean> {
   const activate = async () => {
     if (version !== stateRuntime.workspaceSelectionVersion) return false
     await saveActiveWorkspaceId(doc.id)
     if (version !== stateRuntime.workspaceSelectionVersion) return false
-    updateReactiveState(doc)
+    await updateReactiveState(doc, view)
     return true
   }
   const result = selectionCommit.then(activate, activate)
@@ -173,12 +148,18 @@ async function getWorkspaceRole(
 ): Promise<WorkspaceRole> {
   const profile = await requireProfile();
   await waitForWorkspaceAdmission(workspaceId)
-  const active = stateRuntime.activeDoc?.id === workspaceId ? stateRuntime.activeDoc : null
-  const loaded = active ? null : await storage.loadWorkspaceDoc(workspaceId)
-  const doc = active ?? loaded?.doc;
-  if (!doc) throw new Error("Workspace not found");
-  try { return await workspaceRole(doc, profile) }
-  finally { if (loaded) Automerge.free(loaded.doc) }
+  const active = stateRuntime.activeDoc
+  if (active?.id === workspaceId) return workspaceRole(active, profile)
+  if (typeof window === "undefined") {
+    const loaded = await storage.loadWorkspaceDoc(workspaceId)
+    if (!loaded) throw new Error("Workspace not found")
+    try { return await workspaceRole(loaded.doc, profile) }
+    finally { Automerge.free(loaded.doc) }
+  }
+  const { readStoredWorkspaceRole } = await import("./sync/workspaceDocumentWorkerClient")
+  const role = await readStoredWorkspaceRole(workspaceId, profile)
+  if (role === null) throw new Error("Workspace not found")
+  return role
 }
 
 async function renameWorkspaceAsync(
@@ -188,30 +169,21 @@ async function renameWorkspaceAsync(
 ): Promise<void> {
   const cleanTitle = title.trim();
   if (!cleanTitle) throw new Error("Workspace name is required");
-  const profile = await requireProfile();
-  if (stateRuntime.activeDoc?.id === workspaceId)
-    await commitAndPersist(
-      { kind: "renameWorkspace", title: cleanTitle },
-      storage,
-    );
-  else await renameInactiveWorkspace(workspaceId, cleanTitle, profile, storage);
+  await persistWorkspaceSetting(workspaceId, { kind: "renameWorkspace", title: cleanTitle }, storage)
   await refreshAvailableWorkspaces(storage);
 }
 
-async function renameInactiveWorkspace(
-  workspaceId: string,
-  title: string,
-  profile: Awaited<ReturnType<typeof requireProfile>>,
-  storage: WorkspaceStorage,
-): Promise<void> {
-  const loaded = await storage.loadWorkspaceDoc(workspaceId);
-  if (!loaded) throw new Error("Workspace not found");
-  await persistAuthorizedCommand(
-    loaded.doc,
-    { kind: "renameWorkspace", title },
-    profile,
-    storage,
-  );
+async function persistWorkspaceSetting(workspaceId: string, command: Command, storage: WorkspaceStorage): Promise<void> {
+  if (typeof window === "undefined") {
+    if (stateRuntime.activeDoc?.id !== workspaceId) {
+      const saved = await storage.loadWorkspaceDoc(workspaceId)
+      if (!saved) throw new Error("Workspace not found")
+      try { await persistAuthorizedCommand(saved.doc, command, await requireProfile(), storage) }
+      finally { Automerge.free(saved.doc) }
+      return
+    }
+  }
+  await commitAndPersist(command, storage, workspaceId)
 }
 
 async function archiveWorkspaceAsync(
@@ -219,12 +191,7 @@ async function archiveWorkspaceAsync(
   storage = defaultStorage,
 ): Promise<Automerge.Doc<WorkspaceDocumentV2> | undefined> {
   const wasActive = stateRuntime.activeDoc?.id === workspaceId;
-  if (wasActive) await commitAndPersist({ kind: "setWorkspaceArchived", archived: true }, storage);
-  else {
-    const loaded = await storage.loadWorkspaceDoc(workspaceId);
-    if (!loaded) throw new Error("Workspace not found");
-    await persistAuthorizedCommand(loaded.doc, { kind: "setWorkspaceArchived", archived: true }, await requireProfile(), storage);
-  }
+  await persistWorkspaceSetting(workspaceId, { kind: "setWorkspaceArchived", archived: true }, storage)
   await refreshAvailableWorkspaces(storage);
   stateRuntime.storageChannel?.postMessage({ type: "workspace-persisted", workspaceId });
   if (wasActive) return selectWorkspaceReplacement(storage);
@@ -239,10 +206,7 @@ async function removeWorkspaceCopyAsync(workspaceId: string, storage = defaultSt
 }
 
 async function restoreWorkspaceAsync(workspaceId: string, storage = defaultStorage): Promise<void> {
-  const loaded = await storage.loadWorkspaceDoc(workspaceId);
-  if (!loaded) throw new Error("Workspace not found");
-  const doc = loaded.doc;
-  await persistAuthorizedCommand(doc, { kind: "setWorkspaceArchived", archived: false }, await requireProfile(), storage);
+  await persistWorkspaceSetting(workspaceId, { kind: "setWorkspaceArchived", archived: false }, storage)
   await refreshAvailableWorkspaces(storage);
   stateRuntime.storageChannel?.postMessage({ type: "workspace-persisted", workspaceId });
 }

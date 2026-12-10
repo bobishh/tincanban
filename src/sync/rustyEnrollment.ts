@@ -26,32 +26,29 @@ type Challenge = {
 }
 type PolicyReceipt = {
   kind: "rusty-scope-policy-receipt"; version: 1; serviceId: string; scopeId: string; personId: string;
-  revision: number; revoked: boolean; challengeId: string; authorizationHash: string; minimumWriterVersion?: 2;
+  revision: number; revoked: boolean; challengeId: string; authorizationHash: string;
   scopePurpose?: "workspace" | "person-identity";
 }
 type EnrollmentAuthorization = {
   kind: "rusty-scope-enrollment"; version: 1; challengeId: string; nonce: string; serviceId: string; publicOrigin: string;
   scopeId: string; personId: string; deviceId: string; deviceKeyId: string; expectedRevision: number;
   readTokenHash: string; writeTokenHash: string; revoked: boolean; expiresAt: number;
-  minimumWriterVersion?: 2; managementRevision?: number; scopePurpose?: "workspace" | "person-identity";
+  managementRevision?: number; scopePurpose?: "workspace" | "person-identity";
 }
 type EnrollmentRequest = { challenge: SignedEnvelope<Challenge>; identity: PublicIdentity; deviceId: string;
   certificates: DeviceCertificate[]; managementCapability?: SignedEnvelope<RustyManagementCapability>;
   readToken: string; writeToken: string; revoked: boolean; authorization: SignedEnvelope<EnrollmentAuthorization> }
 
-export type RustyScopeEnrollmentOptions = { minimumWriterVersion?: 2; ensureCurrent?: () => void | Promise<void>;
+export type RustyScopeEnrollmentOptions = { ensureCurrent?: () => void | Promise<void>;
   requireExactRetry?: boolean; expectedPolicyRevision?: number; scopePurpose?: "workspace" | "person-identity";
   confirmed?: (receipt: RustyScopePolicyReceipt) => void | Promise<void> }
 
-function assertEnrollmentOptions(minimumWriterVersion: number | undefined, expectedPolicyRevision: number | undefined) {
-  if (minimumWriterVersion !== undefined && minimumWriterVersion !== 2) throw new Error("Unsupported Rusty writer version")
+function assertEnrollmentOptions(expectedPolicyRevision: number | undefined) {
   if (expectedPolicyRevision !== undefined && (!Number.isSafeInteger(expectedPolicyRevision) || expectedPolicyRevision < 0)) throw new Error("Invalid expected scope policy revision")
 }
 
-function assertEnrollmentService(service: RustyServicePin, access: BlindAccess, minimumWriterVersion?: 2) {
+function assertEnrollmentService(service: RustyServicePin, access: BlindAccess) {
   if (service.servicePublicKey !== access.servicePublicKey) throw new Error("Rusty management service pin changed")
-  if (minimumWriterVersion === 2 && featureObject(service, "writerPolicy")?.maximumWriterVersion !== 2)
-    throw new Error("Rusty service does not advertise the requested writer policy")
 }
 
 function featureObject(service: RustyServicePin, name: string): Record<string, unknown> | undefined {
@@ -118,12 +115,11 @@ export async function approveRustyScope(access: BlindAccess, profile: LocalProfi
   const ensureCurrentOption = options.ensureCurrent
   const confirmed = options.confirmed
   const requireExactRetry = options.requireExactRetry === true
-  const minimumWriterVersion = options.minimumWriterVersion
   const expectedPolicyRevision = options.expectedPolicyRevision
   const scopePurpose = options.scopePurpose
   access = { ...access }
   profile = captureIdentityProfile(profile)
-  assertEnrollmentOptions(minimumWriterVersion, expectedPolicyRevision)
+  assertEnrollmentOptions(expectedPolicyRevision)
   await ensureCurrentOption?.()
   const controllerContext = await resolveLocalSigningContext(profile, "rusty-controller-proof", { personId: profile.identity.personId },
     { ensureCurrent: ensureCurrentOption })
@@ -146,7 +142,7 @@ export async function approveRustyScope(access: BlindAccess, profile: LocalProfi
     ensureCurrent,
     getManagementCapability: async service => {
       await ensureCurrent()
-      assertEnrollmentService(service, access, minimumWriterVersion)
+      assertEnrollmentService(service, access)
       const supportsManagement = service.capabilities.scopeManagement === 1 || featureObject(service, "scopeManagement")?.version === 1
       managementCapability = await resolveRustyManagementAuthority(binding, profile, "scope.policy", supportsManagement, { provision: true, ensureCurrent })
       assertAuthority = rustyManagementAuthorityRevision(binding, profile, "scope.policy", managementCapability)
@@ -165,7 +161,6 @@ export async function approveRustyScope(access: BlindAccess, profile: LocalProfi
         scopeId: access.scopeId, publicOrigin, serviceId, personId: profile.identity.personId,
         deviceId: profile.device.deviceId, challengeId: challenge.payload.challengeId, nonce: challenge.payload.nonce,
         ...(scopePurpose ? { scopePurpose } : {}),
-        ...(minimumWriterVersion === undefined ? {} : { minimumWriterVersion }),
       }, { certificates, expiresAt: payload.expiresAt,
         ensureCurrent, currentAuthority: assertManagementAuthority })
       await ensureCurrent()
@@ -181,7 +176,7 @@ export async function approveRustyScope(access: BlindAccess, profile: LocalProfi
       complete: (binding, body, current) => completeScopeEnrollmentIntent(binding as ScopeEnrollmentBinding, body, current),
     },
   })
-  const result = await client.enroll({ revoked, minimumWriterVersion, requireExactRetry, expectedPolicyRevision,
+  const result = await client.enroll({ revoked, requireExactRetry, expectedPolicyRevision,
     allowLegacyUnmanagedScope: true,
     confirmed: async receipt => { await confirmed?.(parseRustyScopePolicyReceipt(receipt)) } })
   return result.policyRevision
@@ -205,7 +200,7 @@ async function verifyEnrollmentRequest(body: string, access: BlindAccess, profil
   requireFields(request.identity, ["personId", "publicKey", "displayName"])
   const proof = request.authorization.payload
   requireFields(proof, ["kind", "version", "challengeId", "nonce", "serviceId", "publicOrigin", "scopeId", "personId", "deviceId",
-    "deviceKeyId", "expectedRevision", "readTokenHash", "writeTokenHash", "revoked", "expiresAt"], ["minimumWriterVersion", "managementRevision", "scopePurpose"])
+    "deviceKeyId", "expectedRevision", "readTokenHash", "writeTokenHash", "revoked", "expiresAt"], ["managementRevision", "scopePurpose"])
   assertEnrollmentConnection(request, access, profile, intent, managementCapability)
   await verifyService(request.challenge, access, serviceId)
   validateChallenge(request.challenge.payload, access, profile, serviceId, allowExpired)
@@ -237,23 +232,19 @@ function assertEnrollmentAuthorization(proof: EnrollmentAuthorization, challenge
     deviceId: intent.deviceId, deviceKeyId: intent.deviceId, expectedRevision: challenge.expectedRevision, expiresAt: challenge.expiresAt,
     readTokenHash: intent.readTokenHash, writeTokenHash: intent.writeTokenHash, revoked: intent.revoked,
     ...(intent.scopePurpose ? { scopePurpose: intent.scopePurpose } : {}),
-    minimumWriterVersion: intent.minimumWriterVersion, managementRevision: managementCapability?.payload.revision }
+    managementRevision: managementCapability?.payload.revision }
   if (signerKeyId !== intent.deviceId || Object.entries(expected).some(([key, value]) => proof[key as keyof EnrollmentAuthorization] !== value))
     throw new Error("Saved Rusty enrollment authorization binding invalid")
 }
 
 function receiptCoversEnrollment(receipt: PolicyReceipt, expected: { serviceId: string; scopeId: string; personId: string;
-  revision: number; revoked: boolean; challengeId: string; authorizationHash: string; minimumWriterVersion?: 2;
+  revision: number; revoked: boolean; challengeId: string; authorizationHash: string;
   scopePurpose?: "workspace" | "person-identity" }): boolean {
-  const revisionMatches = receipt.revision === expected.revision + 1 ||
-    (expected.minimumWriterVersion === 2 && receipt.revision === expected.revision)
-  const writerVersionMatches = expected.minimumWriterVersion === 2
-    ? receipt.minimumWriterVersion === 2
-    : !Object.hasOwn(receipt, "minimumWriterVersion") || receipt.minimumWriterVersion === 2
+  const revisionMatches = receipt.revision === expected.revision + 1
   return receipt.kind === "rusty-scope-policy-receipt" && receipt.version === 1 && receipt.serviceId === expected.serviceId &&
     receipt.scopeId === expected.scopeId && receipt.personId === expected.personId && revisionMatches &&
     receipt.revoked === expected.revoked && receipt.challengeId === expected.challengeId && receipt.scopePurpose === expected.scopePurpose &&
-    receipt.authorizationHash === expected.authorizationHash && writerVersionMatches
+    receipt.authorizationHash === expected.authorizationHash
 }
 
 /** Retained transition evidence must bind the exact original token request, not merely a valid scope receipt. */
@@ -268,7 +259,6 @@ export async function verifySavedScopeEnrollmentConfirmation(access: BlindAccess
     servicePublicKey: access.servicePublicKey, personId: profile.identity.personId, deviceId: profile.device.deviceId,
     readTokenHash: await sha256Base64Url(new TextEncoder().encode(access.readToken)),
     writeTokenHash: await sha256Base64Url(new TextEncoder().encode(access.writeToken)), revoked: false,
-    ...(saved.binding.minimumWriterVersion === 2 ? { minimumWriterVersion: 2 } : {}),
     ...(saved.binding.scopePurpose ? { scopePurpose: saved.binding.scopePurpose } : {}) }
   if (saved.version !== 1 || canonicalizeJson(saved.binding) !== canonicalizeJson(expected)) throw new Error("Retained enrollment confirmation targets different tokens or identity")
   const raw = JSON.parse(saved.body) as EnrollmentRequest
@@ -280,6 +270,6 @@ export async function verifySavedScopeEnrollmentConfirmation(access: BlindAccess
   if (!receiptCoversEnrollment(receipt.payload, { serviceId, scopeId: access.scopeId, personId: profile.identity.personId,
     revision: request.authorization.payload.expectedRevision, revoked: false, challengeId: request.challenge.payload.challengeId,
     authorizationHash: await sha256Base64Url(new TextEncoder().encode(canonicalizeJson(request.authorization))),
-    minimumWriterVersion: expected.minimumWriterVersion, scopePurpose: expected.scopePurpose })) throw new Error("Retained scope receipt does not confirm the original credential request")
+    scopePurpose: expected.scopePurpose })) throw new Error("Retained scope receipt does not confirm the original credential request")
   return receipt
 }

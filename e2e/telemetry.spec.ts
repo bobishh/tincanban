@@ -32,9 +32,12 @@ test("Given a real no-store intake, when repeated error batches cross the keepal
   })
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve))
   try {
-    await interceptOtlp(page, 200)
-    await page.goto("/")
-    await expect(page.getByRole("button", { name: "Open workspaces", exact: true })).toBeEnabled()
+    const fixtureUrl = new URL("/e2e-telemetry-intake", baseURL).href
+    await page.route(fixtureUrl, route => route.fulfill({
+      contentType: "text/html",
+      body: "<!doctype html><title>Telemetry intake fixture</title>",
+    }))
+    await page.goto(fixtureUrl)
     const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
     const result = await page.evaluate(async ({ origin, browserKey }) => {
       const { BrowserOtelSdk } = await import("/src/sync/otelBrowserSdk.ts")
@@ -94,9 +97,9 @@ test("Given a burst of long sync failures, when diagnostics flush through a 64 K
   await page.route(tracesEndpoint, route => route.fulfill({ status: 200, contentType: "application/json", body: "{}" }))
   await page.route("https://telemetry.invalid/events", route => route.fulfill({ status: 200, contentType: "application/json", body: '{"accepted":1}' }))
   await page.goto("/")
-  await expect(page.getByRole("button", { name: "Open workspaces", exact: true })).toBeEnabled()
-  await expect.poll(() => received.length).toBeGreaterThan(0)
   await page.evaluate(async () => {
+    const { useTincanban } = await import("/src/state.ts")
+    await useTincanban().whenReady()
     const { record, retryTelemetry } = await import("/src/sync/telemetry.ts")
     for (let index = 0; index < 50; index++) {
       const error = new Error(`Connection failed ${index}`)
@@ -274,9 +277,10 @@ test("Given an owner enrolls a device without debug flags, when that device retr
     await expect.poll(() => exported.some(span => span.name === "enrollment.guest" && span.traceId === traceId), { timeout: 15000 }).toBe(true)
     const guest = exported.find(span => span.name === "enrollment.guest" && span.traceId === traceId)!
     expect(guest.parentSpanId).toBe(carrier.split("-")[2])
-    await expect.poll(() => exported.some(span => span.name === "startup.history-reclassification" && span.traceId === traceId && span.parentSpanId), { timeout: 15000 }).toBe(true)
-    const reclassification = exported.find(span => span.name === "startup.history-reclassification" && span.traceId === traceId)!
-    expect(exported.some(span => span.name === "startup.reclassify-load-document" && span.parentSpanId === reclassification.spanId)).toBe(true)
+    await expect.poll(() => exported.some(parent => parent.name === "startup.history-reclassification" &&
+      parent.traceId === traceId && parent.spanId && parent.parentSpanId && exported.some(child =>
+        child.name === "startup.reclassify-load-document" && child.traceId === traceId && child.parentSpanId === parent.spanId
+      )), { timeout: 15000 }).toBe(true)
     expect(exported.some(span => span.traceId === traceId && span.name === "HTTP_GET" &&
       span.attributes?.some(value => value.key === "http.response.status_code" && Number(value.value.intValue) === 503))).toBe(true)
     expect(records.some(record => body(record) === "enrollment.guest.completed" && record.traceId === traceId)).toBe(true)

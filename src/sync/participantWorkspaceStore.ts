@@ -1,11 +1,11 @@
-import { liveAutomergeWorkspaceSync, type WorkspaceSetStore } from "./workspaceSet"
+import { liveWorkspaceControl, type WorkspaceSetStore } from "./workspaceSet"
 import { createDurablePeerHistoryGuard } from "./durablePeerHistoryGuard"
 import { lazyIdentityDevicePreferences } from "./lazyIdentityDevicePreferences"
 import { withWorkspaceRustyAccess } from "./workspaceRustyExchange"
 import { createWorkspaceRustyAccessMaintenance } from "./workspaceRustyAccessMaintenance"
 import { meshTrace } from "./meshTrace"
 
-type SessionInput = Parameters<typeof liveAutomergeWorkspaceSync>
+type SessionInput = Parameters<typeof liveWorkspaceControl>
 
 /** One authenticated channel, with separate board and same-person private disclosures. */
 function participantWorkspaceStore(store: WorkspaceSetStore,
@@ -22,10 +22,10 @@ function participantWorkspaceStore(store: WorkspaceSetStore,
 /** The admitted channel owns its data stream and optional storage-maintenance lifetime. */
 export function participantWorkspaceSession(store: WorkspaceSetStore,
   context: Parameters<typeof createDurablePeerHistoryGuard>[0], privatePreferences: boolean,
-  connection: SessionInput[0], onRejected: SessionInput[6], options: SessionInput[7]) {
+  connection: SessionInput[0], onRejected: SessionInput[5], options: SessionInput[6]) {
   const workspace = participantWorkspaceStore(store, context, privatePreferences)
-  const live = liveAutomergeWorkspaceSync(connection, context.transportSecret, workspace.store,
-    context.workspaceId, context.profile.device.deviceId, context.deviceId, onRejected,
+  const live = liveWorkspaceControl(connection, context.transportSecret, workspace.store,
+    context.workspaceId, context.deviceId, onRejected,
     { ...options, remoteDeviceId: context.deviceId, ensureCurrent: workspace.guard })
   const maintenance = createWorkspaceRustyAccessMaintenance({ prepare: workspace.prepareRustyAccess,
     publish: () => live.publish(), failed: cause => {

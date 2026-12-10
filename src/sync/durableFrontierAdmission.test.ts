@@ -8,15 +8,13 @@ import { createLeadFixture } from "../test/leadFixture"
 import { useTincanban, hydrate, resetStateForTest } from "../test/stateFixture"
 import { defaultStorage, setStorageFailureHookForTest } from "../storage"
 import { readWorkspaceBasisSnapshot } from "../storageJournal"
-import { authorizeLocalChanges, durableAdmittedFrontierCredential, exportAuthorizationBundle } from "./changeAuthorization"
-import { executeCommand } from "../domain/commands"
-import { persistBackgroundScopeDocument } from "./workspaceSetLive"
+import { durableAdmittedFrontierCredential, exportAuthorizationBundle, importIncomingWorkspaceHistory } from "./changeAuthorization"
 import type { WorkspaceChangeAuthorization } from "./workspaceChangeProofStore"
 import type { WorkspaceDocumentV2 } from "../domain/model"
 import { clearMeshTrace, meshTraceSnapshot } from "./meshTrace"
 import { recentIncomingPackets } from "../stateIncomingPacketCache"
+import type { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import * as admissionClient from "./workspaceAdmissionClient"
-import * as scopeClient from "./meshScopeClient"
 
 vi.mock("@automerge/automerge/slim", async () => {
   const actual = await vi.importActual<typeof Automerge>("@automerge/automerge/slim")
@@ -104,11 +102,9 @@ describe("durable admitted frontier", () => {
     } finally { evaluate.mockRestore() }
   })
 
-  it("Given a local change already admitted into the delta journal, when a peer repeats the same board and authority, then reuse the durable frontier without rewriting it", async () => {
+  it("Given a local change already admitted into the SDK journal, when a peer repeats the same board and authority, then retain it without rewriting", async () => {
     const { app, id } = await admitCurrentBoard()
     await app.executeCommandAsync({ kind: "renameWorkspace", title: "Saved locally" })
-    const evidence = await defaultStorage.loadCausalEvidence(id)
-    expect(evidence?.admissionCheckpoint?.incremental).toBe(true)
     const bytes = Automerge.save(app.getActiveDoc()!)
     const authorization = await exportAuthorizationBundle(bytes, app.getCurrentProfile()!)
     const revision = await defaultStorage.readWorkspaceRevision(id)
@@ -120,8 +116,7 @@ describe("durable admitted frontier", () => {
       await expect(app.mergeAuthorizedWorkspace(id, bytes, authorization)).resolves.toBeUndefined()
       expect(vi.mocked(Automerge.merge)).not.toHaveBeenCalled()
       expect(await defaultStorage.readWorkspaceRevision(id)).toBe(revision)
-      expect((await defaultStorage.loadCausalEvidence(id))?.admissionCheckpoint?.incremental).toBe(true)
-      expect(meshTraceSnapshot().some(event => event.event === "workspace.admission.frontier-reused" && event.incremental === true)).toBe(true)
+      expect(app.activeWorkspace.title).toBe("Saved locally")
     } finally { setStorageFailureHookForTest(false) }
   })
 
@@ -212,89 +207,6 @@ describe("durable admitted frontier", () => {
     } finally { free.mockRestore(); current.mockRestore() }
   })
 
-  it("Given an ordinary admitted live packet, when the app store applies it, then one transaction commits without a separate validate and a failed write does not read archives", async () => {
-    const admitted = await admitCurrentBoard()
-    const saved = await readWorkspaceBasisSnapshot(admitted.id)
-    const store = appLiveStore(admitted.app)
-    const readBaseline = vi.fn()
-    const transactions = vi.spyOn(defaultStorage, "withWorkspaceTransaction")
-    const verifyScopeDocument = vi.spyOn(scopeClient, "validateBackgroundScopeDocument")
-    transactions.mockClear()
-    vi.mocked(Automerge.merge).mockClear()
-    try {
-      await persistBackgroundScopeDocument(liveContext(admitted.id, store, { readBaseline }), admitted.bytes.slice(), structuredClone(admitted.authorization))
-      expect(store.validate).not.toHaveBeenCalled()
-      expect(store.merge).not.toHaveBeenCalled()
-      expect(transactions).toHaveBeenCalledTimes(1)
-      expect(verifyScopeDocument).not.toHaveBeenCalled()
-      expect(readBaseline).not.toHaveBeenCalled()
-      expect(vi.mocked(Automerge.merge)).not.toHaveBeenCalled()
-      expect(await readWorkspaceBasisSnapshot(admitted.id)).toEqual(saved)
-
-      const peer = await divergentPeerPacket(admitted.app)
-      transactions.mockClear()
-      setStorageFailureHookForTest(true)
-      await expect(persistBackgroundScopeDocument(liveContext(admitted.id, store, { readBaseline }), peer.bytes, peer.authorization)).rejects.toThrow(/Storage failure/i)
-      expect(store.validate).not.toHaveBeenCalled()
-      expect(readBaseline).not.toHaveBeenCalled()
-      expect(store.receiveHistoryBaseline).not.toHaveBeenCalled()
-      expect(await readWorkspaceBasisSnapshot(admitted.id)).toEqual(saved)
-    } finally {
-      setStorageFailureHookForTest(false)
-      transactions.mockRestore()
-      verifyScopeDocument.mockRestore()
-    }
-  })
-
-  it("Given live bytes are invalid or belong to another board, when the app store receives them, then reject before requesting history", async () => {
-    const admitted = await admitCurrentBoard()
-    const saved = await readWorkspaceBasisSnapshot(admitted.id)
-    const store = appLiveStore(admitted.app)
-    const readBaseline = vi.fn()
-    const context = liveContext(admitted.id, store, { readBaseline })
-    const other = Automerge.from({ id: "unrelated-workspace" })
-    try {
-      for (const bytes of [new Uint8Array([1, 2, 3]), Automerge.save(other)]) {
-        await expect(persistBackgroundScopeDocument(context, bytes, admitted.authorization)).rejects.toThrow()
-      }
-      expect(readBaseline).not.toHaveBeenCalled()
-      expect(await readWorkspaceBasisSnapshot(admitted.id)).toEqual(saved)
-    } finally { Automerge.free(other) }
-  })
-
-  it("Given admission rejects the live packet, when the peer has no archived baseline, then the app store still asks for signed compact history and does not write", async () => {
-    const admitted = await admitCurrentBoard()
-    const saved = await readWorkspaceBasisSnapshot(admitted.id)
-    const forged = structuredClone(admitted.authorization)
-    const record = forged.records[0] as { signed: { signature: string } }
-    record.signed.signature += "forged"
-    const store = appLiveStore(admitted.app)
-    const readBaseline = vi.fn(async () => undefined)
-    await expect(persistBackgroundScopeDocument(liveContext(admitted.id, store, { readBaseline }), admitted.bytes.slice(), forged)).rejects.toThrow(/signature|authorization/i)
-    expect(readBaseline).toHaveBeenCalledWith(admitted.id)
-    expect(store.merge).not.toHaveBeenCalled()
-    expect(store.receiveHistoryBaseline).not.toHaveBeenCalled()
-    expect(await readWorkspaceBasisSnapshot(admitted.id)).toEqual(saved)
-  })
-
-  it("Given a valid live packet, when the peer session changes during policy evaluation, then keep the durable board and leave archives unread", async () => {
-    const admitted = await admitCurrentBoard()
-    const peer = await divergentPeerPacket(admitted.app)
-    const saved = await readWorkspaceBasisSnapshot(admitted.id)
-    const readBaseline = vi.fn()
-    const context = liveContext(admitted.id, appLiveStore(admitted.app), { readBaseline })
-    const evaluate = vi.spyOn(admissionClient, "runWorkspaceAdmission")
-    context.peerHistoryGuard = async () => {
-      if (evaluate.mock.calls.length) throw new Error("Peer session changed")
-    }
-
-    try {
-      await expect(persistBackgroundScopeDocument(context, peer.bytes, peer.authorization)).rejects.toThrow("Peer session changed")
-      expect(readBaseline).not.toHaveBeenCalled()
-      expect(await readWorkspaceBasisSnapshot(admitted.id)).toEqual(saved)
-    } finally { evaluate.mockRestore() }
-  })
-
   it("Given a duplicate frontier, when its explicit received basis still matches the transaction, then skip rebuilding the raw history", async () => {
     const admitted = await admitCurrentBoard()
     recentIncomingPackets.delete(admitted.id)
@@ -310,42 +222,8 @@ describe("durable admitted frontier", () => {
   })
 })
 
-function appLiveStore(app: ReturnType<typeof useTincanban>) {
-  return {
-    validate: vi.fn((id: string, bytes: Uint8Array, authorization?: unknown,
-      receivedBasis?: Parameters<ReturnType<typeof useTincanban>["validateAuthorizedWorkspace"]>[4]) =>
-      app.validateAuthorizedWorkspace(id, bytes, authorization, undefined, receivedBasis)),
-    merge: vi.fn((id: string, bytes: Uint8Array, authorization?: unknown,
-      receivedBasis?: Parameters<ReturnType<typeof useTincanban>["mergeAuthorizedWorkspace"]>[4], ensureCurrent?: () => Promise<void>) =>
-      app.mergeAuthorizedWorkspace(id, bytes, authorization, undefined, receivedBasis, ensureCurrent)),
-    commitReceivedWorkspace: (id: string, bytes: Uint8Array, authorization?: unknown,
-      receivedBasis?: Parameters<ReturnType<typeof useTincanban>["mergeAuthorizedWorkspace"]>[4], ensureCurrent?: () => Promise<void>) =>
-      app.commitReceivedWorkspace(id, bytes, authorization, undefined, receivedBasis, ensureCurrent),
-    receiveHistoryBaseline: vi.fn(),
-    activateHistoryBaseline: vi.fn(),
-  }
-}
-
-function liveContext(workspaceId: string, store: object, peerHistory: object) {
-  return {
-    workspaceId, remoteDeviceId: "peer", store, peerHistory, peerHistoryGuard: async () => {},
-  } as Parameters<typeof persistBackgroundScopeDocument>[0]
-}
-
-async function divergentPeerPacket(app: ReturnType<typeof useTincanban>) {
-  const doc = app.getActiveDoc()!
-  const profile = app.getCurrentProfile()!
-  const result = await executeCommand(doc, { kind: "renameWorkspace", title: "Peer title" }, profile)
-  if (!result.ok) throw new Error(result.error.message)
-  try {
-    await authorizeLocalChanges(result.value.newDoc, profile, [result.value.receipt.changeHash])
-    const bytes = Automerge.save(result.value.newDoc)
-    return { bytes, authorization: await exportAuthorizationBundle(bytes, profile) }
-  } finally { Automerge.free(result.value.newDoc) }
-}
-
 function receivedBasis(baselineId: string | null) {
-  return { envelope: () => ({ payload: { baselineId, genesisHash: "frontier-genesis" } }) } as Parameters<ReturnType<typeof useTincanban>["mergeAuthorizedWorkspace"]>[4]
+  return { envelope: () => ({ payload: { baselineId, genesisHash: "frontier-genesis" } }) } as WasmVerifiedReceivedHistoryBaseline
 }
 
 async function admitCurrentBoard() {
@@ -355,7 +233,12 @@ async function admitCurrentBoard() {
   const profile = app.getCurrentProfile()!
   const bytes = Automerge.save(doc)
   const authorization = await exportAuthorizationBundle(bytes, profile)
-  await app.mergeAuthorizedWorkspace(doc.id, bytes, authorization)
+  const admitted = await importIncomingWorkspaceHistory(doc, authorization, undefined, { doc, prior: [] })
+  await defaultStorage.withWorkspaceTransaction(doc.id, transaction =>
+    transaction.commitWorkspace(doc, bytes, admitted.verifiedAuthorizations, undefined, {
+      bytes: admitted.rawBytes, decisions: admitted.decisions, authorizationEvidence: admitted.authorizationEvidence,
+      admissionCheckpoint: admitted.admissionCheckpoint,
+    }))
   const evidence = await defaultStorage.loadCausalEvidence(doc.id)
   expect(evidence?.admissionCheckpoint?.incremental).not.toBe(true)
   expect(evidence?.admissionCheckpoint?.projectionHeads.length).toBeGreaterThan(0)

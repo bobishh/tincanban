@@ -91,6 +91,21 @@ test("Given an unregistered local profile, when Add my device requests registrat
   test.setTimeout(90_000)
   const portalContext = await browser.newContext()
   const portal = await portalContext.newPage()
+  await page.addInitScript(() => {
+    const send = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+      if ((message as { kind?: string })?.kind === "start-identity-enrollment") {
+        const key = "identity-enrollment-worker"
+        if (!sessionStorage.getItem(key)) {
+          sessionStorage.setItem(key, "stopped")
+          this.dispatchEvent(new ErrorEvent("error", { message: "Identity enrollment worker stopped" }))
+          return
+        }
+        sessionStorage.setItem(key, "retried")
+      }
+      Reflect.apply(send, this, [message, ...args])
+    }
+  })
   let stage = "start"
   const mark = (next: string) => { stage = next; console.info(`[identity-onboarding] ${next}`) }
   const enrollmentDiagnostics: Array<{ side: string; streamPhase: string; frameKind: string; encryptedByteLength: number | null }> = []
@@ -129,9 +144,16 @@ test("Given an unregistered local profile, when Add my device requests registrat
     const enrollment = page.getByRole("dialog", { name: "Identity profile", exact: true })
     mark("create Identity invitation")
     await enrollment.getByRole("button", { name: "Create profile", exact: true }).click()
+    await expect(enrollment.getByRole("alert")).toHaveText("Identity enrollment worker stopped")
+    await expect(enrollment.getByLabel("Identity invitation")).toHaveValue("")
+    await enrollment.getByRole("button", { name: "Close", description: "Close window" }).click()
+    await expect(enrollment).toBeHidden()
+    await sync.getByRole("button", { name: "Add my device", exact: true }).click()
+    await enrollment.getByRole("button", { name: "Create profile", exact: true }).click()
     const invitation = enrollment.getByLabel("Identity invitation")
     await expect.poll(async () => (await invitation.inputValue()).includes("#"), { timeout: 30000 }).toBe(true)
     const inviteUrl = await invitation.inputValue()
+    expect(await page.evaluate(() => sessionStorage.getItem("identity-enrollment-worker"))).toBe("retried")
     const relayOrigin = process.env.TINCANBAN_E2E_IROH_RELAY_ORIGIN
     if (relayOrigin) {
       const advertisedRelay = new URLSearchParams(new URL(inviteUrl).hash.slice(1)).get("issuerRelayUrl")

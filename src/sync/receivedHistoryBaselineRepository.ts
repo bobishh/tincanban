@@ -13,6 +13,15 @@ import { advanceWorkspaceRevision, openWorkspaceJournal, requestResult, transact
 
 const MAX_BASELINE_DOCUMENT_BYTES = 256 * 1024 * 1024
 const MAX_EXPORTED_ARCHIVE_BYTES = 512 * 1024 * 1024
+const decoder = new TextDecoder()
+
+export function matchesPeerHistoryTransition(row: StoredReceivedHistoryBaseline, transitionId: string, previousBaselineId: string | null): boolean {
+  if (row.scopeId !== undefined) return false
+  const { payload } = JSON.parse(decoder.decode(row.signedJson)) as {
+    payload?: { transitionId?: unknown; previousBaselineId?: unknown }
+  }
+  return payload?.transitionId === transitionId && payload.previousBaselineId === previousBaselineId
+}
 
 function snapshotMatches(left: StoredWorkspaceSnapshot | undefined, right: StoredWorkspaceSnapshot | null) {
   if (!left || !right) return left === undefined && right === null
@@ -314,6 +323,7 @@ class ReceivedHistoryBaselineRepository {
   async activate(stageId: string, candidate: WasmVerifiedReceivedHistoryBaseline,
     context: WorkspaceTransactionContext): Promise<void> {
     const { workspaceId } = this
+    const priorWorkspaceEngine = await context.readEngineCheckpoint()
     const claim = claimWorkspaceTransaction(context, workspaceId)
     const basisClaim = resolveWorkspaceTransactionClaim(claim, workspaceId)
     const ensureActivationCurrent = () => { basisClaim.ensureCurrent(); this.ensureCurrent() }
@@ -322,6 +332,14 @@ class ReceivedHistoryBaselineRepository {
     const { inspectDocument } = await import("./workspaceDocumentWorkerClient")
     const doc = await inspectDocument({ kind: "metadata", bytes: captured.document })
     if (doc.id !== workspaceId) throw new Error("Received history basis document belongs to another workspace")
+    let workspaceEngine = priorWorkspaceEngine
+    if (priorWorkspaceEngine) {
+      const rows = await this.readArchiveRecords()
+      const staged = rows.find(row => row.stageId === stageId && row.state === "staged")
+      assertStagedCandidate(staged, captured, stageId)
+      const { activateWorkspaceEngineHistory } = await import("./workspaceEngineHistory")
+      workspaceEngine = await activateWorkspaceEngineHistory(priorWorkspaceEngine, workspaceId, staged, rows, ensureActivationCurrent)
+    }
     const database = await openWorkspaceJournal()
     ensureActivationCurrent()
     const transaction = database.transaction(["snapshots", "receivedBaselines", "changes", "archivedChanges", "authorizations", "archivedAuthorizations", "frontiers", "revisions", "historyProgress"], "readwrite")
@@ -345,6 +363,7 @@ class ReceivedHistoryBaselineRepository {
       assertStagedRevision(revision, frontier, snapshot, staged, structuredClone(basisClaim.basis))
       const nextSnapshot: StoredWorkspaceSnapshot = {
         id: workspaceId, workspaceId, title: doc.title, archivedAt: doc.archivedAt, heads: doc.heads,
+        ownerPersonId: doc.ownerPersonId,
         bytes: captured.document.slice(), savedAt: new Date().toISOString(),
         receivedHistory: { baselineId: captured.baselineId, excludedLocalChangeHashes: [] },
       }
@@ -355,6 +374,7 @@ class ReceivedHistoryBaselineRepository {
         baselineId: captured.baselineId, controlJson: captured.controlJson,
         expectedSnapshot: null,
         priorSnapshot: snapshot ? structuredClone(snapshot) : null,
+        priorWorkspaceEngine,
         priorFrontier: frontier ? structuredClone(frontier) : null,
         priorHistoryProgress: historyProgress ? structuredClone(historyProgress) : undefined,
         activatedAt: nextSnapshot.savedAt, activationRevision, activatedSnapshotMetadata,
@@ -373,7 +393,9 @@ class ReceivedHistoryBaselineRepository {
         baselineId: captured.baselineId, admittedChanges: 0, encodedBytes: 0,
         ...(historyProgress?.transitionId ? { transitionId: historyProgress.transitionId,
           transitionPreviousBaselineId: historyProgress.transitionPreviousBaselineId } : {}) })
-      advanceWorkspaceRevision(transaction, workspaceId, { projection: "clear" }, activationRevision)
+      advanceWorkspaceRevision(transaction, workspaceId, workspaceEngine
+        ? { projection: "replace", owner: doc.ownerPersonId, workspaceEngine }
+        : { projection: "clear" }, activationRevision)
       await done
       ensureActivationCurrent()
     } catch (error) {
@@ -448,7 +470,9 @@ class ReceivedHistoryBaselineRepository {
       if (archive.priorFrontier) transaction.objectStore("frontiers").put(structuredClone(archive.priorFrontier))
       if (archive.priorHistoryProgress) transaction.objectStore("historyProgress").put(structuredClone(archive.priorHistoryProgress))
       else transaction.objectStore("historyProgress").delete(workspaceId)
-      advanceWorkspaceRevision(transaction, workspaceId, { projection: "clear" })
+      advanceWorkspaceRevision(transaction, workspaceId, archive.priorWorkspaceEngine
+        ? { projection: "replace", owner: archive.priorSnapshot?.ownerPersonId, workspaceEngine: archive.priorWorkspaceEngine }
+        : { projection: "clear" })
       await done
       this.ensureCurrent()
     } catch (error) {

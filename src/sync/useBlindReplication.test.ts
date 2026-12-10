@@ -1,5 +1,6 @@
 import type * as ManagementClient from "./rustyManagementClient"
 import type * as ConflictWorkflow from "./replicaCredentialConflictWorkflow"
+import type * as PeerHistoryArchive from "./peerHistoryArchiveClient"
 import * as fc from "fast-check"
 import * as Automerge from "@automerge/automerge"
 import { afterEach, expect, it, vi } from "vitest"
@@ -8,7 +9,7 @@ import type * as Vue from "vue"
 import type * as RustyAttachmentDelivery from "./rustyAttachmentDelivery"
 import type { BlobDescriptor } from "@meta-uber/mesh-blob"
 import { bootstrapIdentity, resetIdentityStorageForTest, type LocalProfile } from "../domain/identity"
-import type { BlindReplicaConfig, IdentityReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig, IdentityReplicaConfig } from "../product-replica/config"
 import { getReplicaConfigurations, setReplicaPreference } from "./privateReplicaRepository"
 import { identityDevicePreferencesChanged } from "./identityDevicePreferenceEvents"
 import { replicaKey, replicaStatus } from "./replicationHealth"
@@ -63,7 +64,7 @@ vi.mock("./identityReplicaStore", () => ({ createIdentityReplica: (config: Ident
     sync: async () => { runtime.replicaOperations.push("identity-sync"); guard(); const result = await runtime.identitySync(); guard(); return result },
   }
 } }))
-vi.mock("./blindReplicaStore", () => ({ createBlindReplica: (config: BlindReplicaConfig, _app: unknown, guard: () => void) => {
+vi.mock("./workspaceMirrorReplica", () => ({ createWorkspaceMirrorReplica: (_app: unknown, config: BlindReplicaConfig, guard: () => void) => {
   runtime.calls.push({ purpose: "workspace", config: structuredClone({ ...config }), guard })
   return {     sync: async () => { runtime.replicaOperations.push("workspace-sync"); guard();
     const result = await runtime.workspaceSync(config); guard(); return result } }
@@ -80,11 +81,14 @@ vi.mock("./rustyManagementClient", async original => ({
   readRustyManagementStatus: (...args: unknown[]) => runtime.readRustyStatus(...args),
 }))
 vi.mock("./rustyEnrollment", () => ({ approveRustyScope: runtime.scopeApproval }))
+vi.mock("./browserWorkspaceEngine", () => ({ detachBrowserWorkspaceMirror: vi.fn() }))
 // Controller effects are isolated; persistence-before-revoke is covered at replicaConnections and real Native boundaries.
-vi.mock("./historyBaselineStartup", () => ({ retainHistoryForReplicaDisconnect: runtime.retainHistory }))
+vi.mock("./peerHistoryArchiveClient", async importOriginal => ({
+  ...await importOriginal<typeof PeerHistoryArchive>(),
+  retainHistoryForReplicaDisconnect: runtime.retainHistory,
+}))
 vi.mock("./privateHistoryCompactionAction", () => ({ createHistoryCompactionAction: () => runtime.compactHistory }))
-vi.mock("./workspaceReplicaWriter", () => ({ ensureWorkspaceReplicaWriter: runtime.writer,
-  maintainWorkspaceReplicaWriter: runtime.maintenance }))
+
 
 import { useBlindReplication } from "./useBlindReplication"
 import { RustyPermissionMigrationRequiredError } from "./rustyPermissionMigration"
@@ -257,7 +261,7 @@ async function fixture() {
     activeDocument, start: () => useBlindReplication(app) }
 }
 
-const file: BlobDescriptor = { kind: "blob", version: 1, blobId: `sha256:${"A".repeat(43)}`,
+const file: BlobDescriptor = { blobId: `sha256:${"A".repeat(43)}`,
   name: "private.txt", mediaType: "text/plain", size: 2 }
 
 it.each(["textarea", "input", "contenteditable"])("Given a focused %s editor, when background sync completes, then postpone automatic history maintenance until focus leaves editing", async editor => {
@@ -396,58 +400,6 @@ it("Given confirmed history completion, when background synchronization starts a
   expect(controller.historyNotices.value).toEqual({ [f.workspace.workspaceId]: message })
 })
 
-it("Given a legacy workspace connection, when post-sync maintenance confirms writer migration, then use the new causal credentials on the next sync", async () => {
-  const f = await fixture()
-  await setReplicaPreference(f.personId, f.workspace)
-  runtime.maintenance.mockImplementationOnce(async (_app, config, guard, reload) => {
-    guard()
-    await setReplicaPreference(f.personId, { ...config, policyRevision: 2, minimumWriterVersion: 2 })
-    guard()
-    await reload()
-  })
-  const controller = f.start()
-  await vi.waitFor(() => expect(runtime.workspaceSync, controller.error.value).toHaveBeenCalled())
-  await controller.syncNow()
-  expect(runtime.calls.find(call => call.purpose === "workspace")?.config).toMatchObject(f.workspace)
-  await vi.waitFor(() => expect(controller.configs.value[0]).toMatchObject({ policyRevision: 2, minimumWriterVersion: 2 }))
-  await controller.syncNow()
-  expect(runtime.calls.filter(call => call.purpose === "workspace").at(-1)?.config).toMatchObject({ policyRevision: 2, minimumWriterVersion: 2 })
-})
-
-it("Given optional writer maintenance fails after normal sync, then keep replica health synced and record contextual failure", async () => {
-  const f = await fixture()
-  await setReplicaPreference(f.personId, f.workspace)
-  runtime.maintenance.mockRejectedValue(new Error("Module terminated"))
-  const tracing = await import("./meshTrace")
-  const trace = vi.spyOn(tracing, "meshTrace")
-  const controller = f.start()
-  await vi.waitFor(() => expect(runtime.workspaceSync).toHaveBeenCalled())
-  await controller.syncNow()
-  expect(controller.statuses.value[replicaKey(f.workspace)]?.phase).toBe("synced")
-  expect(controller.error.value).toBe("")
-  await vi.waitFor(() => expect(trace).toHaveBeenCalledWith("workspace.replica.writer-maintenance.failed", expect.objectContaining({
-    phase: "post-sync-pass", workspaceId: f.workspace.workspaceId, "server.address": "rusty.example",
-  }), "warn", expect.any(Error)))
-})
-
-it("Given automation maintenance never answers, when ordinary Rusty sync finishes twice, then release busy and continue independent storage passes", async () => {
-  const f = await fixture()
-  await setReplicaPreference(f.personId, f.workspace)
-  let release!: () => void
-  runtime.maintenance.mockImplementation(() => new Promise<void>(resolve => { release = resolve }))
-  const controller = f.start()
-  try {
-    await vi.waitFor(() => expect(runtime.maintenance).toHaveBeenCalledOnce())
-    await controller.syncNow()
-    expect(controller.busy.value).toBe(false)
-    const passes = runtime.workspaceSync.mock.calls.length
-    await controller.syncNow()
-    expect(runtime.workspaceSync.mock.calls.length).toBeGreaterThan(passes)
-    expect(runtime.maintenance).toHaveBeenCalledOnce()
-    expect(controller.statuses.value[replicaKey(f.workspace)]?.phase).toBe("synced")
-  } finally { release?.() }
-})
-
 it("Given an active workspace file request, then the controller supplies a live session guard to Rusty delivery", async () => {
   const f = await fixture()
   const controller = f.start()
@@ -562,23 +514,22 @@ it("Given the full pass is still checking the profile, when the owner clicks Syn
   } finally { profile.resolve(true); board.resolve(true); await action }
 })
 
-it("Given one installed board connection is held, when the active board has another connection, then that connection still syncs", async () => {
+it("Given one board's mirror is held, when another board is active, then its mirror still syncs", async () => {
   const f = await fixture()
-  const other: BlindReplicaConfig = { ...f.workspace, scopeId: `held-${crypto.randomUUID()}` }
+  const other: BlindReplicaConfig = { ...f.workspace, workspaceId: "workspace-held", scopeId: `held-${crypto.randomUUID()}` }
   await setReplicaPreference(f.personId, other)
   await setReplicaPreference(f.personId, f.workspace)
   const started: string[] = []
   let release!: () => void
   runtime.workspaceSync.mockImplementation((config: BlindReplicaConfig) => {
     started.push(config.scopeId)
-    if (started.length === 1) return new Promise<boolean>(resolve => { release = () => resolve(true) })
+    if (config.scopeId === other.scopeId) return new Promise<boolean>(resolve => { release = () => resolve(true) })
     return Promise.resolve(true)
   })
   const controller = f.start()
   try {
     await vi.waitFor(() => expect(started.length).toBeGreaterThanOrEqual(2))
-    const finished = started[1] === f.workspace.scopeId ? f.workspace : other
-    await vi.waitFor(() => expect(controller.statuses.value[replicaKey(finished)]?.phase).toBe("synced"))
+    await vi.waitFor(() => expect(controller.statuses.value[replicaKey(f.workspace)]?.phase).toBe("synced"))
     expect(release).toBeTypeOf("function")
   } finally { release?.() }
 })

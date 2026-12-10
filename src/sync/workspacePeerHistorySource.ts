@@ -9,7 +9,7 @@ import { workspaceHistoryRecoverySources } from "./workspaceHistoryRecoverySourc
 import { workspacePeerHistoryRecoverySources } from "./workspacePeerHistoryRecoverySources"
 import { createRustyIdentityProfileScopeFetcher } from "./rustyIdentityTransport"
 import { assertParticipantStorageAccess } from "./workspaceRustyGuard"
-import type { BlindReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig } from "../product-replica/config"
 import type { WorkspaceDocumentV2 } from "../domain/model"
 import type { StoredReceivedHistoryBaseline } from "../storageJournal"
 import type { PeerHistoryDocumentRequest } from "./peerHistoryTransport"

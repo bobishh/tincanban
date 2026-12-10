@@ -1,6 +1,5 @@
-import { createArchiveRemote } from "@meta-uber/mesh-replication/history-archive-remote"
 import { MAX_ARCHIVE_PART_BYTES, type ArchiveObjectReadBinding } from "@meta-uber/mesh-replication/history-archive"
-import type { RustyFetch } from "@meta-uber/mesh-replication/rusty-replica"
+import type { EncryptedArchiveObject } from "@meta-uber/mesh-replication/history-archive-crypto"
 import type { BlindReplicaConfig } from "../product-replica/config"
 import { openPeerHistoryBackupEntry, readPeerHistoryBackupBasis, type PeerHistoryBackupEntry } from "../product-replica"
 import type { PeerHistoryRecoverySource } from "./peerHistoryRecovery"
@@ -11,10 +10,11 @@ export type PeerHistoryBackupReader = {
   readObject(baselineId: string, objectId: string, binding: ArchiveObjectReadBinding): Promise<Uint8Array | undefined>
   readBaseline(baselineId: string): Promise<(PeerHistoryRecoverySource & { document: Uint8Array }) | undefined>
 }
+export type DownloadPeerArchiveObject = (source: BlindReplicaConfig, id: string) => Promise<EncryptedArchiveObject>
 
 export function createPeerHistoryBackupReader(input: { workspaceId: string; personId: string; activeId: Promise<string | undefined>;
-  ensureCurrent: () => void; guard: () => Promise<void>; fetchFor(config: BlindReplicaConfig): RustyFetch }): PeerHistoryBackupReader {
-  const { workspaceId, personId, activeId, ensureCurrent, guard, fetchFor } = input
+  ensureCurrent: () => void; guard: () => Promise<void>; download: DownloadPeerArchiveObject }): PeerHistoryBackupReader {
+  const { workspaceId, personId, activeId, ensureCurrent, guard, download } = input
   let sources: Promise<ReadRoute[]> | undefined
   async function loadSources() {
     const id = await activeId
@@ -25,9 +25,8 @@ export function createPeerHistoryBackupReader(input: { workspaceId: string; pers
       const archive = await createPeerHistoryBackupRepository(personId, config, ensureCurrent).read(id)
       if (!archive) return []
       const guardStorage = async () => { await guard(); await getPrivateReplicaProgress(personId, config); ensureCurrent() }
-      const remote = createArchiveRemote(config, { fetch: fetchFor(config), ensureCurrent: guardStorage })
       return archive.entries.map(entry => createReadRoute(entry, () => openPeerHistoryBackupEntry(entry, config, archive.keyEpoch,
-        { download: remote.download, ensureCurrent: guardStorage })))
+        { download: id => download(config, id), ensureCurrent: guardStorage })))
     }))
     await guard()
     return available.flat()

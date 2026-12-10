@@ -3,7 +3,7 @@ import { attachmentTextPreview } from "../attachmentTextPreview"
 import { MarkdownContent } from "../ui/markdownContent"
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef } from "vue"
 import type { FileReference } from "../domain/entitySchemas"
-import { attachmentMediaType, attachmentName, attachmentSize } from "../domain/filePresentation"
+import { attachmentMediaType, attachmentName, attachmentSize, isBlobReference } from "../domain/filePresentation"
 import type { Document, DocumentInput } from "../types"
 import { isInlineNarrativeNote } from "../domain/narrative"
 import DialogWindow from "./DialogWindow.vue"
@@ -270,7 +270,7 @@ onBeforeUnmount(closePreview)
       <div>
         <strong>{{ document.title }}</strong>
         <span>{{ fileDescription(document) }}</span>
-        <span v-if="document.file?.type === 'blob' && attachmentCoverage" class="attachment-coverage" role="status" aria-label="Encrypted attachment coverage">
+        <span v-if="isBlobReference(document.file) && attachmentCoverage" class="attachment-coverage" role="status" aria-label="Encrypted attachment coverage">
           {{ coverageFor(document).label }}
           <small v-if="coverageFor(document).error">{{ coverageFor(document).error }}</small>
         </span>
@@ -278,7 +278,7 @@ onBeforeUnmount(closePreview)
       <div class="document-actions">
         <button class="button button-small button-quiet" type="button" :aria-pressed="inlinePreview ? preview?.id === document.id : undefined" @click="togglePreview(document)">Preview</button>
         <a v-if="downloadUrl && document.file" class="button button-small" :href="downloadUrl(document)" :download="attachmentName(document.file)" :aria-label="`Download ${document.title}`">Download</a>
-        <button v-else-if="document.file?.type === 'blob'" class="button button-small" type="button" @click="download(document)">Download</button>
+        <button v-else-if="isBlobReference(document.file)" class="button button-small" type="button" @click="download(document)">Download</button>
       </div>
     </div>
 

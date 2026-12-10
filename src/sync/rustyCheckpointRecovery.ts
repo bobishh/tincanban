@@ -3,7 +3,6 @@ import type { ReplicaPending, ReplicaState } from "@meta-uber/mesh-replication/r
 import { record } from "./telemetry"
 
 type Attempt<Object> = { object: Object; requestId: string; observedSequence: number }
-export class PendingHistoryUpload extends Error {}
 
 class RejectedCheckpointUpload<Object> extends Error {
   constructor(readonly attempt: Attempt<Object>, cause: unknown) {

@@ -58,27 +58,7 @@ test("Given a person management advertisement, when discovery validates the desc
   } finally { vi.unstubAllGlobals() }
 })
 
-test("Given writer policy discovery, when the advertised maximum is unknown or malformed, then fail closed", async () => {
-  const key = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"])
-  const raw = new Uint8Array(await crypto.subtle.exportKey("raw", key.publicKey))
-  const origin = "https://rusty.example"
-  const service = { serviceId: await blindHash(raw), publicKey: encodeBlindBytes(raw) }
-  let writerPolicy: unknown = { version: 1, maximumWriterVersion: 2 }
-  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ protocolVersions: [2], publicOrigin: origin, service,
-    capabilities: { modes: ["blind"], applicationWrites: false, classification: false, writerPolicy } })))
-  try {
-    await expect(discoverBlindKeeper(origin)).resolves.toMatchObject({ writerPolicy: { version: 1, maximumWriterVersion: 2 } })
-    for (const unsupported of [{ version: 2, maximumWriterVersion: 2 }, { version: 1, maximumWriterVersion: 1 },
-      { version: 1, maximumWriterVersion: 3 }, { version: 1, maximumWriterVersion: 2, extra: true }, null]) {
-      writerPolicy = unsupported
-      await expect(discoverBlindKeeper(origin)).rejects.toThrow(/writer|upgrade/i)
-    }
-    writerPolicy = undefined
-    await expect(discoverBlindKeeper(origin)).resolves.not.toHaveProperty("writerPolicy")
-  } finally { vi.unstubAllGlobals() }
-})
-
-test("Given a snapshot writer v2 client, when uploading, then select writer v2 without changing reads", async () => {
+test("binds uploads to the observed sequence without a writer selector", async () => {
   const object = await encryptBlindObject("scope", 1, crypto.getRandomValues(new Uint8Array(32)), new Uint8Array([1]))
   const access: BlindAccess = { origin: "https://rusty.example", scopeId: "scope", servicePublicKey: "unused",
     readToken: "read", writeToken: "write", policyRevision: 1 }
@@ -86,49 +66,30 @@ test("Given a snapshot writer v2 client, when uploading, then select writer v2 w
   const fetch = vi.fn(async (input: RequestInfo | URL) => { uploadedUrl = String(input); return Response.json({}) })
   vi.stubGlobal("fetch", fetch)
   try {
-    await expect(uploadBlindObject(access, object, "request-writer-version-2", 17)).rejects.toThrow()
-    expect(uploadedUrl).toMatch(/\/v2\/scopes\/scope\/objects\/[A-Za-z0-9_-]{43}\?writerVersion=2&observedSequence=17$/)
+    await expect(uploadBlindObject(access, object, "request-observed-sequence", 17)).rejects.toThrow()
+    expect(uploadedUrl).toMatch(/\/v2\/scopes\/scope\/objects\/[A-Za-z0-9_-]{43}\?observedSequence=17$/)
   }
   finally { vi.unstubAllGlobals() }
 })
 
-test("Given encrypted blob capability, when discovered, then only a bounded compatible version is accepted", async () => {
+test("recognizes the single bounded Rusty chunk capability", async () => {
   const key = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"])
   const raw = new Uint8Array(await crypto.subtle.exportKey("raw", key.publicKey))
   const origin = "https://rusty.example"
   const service = { serviceId: await blindHash(raw), publicKey: encodeBlindBytes(raw) }
-  let encryptedBlobs: unknown = { version: 1, maximumCiphertextBytes: 1048592 }
+  let encryptedBlobChunks: unknown = { maximumCiphertextBytes: 262160 }
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({ protocolVersions: [2], publicOrigin: origin, service,
-    capabilities: { modes: ["blind"], applicationWrites: false, classification: false, encryptedBlobs } })))
+    capabilities: { modes: ["blind"], applicationWrites: false, classification: false,
+      ...(encryptedBlobChunks === undefined ? {} : { encryptedBlobChunks }) } })))
   try {
-    await expect(discoverBlindKeeper(origin)).resolves.toMatchObject({ encryptedBlobs: { version: 1, maximumCiphertextBytes: 1048592 } })
-    for (const unsupported of [{ version: 2, maximumCiphertextBytes: 1048592 }, { version: 1, maximumCiphertextBytes: 0 },
-      { version: 1, maximumCiphertextBytes: 1048593 }, { version: 1, maximumCiphertextBytes: 1048592, extra: true }]) {
-      encryptedBlobs = unsupported
-      await expect(discoverBlindKeeper(origin)).rejects.toThrow(/blob|upgrade/i)
+    await expect(discoverBlindKeeper(origin)).resolves.toMatchObject({ encryptedBlobChunks })
+    for (const unsupported of [{ maximumCiphertextBytes: 1 }, { maximumCiphertextBytes: 262161 },
+      { maximumCiphertextBytes: 262160, extra: true }, null]) {
+      encryptedBlobChunks = unsupported
+      await expect(discoverBlindKeeper(origin)).rejects.toThrow(/encrypted chunk/i)
     }
-    encryptedBlobs = undefined
-    await expect(discoverBlindKeeper(origin)).resolves.not.toHaveProperty("encryptedBlobs")
-  } finally { vi.unstubAllGlobals() }
-})
-
-test("Given a blob coverage advertisement, when discovered, then recognize only the exact bounded v1 contract", async () => {
-  const key = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"])
-  const raw = new Uint8Array(await crypto.subtle.exportKey("raw", key.publicKey))
-  const origin = "https://rusty.example"
-  const service = { serviceId: await blindHash(raw), publicKey: encodeBlindBytes(raw) }
-  let blobCoverage: unknown = { version: 1, maximumObjects: 33 }
-  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ protocolVersions: [2], publicOrigin: origin, service,
-    capabilities: { modes: ["blind"], applicationWrites: false, classification: false, blobCoverage } })))
-  try {
-    await expect(discoverBlindKeeper(origin)).resolves.toMatchObject({ blobCoverage: { version: 1, maximumObjects: 33 } })
-    for (const unsupported of [{ version: 2, maximumObjects: 33 }, { version: 1, maximumObjects: 32 },
-      { version: 1, maximumObjects: 34 }, { version: 1, maximumObjects: 33, extra: true }, null, "v1"]) {
-      blobCoverage = unsupported
-      await expect(discoverBlindKeeper(origin)).rejects.toThrow(/blob coverage|upgrade/i)
-    }
-    blobCoverage = undefined
-    await expect(discoverBlindKeeper(origin)).resolves.not.toHaveProperty("blobCoverage")
+    encryptedBlobChunks = undefined
+    await expect(discoverBlindKeeper(origin)).resolves.not.toHaveProperty("encryptedBlobChunks")
   } finally { vi.unstubAllGlobals() }
 })
 

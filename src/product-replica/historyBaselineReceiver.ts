@@ -52,12 +52,6 @@ function legacyHistoryStorage(signedJson: Uint8Array) {
   }).payload
 }
 
-export function legacyHistoryUsesReplica(wire: WireHistoryBaseline, config: BlindReplicaConfig): boolean {
-  const { storage, workspaceId } = legacyHistoryStorage(decodeBlindBytes(wire.signedJson)) ?? {}
-  return workspaceId === config.workspaceId && storage?.authority?.scopeId === config.scopeId &&
-    storage.authority.servicePublicKey === config.servicePublicKey
-}
-
 /** Route a pre-local checkpoint through its existing encrypted basis and verified storage pin. */
 export function legacyHistoryReader(wire: WireHistoryBaseline, config: BlindReplicaConfig) {
   const signedJson = decodeBlindBytes(wire.signedJson)

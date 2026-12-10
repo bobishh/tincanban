@@ -7,7 +7,7 @@ import { startRustyService } from "./support/rustyService"
 import { approveRustyForFixture } from "./support/identityRustyFixture"
 
 /**
- * Complete coverage requires verified receipts for the manifest and every chunk.
+ * Complete coverage requires authenticated remote chunks or a verified receipt for every uploaded chunk.
  * The source may close before the recipient requests its first attachment byte.
  */
 test("Given confirmed Rusty attachment coverage, when the source browser closes, then a fresh same-person device previews and downloads verified bytes", async ({ browser, baseURL, browserName }) => {
@@ -27,7 +27,8 @@ test("Given confirmed Rusty attachment coverage, when the source browser closes,
     await source.addInitScript(() => {
       const post = Worker.prototype.postMessage
       Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
-        if ((message as { request?: { kind?: string } })?.request?.kind === "replica-publish") {
+        const request = (message as { request?: { kind?: string; action?: string } })?.request
+        if (request?.kind === "workspace-engine" && request.action && JSON.parse(request.action).event?.type === "tickMirror") {
           sessionStorage.setItem("rusty-publish-worker", "used")
         }
         Reflect.apply(post, this, [message, ...args])
@@ -114,7 +115,7 @@ test("Given confirmed Rusty attachment coverage, when the source browser closes,
     const recipientDetail = recipient.getByRole("dialog", { name: "Item overview" })
     await recipientDetail.getByRole("tab", { name: "Materials", exact: true }).click()
     const recipientAttachment = recipientDetail.getByRole("group", { name: "Private transfer fixture" })
-    // Metadata can be synced before the next poll receives the acknowledged file locator.
+    // The recipient verifies the remote file from the admitted descriptor.
     await expect(recipientAttachment.getByRole("status", { name: "Encrypted attachment coverage" }))
       .toHaveText("Complete on Rusty", { timeout: 30_000 })
     const localBytesBeforeClose = await recipient.evaluate(async () => {
@@ -122,7 +123,7 @@ test("Given confirmed Rusty attachment coverage, when the source browser closes,
       const { blobDescriptor, readStoredAttachment } = await import("/src/attachments.ts")
       const doc = useTincanban().getActiveDoc()!
       const attachment = Object.values(doc.entities).find(entity => entity.kind === "document" && entity.title === "Private transfer fixture")
-      if (!attachment || attachment.kind !== "document" || !attachment.file || attachment.file.type !== "blob") throw new Error("Replicated blob attachment reference is missing")
+      if (!attachment || attachment.kind !== "document" || !attachment.file) throw new Error("Replicated blob attachment reference is missing")
       const descriptor = blobDescriptor(attachment.file)
       if (!descriptor) throw new Error("Replicated attachment has no usable blob descriptor")
       return readStoredAttachment(descriptor)
@@ -169,7 +170,7 @@ test("Given file uploads are unavailable, when a card is edited, then its metada
   const rusty = await startRustyService(owner, baseURL!)
   try {
     await approveRustyForFixture(page, rusty.origin)
-    await page.route("**/v2/scopes/*/blobs/*", async route => {
+    await page.route("**/v2/scopes/*/blob-chunks/*", async route => {
       if (route.request().method() === "PUT") await route.fulfill({ status: 503, contentType: "application/json",
         body: JSON.stringify({ message: "Attachment storage temporarily unavailable" }) })
       else await route.continue()

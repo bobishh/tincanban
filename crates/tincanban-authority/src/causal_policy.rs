@@ -115,7 +115,7 @@ struct ReceivedAutomationScope {
 }
 
 #[derive(Default)]
-struct TincanbanContentPolicy {
+pub(crate) struct TincanbanContentPolicy {
     extending: bool,
     touched_application_sources: bool,
     application_source_creations: HashMap<String, (Vec<String>, Option<ObjId>)>,

@@ -1,15 +1,13 @@
-import { captureIdentityProfile, canonicalizeJson } from "../domain/identity"
-import { parseAutomationApproval } from "../domain/automationApproval"
-import { parseAutomationDefinition, type AutomationDefinition } from "../domain/automationContract"
-import { automationLifecycle } from "../domain/automationLifecycle"
-import { hasEntityKind, type DeviceCertificate, type WorkspaceDocumentV2, type WorkspaceEntity, type WorkspaceGrant } from "../domain/model"
+import { captureIdentityProfile } from "../domain/identity"
+import type { ReplicaAutomationRoute } from "../domain/replicaAutomationRoutes"
+import type { DeviceCertificate, WorkspaceDocumentV2, WorkspaceGrant } from "../domain/model"
 import type { LocalProfile } from "../domain/identity"
 import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
 import type { WorkspaceRevocation } from "./meshRecords"
 import type { AutomationInstanceDescription } from "../domain/automationInstanceData"
 import type { readAutomationInstance, refreshAutomationStorageAccess } from "../app/automationInstanceClient"
 import { parseRustyScopePolicyReceipt, type RustyScopePolicyReceipt } from "../product-replica"
-import type { BlindReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig } from "../product-replica/config"
 import { parseReplicaWriterWorkers, type ReplicaWriterWorker } from "./replicaWriterWorkersState"
 import { withAutomationWriterDependency } from "./replicaDependencyError"
 
@@ -30,21 +28,16 @@ export async function discoverWorkspaceReplicaWorkers(appPick: WorkspacePick, co
   if (!profileValue) throw new Error("Current identity is unavailable for Worker discovery")
   const profile = captureIdentityProfile(profileValue)
   await guardAsync()
-  const documentValue = await appPick.readWorkspaceDoc(config.workspaceId)
-  const documentId = documentValue?.id
-  const routeInfos: AutomationRouteInfo[] = []
-  if (documentValue && documentId === config.workspaceId) {
-    // Automerge documents are proxy-backed. Capture only immutable route data
-    // synchronously before the next await; cloning the document can fail and
-    // needlessly walks private board contents.
-    for (const entity of Object.values(documentValue.entities)) {
-      if (!hasEntityKind(entity, "automation")) continue
-      automationLifecycle(entity)
-      routeInfos.push(readTypedAutomationRoute(entity, documentId))
-    }
+  const documentId = config.workspaceId
+  let routeInfos: ReplicaAutomationRoute[]
+  if (typeof window === "undefined") {
+    const { readReplicaAutomationRoutes } = await import("../domain/replicaAutomationRoutes")
+    routeInfos = readReplicaAutomationRoutes(await appPick.readWorkspaceDoc(documentId), documentId)
+  } else {
+    const { readStoredReplicaAutomationRoutes } = await import("./workspaceDocumentWorkerClient")
+    routeInfos = await readStoredReplicaAutomationRoutes(documentId)
   }
   await guardAsync()
-  if (!documentValue || documentId !== config.workspaceId) throw new Error("Current workspace changed during Worker discovery")
 
   const routesInfo = new Set<string>()
   const executorIds = new Set<string>()
@@ -78,7 +71,7 @@ export async function refreshWorkspaceReplicaWorkers(profileValue: LocalProfile,
   const targets = parseReplicaWriterWorkers(structuredClone(targetValues), config.workspaceId)
   const receipt = parseRustyScopePolicyReceipt(receiptValue)
   if (receipt.payload.scopeId !== config.scopeId || receipt.payload.personId !== profile.identity.personId ||
-      receipt.payload.revoked || receipt.payload.minimumWriterVersion !== 2) {
+      receipt.payload.revoked) {
     throw new Error("Rusty policy receipt does not authorize this Worker refresh cohort")
   }
   const { readAutomationInstance, refreshAutomationStorageAccess } = await import("../app/automationInstanceClient")
@@ -87,37 +80,23 @@ export async function refreshWorkspaceReplicaWorkers(profileValue: LocalProfile,
   }
 }
 
-type AutomationRouteInfo = { origin: string; definition: AutomationDefinition; executorPersonId: string; grantId: string }
-function readTypedAutomationRoute(entity: Extract<WorkspaceEntity, { kind: "automation" }>, workspaceId: string): AutomationRouteInfo {
-  const definition = parseAutomationDefinition(JSON.parse(entity.definition))
-  const approval = parseAutomationApproval(entity.approval)
-  if (definition.scope.workspaceId !== workspaceId || definition.scope.workspaceId !== approval.grant.payload.workspaceId ||
-      definition.scope.boardId !== approval.grant.payload.automation.boardId ||
-      definition.scope.grantId !== approval.grant.payload.grantId || definition.id !== approval.definition.payload.id ||
-      canonicalizeJson(definition) !== canonicalizeJson(approval.definition.payload) ||
-      entity.executor.personId !== approval.grant.payload.personId || entity.placement.parentId !== definition.scope.boardId) {
-    throw new Error("Automation definition, executor and signed approval do not agree")
-  }
-  return { origin: entity.executor.origin, definition, executorPersonId: entity.executor.personId, grantId: approval.grant.payload.grantId }
-}
-
-async function inspectAutomationRoute(profile: LocalProfile, route: AutomationRouteInfo, workspaceId: string,
+async function inspectAutomationRoute(profile: LocalProfile, route: ReplicaAutomationRoute, workspaceId: string,
   config: BlindReplicaConfig, guard: GuardAsync, accepted: readonly BlindReplicaConfig[]): Promise<ReplicaWriterWorker | undefined> {
   const { inspectExistingAutomation } = await import("../app/automationInstanceManagement")
   const inspected = await withAutomationWriterDependency("inspection", route.origin, () => inspectExistingAutomation(profile,
-    { origin: route.origin, workspaceId, definitionId: route.definition.id, executorPersonId: route.executorPersonId },
+    { origin: route.origin, workspaceId, definitionId: route.definitionId, executorPersonId: route.executorPersonId },
     { ensureCurrent: guard }))
   await guard()
   const identity = inspected.identity
   if (identity.origin !== route.origin || inspected.description.workspaceId !== workspaceId ||
-      identity.definitionId !== route.definition.id || identity.personId !== route.executorPersonId || !identity.integrationId) {
+      identity.definitionId !== route.definitionId || identity.personId !== route.executorPersonId || !identity.integrationId) {
     throw new Error("Automation instance identity does not match its signed workspace route")
   }
   const storage = inspected.description.storage
   if (!storage) throw new Error("Automation instance does not expose its authenticated Rusty storage pin")
   if (storage.origin !== config.origin || storage.scopeId !== config.scopeId) return undefined
   assertWorkerStorageVersion(storage, config, accepted)
-  return { origin: identity.origin, workspaceId, definitionId: route.definition.id,
+  return { origin: identity.origin, workspaceId, definitionId: route.definitionId,
     executorPersonId: identity.personId, integrationId: identity.integrationId }
 }
 
@@ -213,7 +192,7 @@ function assertRefreshPreservedAutomation(before: AutomationInstanceDescription,
   if (after.grantId !== before.grantId || after.expiresAt !== before.expiresAt || after.state !== before.state || !storage ||
       storage.origin !== before.storage?.origin || storage.scopeId !== before.storage?.scopeId ||
       storage.keyEpoch !== before.storage?.keyEpoch || storage.servicePublicKey !== before.storage?.servicePublicKey ||
-      storage.policyRevision !== receipt.payload.revision || storage.minimumWriterVersion !== 2) {
+      storage.policyRevision !== receipt.payload.revision) {
     throw new Error("Worker refresh changed its grant or failed to confirm the exact Rusty policy")
   }
 }

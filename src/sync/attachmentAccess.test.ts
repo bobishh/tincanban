@@ -2,19 +2,18 @@ import { readFile } from "node:fs/promises"
 import { IDBFactory } from "fake-indexeddb"
 import * as Automerge from "@automerge/automerge/slim"
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest"
-import { createBlobDescriptor } from "@meta-uber/mesh-blob"
-import type { BlindReplicaConfig } from "./blindReplication"
+import { createBlobDescriptor, deriveRustyBlobChunk, encryptBlobChunk } from "@meta-uber/mesh-blob"
+import type { BlindReplicaConfig } from "../product-replica/config"
 import type { WorkspaceDocumentV2 } from "../domain/model"
 
 async function loadTestModules() {
-  const [crdt, identity, seeds, proofs, changes, meshRecords, peer, access, replicas, local, delivery, codec, index, client] = await Promise.all([
+  const [crdt, identity, seeds, proofs, changes, meshRecords, peer, access, replicas, local, delivery, client] = await Promise.all([
     import("../crdt"), import("../domain/identity"), import("../domain/seeds"), import("../domain/proofs"),
     import("./changeAuthorization"), import("./meshRecords"), import("./peerStore"), import("./attachmentAccess"),
-    import("./privateReplicaRepository"), import("../localDb"), import("./rustyAttachmentDelivery"), import("./attachmentCodec"),
-    import("./attachmentIndexRepository"), import("./blindClient"),
+    import("./privateReplicaRepository"), import("../localDb"), import("./rustyAttachmentDelivery"), import("./blindClient"),
   ])
   return { ...crdt, ...identity, ...seeds, ...proofs, ...changes, ...meshRecords, ...peer, ...access, ...replicas,
-    ...local, ...delivery, ...codec, ...index, ...client }
+    ...local, ...delivery, ...client }
 }
 
 let runtime: Awaited<ReturnType<typeof loadTestModules>>
@@ -40,8 +39,7 @@ async function fixture(role: "owner" | "editor" | "visitor" | "uninvited" = "own
   const board = Object.values(seed.entities).find(entity => entity.kind === "board")!
   seed.entities.file = { id: "file", kind: "document", title: "Private file", placement: { parentId: board.id, rank: "0/1" },
     archivedAt: null, createdAt: "2026-10-15T00:00:00.000Z", updatedAt: "2026-10-15T00:00:00.000Z",
-    documentKind: "attachment", format: "file", content: null, file: { type: "blob", sha256: descriptor.blobId.slice(7),
-      byteLength: descriptor.size, mimeType: descriptor.mediaType, fileName: descriptor.name } }
+    documentKind: "attachment", format: "file", content: null, file: { ...descriptor } }
   const doc = Automerge.from(seed)
   await runtime.recordGenesisAuthority(doc, profile)
   if (role !== "owner") {
@@ -73,7 +71,7 @@ async function fixture(role: "owner" | "editor" | "visitor" | "uninvited" = "own
     copyReference: () => { currentDoc = Automerge.change(doc, draft => {
       draft.entities.copy = { ...structuredClone(seed.entities.file!), id: "copy" }
       const file = draft.entities.copy
-      if (file.kind === "document" && file.file) file.file.fileName = "copy.txt"
+      if (file.kind === "document" && file.file && "name" in file.file) file.file.name = "copy.txt"
     }) },
     close: () => { Automerge.free(currentDoc) } }
 }
@@ -85,6 +83,38 @@ it("Given a current owner with a referenced attachment and private connection, t
     await (await runtime.createAttachmentAccessGuard(f.app as never, f.config, f.descriptor, "read"))()
     await (await runtime.createAttachmentAccessGuard(f.app as never, f.config, f.descriptor, "upload"))()
   } finally { f.close() }
+})
+
+it("Given a browser transfers a saved attachment, when reference inspection fails, then reject before native UI reads and retry against the stored reference", async () => {
+  const f = await fixture()
+  const readWorkspace = vi.spyOn(f.app, "withWorkspaceDoc").mockRejectedValue(new Error("Unexpected native attachment read"))
+  const jobs: string[] = []
+  let stop = true
+  let release: (() => void) | undefined
+  vi.stubGlobal("window", { location: { search: "" } })
+  vi.stubGlobal("Worker", class {
+    onerror?: (event: Event & { message: string }) => void
+    onmessage?: (event: { data: unknown }) => void
+    constructor() { release = () => this.onerror?.(Object.assign(new Event("error"), { message: "Worker stopped" })) }
+    terminate() {}
+    postMessage({ id, request }: { id: number; request: { kind: string; authorization?: object } }) {
+      jobs.push(request.kind)
+      if (stop) {
+        stop = false
+        this.onerror?.(Object.assign(new Event("error"), { message: "Attachment inspection stopped" }))
+      } else {
+        this.onmessage?.({ data: { id, result: { attachmentAccess: { id: f.doc.id, ownerPersonId: f.doc.ownerPersonId,
+          role: request.authorization ? "owner" : undefined } } } })
+      }
+    }
+  })
+  try {
+    const prepare = () => runtime.createAttachmentAccessGuard(f.app as never, f.config, f.descriptor, "read")
+    await expect(prepare()).rejects.toThrow("Attachment inspection stopped")
+    await (await prepare())()
+    expect(jobs).toEqual(expect.arrayContaining(["stored-attachment-access"]))
+    expect(readWorkspace).not.toHaveBeenCalled()
+  } finally { release?.(); vi.stubGlobal("window", undefined); vi.stubGlobal("Worker", undefined); f.close() }
 })
 
 it("Given a signed device revocation after preparation, then deny attachment read and upload before transport", async () => {
@@ -168,33 +198,29 @@ it("Given a connection is removed while the document read waits, then do not ret
   } finally { f.close() }
 })
 
+vi.mock("./workspaceRustyFetcher", () => ({ workspaceRustyFetcher: () => (url: RequestInfo | URL, init?: RequestInit) => fetch(url, init) }))
+
 async function remoteFile(f: Awaited<ReturnType<typeof fixture>>) {
-  const { workspaceId, scopeId, keyEpoch, contentKey } = f.config
-  const sealed = await runtime.sealAttachment({ workspaceId, scopeId, keyEpoch, contentKey }, f.descriptor, new Uint8Array([1, 2]))
-  const index = runtime.createAttachmentIndexRepository(runtime.privateReplicaBinding(f.profile.identity.personId, f.config), () => {})
-  await index.merge([sealed.locator])
-  const objects = new Map(await Promise.all([...sealed.chunks, sealed.manifest].map(async object => [await runtime.blindObjectId(object), object] as const)))
+  const { decodeBlindBytes } = await import("@meta-uber/mesh-replication/rusty-replica")
+  const chunk = deriveRustyBlobChunk(decodeBlindBytes(f.config.contentKey), f.descriptor, 0)
+  const cipher = await encryptBlobChunk(chunk, new Uint8Array([1, 2]))
   const network = vi.fn(async (input: string | URL | Request) => {
     const url = new URL(String(input))
-    const object = objects.get(url.pathname.split("/").at(-1)!)
-    if (!object) throw new Error("Unexpected attachment request")
-    return new Response(JSON.stringify(object), { headers: { "content-type": "application/json" } })
+    expect(url.pathname).toBe(`/v2/scopes/${f.config.scopeId}/blob-chunks/${chunk.objectId}`)
+    return new Response(cipher)
   })
   vi.stubGlobal("fetch", network)
   return network
 }
 
-it("Given a private locator with source devices unavailable, then the application fetches verified bytes from Rusty", async () => {
+it("restores verified private bytes from Rusty using only the admitted descriptor", async () => {
   const f = await fixture()
   try {
     const network = await remoteFile(f)
     const peer = vi.fn(async () => { throw new Error("Source device closed") })
     expect(await runtime.fetchRustyAttachment(f.app as never, f.doc.id, f.descriptor, () => {}, peer)).toEqual(new Uint8Array([1, 2]))
-    expect(network).toHaveBeenCalledTimes(2)
+    expect(network).toHaveBeenCalledOnce()
     expect(peer).not.toHaveBeenCalled()
-    expect(await runtime.fetchRustyAttachment(f.app as never, f.doc.id, { ...f.descriptor, ticket: "replacement-peer-route" }, () => {}, peer))
-      .toEqual(new Uint8Array([1, 2]))
-    expect(network).toHaveBeenCalledTimes(2)
   } finally { f.close() }
 })
 

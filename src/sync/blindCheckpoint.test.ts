@@ -90,7 +90,7 @@ test("Checkpoint receipt cryptographically covers replacement, exact prefix, req
   expect(publicRequest).not.toContain("contentKey")
 })
 
-test("Given advertised writer policy, when preparing checkpoints, then sign writer version two only when available", async () => {
+test("signs the same checkpoint contract regardless of retired writer discovery fields", async () => {
   resetIdentityStorageForTest()
   const profile = await bootstrapIdentity("Writer policy owner")
   const service = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"])
@@ -100,7 +100,7 @@ test("Given advertised writer policy, when preparing checkpoints, then sign writ
   const object = await encryptBlindObject(access.scopeId, 1, crypto.getRandomValues(new Uint8Array(32)), new Uint8Array([1]))
   await advertiseWriterPolicy(access, { version: 1, maximumWriterVersion: 2 })
   const upgraded = await prepareBlindCheckpoint(access, object, 4, profile)
-  expect(upgraded.authorization.payload.writerVersion).toBe(2)
+  expect(upgraded.authorization.payload).not.toHaveProperty("writerVersion")
 
   await advertiseWriterPolicy(access)
   const legacy = await prepareBlindCheckpoint(access, object, 4, profile)

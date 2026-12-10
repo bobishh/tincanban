@@ -7,6 +7,8 @@ ignores:
   - '**/*.test.ts'
   - '**/src/sync/peerHistoryArchiveWorker.ts'
   - '**/src/sync/peerHistoryArchiveClient.ts'
+  - '**/src/sync/peerHistoryReceiveWorkerOperation.ts'
+  - '**/src/sync/rustyHistoryReceiveWorkerOperation.ts'
   - '**/src/sync/workspaceDocumentWorker.ts'
 rule:
   all:

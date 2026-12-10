@@ -108,9 +108,8 @@ function atCurrentHeads(doc: Automerge.Doc<WorkspaceDocumentV2>) {
 }
 
 /** A learned Identity revocation applies to newly received commands before reusable admission results. */
-async function guardNewChangesAgainstLearnedIdentityRevocations(local: Automerge.Doc<WorkspaceDocumentV2> | undefined,
-  remote: Automerge.Doc<WorkspaceDocumentV2>, authorizations: WorkspaceChangeAuthorization[]) {
-  const incomingHashes = new Set(incomingWorkspaceChangeHashes(local, remote))
+async function guardNewChangesAgainstLearnedIdentityRevocations(hashes: string[], authorizations: WorkspaceChangeAuthorization[]) {
+  const incomingHashes = new Set(hashes)
   const devicesByPerson = new Map<string, Set<string>>()
   for (const authorization of authorizations) {
     const { personId, deviceId, hashes } = authorization.signed.payload
@@ -195,20 +194,23 @@ async function admitImportedWorkspace(source: WorkspaceAdmissionSource, frontier
 export async function admitStoredWorkspaceEvidence(workspaceId: string, rawBytes: Uint8Array, heads: string[],
   admission: IncomingWorkspaceAdmissionContext, readCredential: () => Promise<IncomingWorkspaceAdmissionContext["credential"]>,
   receivedBasis?: WasmVerifiedReceivedHistoryBaseline, storedEvidence?: StoredCausalEvidence,
-  localBase?: WorkspaceAdmissionBase & { credentialFingerprint: string }) {
+  localBase?: WorkspaceAdmissionBase & { credentialFingerprint: string }, incomingHashes?: string[]) {
   const { credential, frozenCredential, combinedBundle, knownAuthority, context } = admission
+  const learned = incomingHashes && await guardNewChangesAgainstLearnedIdentityRevocations(incomingHashes, combinedBundle.records)
   const startedAt = performance.now()
   meshTrace("workspace.admission.started", { workspaceId, epoch: credential?.epoch ?? null })
   const base = await retainedAdmissionBase(heads, storedEvidence, frozenCredential, localBase)
   const frontier = verifiedAdmissionFrontier(base, receivedBasis)
   const source = { workspaceId, remote: rawBytes, receivedBasis, authorization: combinedBundle, knownAuthority, now: Date.now() }
-  const plan = await admitImportedWorkspace(source, frontier).catch(error => {
-    if (!base || !(error instanceof WorkspaceAdmissionFrontierUnavailable)) throw error
-    return admitImportedWorkspace(source, verifiedAdmissionFrontier(undefined, receivedBasis))
-  })
+  const plan = incomingHashes ? await admitWorkspaceTail(source, frontier)
+    : await admitImportedWorkspace(source, frontier).catch(error => {
+      if (!base || !(error instanceof WorkspaceAdmissionFrontierUnavailable)) throw error
+      return admitImportedWorkspace(source, verifiedAdmissionFrontier(undefined, receivedBasis))
+    })
   traceCheckedAdmission(workspaceId, startedAt, plan, false, Boolean(base))
   const checkpoint = await incomingAdmissionCheckpoint(rawBytes, context, plan)
   traceAdmissionAuthority(workspaceId, credential, await readCredential(), frozenCredential, startedAt, plan)
+  if (learned) await assertLearnedIdentityAuthoritiesUnchanged(learned)
   return admittedEvidence(plan, rawBytes, frozenCredential, checkpoint)
 }
 
@@ -218,7 +220,7 @@ async function checkWorkspaceAdmission(local: Automerge.Doc<WorkspaceDocumentV2>
   readCredential: () => Promise<IncomingWorkspaceAdmissionContext["credential"]>,
   receivedBasis: WasmVerifiedReceivedHistoryBaseline | undefined, evaluate: typeof admitWorkspaceTail,
   storedEvidence?: StoredCausalEvidence, localBase?: WorkspaceAdmissionBase & { credentialFingerprint: string }) {
-  const learnedIdentityAuthorities = await guardNewChangesAgainstLearnedIdentityRevocations(local, remote, combinedBundle.records)
+  const learnedIdentityAuthorities = await guardNewChangesAgainstLearnedIdentityRevocations(incomingWorkspaceChangeHashes(local, remote), combinedBundle.records)
   const startedAt = performance.now()
   meshTrace("workspace.admission.started", { workspaceId: remote.id, epoch: credential?.epoch ?? null })
   // Heads identify the exact documents. A repeated check can skip building their raw union.

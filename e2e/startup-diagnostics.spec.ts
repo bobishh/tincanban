@@ -6,6 +6,28 @@ type LogRecord = { body?: Record<string, unknown>; attributes?: Attribute[] }
 type OtlpLogs = { resourceLogs?: Array<{ scopeLogs?: Array<{ logRecords?: LogRecord[] }> }> }
 const logsUrl = "https://telemetry.invalid/v1/logs"
 const tracesUrl = "https://telemetry.invalid/v1/traces"
+
+test("Given a current tab, when an incompatible release is observed, then load the upgrade notice on demand", async ({ page }) => {
+  const noticeRequests: string[] = []
+  page.on("request", request => {
+    const url = new URL(request.url())
+    if (url.pathname.endsWith("/ReleaseUpgradeNotice.vue") && !url.searchParams.has("type")) noticeRequests.push(request.url())
+  })
+  await page.goto("/")
+  await expect(page.getByRole("button", { name: "Open workspaces", exact: true })).toBeEnabled()
+  await expect(page.getByRole("button", { name: "Reload to update" })).toHaveCount(0)
+  expect(noticeRequests).toHaveLength(0)
+  await page.evaluate(async () => {
+    const { applyReleaseObservation } = await import("/src/release/runtimeRelease.ts")
+    applyReleaseObservation({ kind: "tincanban-release-cohort", version: 1, cohortId: "a".repeat(64),
+      components: { frontend: { sourceSha: "b".repeat(40), candidateId: "next-build", artifactSha256: "b".repeat(64) } },
+      contract: { minimumWriterVersion: 3, readers: { frontend: { identityDevice: 1, privateReplicas: 4, workspaceSnapshot: 1 } } } }, "a".repeat(40))
+  })
+  await expect(page.getByRole("status").filter({ hasText: "Update required." })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Reload to update" })).toBeEnabled()
+  expect(noticeRequests).toHaveLength(1)
+})
+
 function records(payload: OtlpLogs): LogRecord[] {
   return (payload.resourceLogs ?? []).flatMap(resource => (resource.scopeLogs ?? []).flatMap(scope => scope.logRecords ?? []))
 }
@@ -56,7 +78,7 @@ for (const policyChanged of [false, true]) test(`Given startup debug and ${polic
     const app = (await import("/src/test/stateFixture.ts")).useTincanban()
     const storage = (await import("/src/storage.ts")).defaultStorage
     const A = await import("/@id/@automerge/automerge/slim")
-    const doc = app.getActiveDoc()!
+    const doc = await (await import("/e2e/support/nativeDocument.ts")).readNativeFixtureDocument(app.activeWorkspace.id)
     const evidence = (await storage.loadCausalEvidence(doc.id))!
     evidence.admissionCheckpoint!.policy = "previous-policy"
     await storage.withWorkspaceTransaction(doc.id, transaction => transaction.commitWorkspace(doc, A.save(doc), [], undefined, evidence))
@@ -70,7 +92,7 @@ for (const policyChanged of [false, true]) test(`Given startup debug and ${polic
   for (const stage of ["entry", "policy-wasm", "admission-worker-init", "automerge-wasm", "identity-load", "initial-workspace-load", "workspace-preview", "history-reclassification", policyChanged ? "reclassify-reuse-projection" : "reclassify-startup-admission", "workspace-projection", "personal-root-load", "start-sync", "access-active-workspace", "access-history-frontiers", "access-policy", "access-worker-wasm", "access-worker-decide", "access-current-owner", "access-ui-commit"]) {
     await expect.poll(() => entries.slice(before).some(item => event(item) === "startup.phase.started" && attr(item, "code.operation") === stage), { message: `Missing checkpoint: ${stage}` }).toBe(true)
   }
-  expect(entries.slice(before).some(item => event(item) === "startup.phase.started" && attr(item, "code.operation") === "reclassify-recover-admission")).toBe(policyChanged)
+  expect(entries.slice(before).some(item => event(item) === "startup.phase.started" && attr(item, "code.operation") === "reclassify-admit-stored-history")).toBe(policyChanged)
   expect(entries.slice(before).some(item => event(item) === "startup.phase.started" && attr(item, "code.operation") === "reclassify-commit")).toBe(policyChanged)
   expect(entries.slice(before).some(item => event(item) === "startup.phase.started" && attr(item, "code.operation") === "reclassify-load-evidence")).toBe(policyChanged)
   expect(entries.slice(before).some(item => attr(item, "code.operation") === "access-serialize")).toBe(false)

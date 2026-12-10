@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 env:
-  RUSTY_REVISION: 77e48a8a07c468c07d4d9d601b42e943fcf704aa
+  RUSTY_REVISION: d4aefa1ec48f3c37f1b1041cdb0f2810c0a7a5bf
 
 jobs:
   browser-relay-fixture:
@@ -147,14 +147,22 @@ jobs:
   browser-core:
     needs: browser-relay-fixture
     if: github.event_name != 'schedule'
-    name: Browser (core ${{ matrix.shard }})
+    name: Browser (${{ matrix.suite }})
     runs-on: ubuntu-24.04
-    # Keep enough time for a complete behavioral shard and its configured retry.
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        shard: ["1/4", "2/4", "3/4", "4/4"]
+        include:
+          - suite: core 1/4
+            shard: '1/4'
+          - suite: core 2/4
+            shard: '2/4'
+          - suite: core 3/4
+            shard: '3/4'
+          - suite: core 4/4
+            shard: '4/4'
+          - suite: telemetry
     steps:
       - uses: actions/checkout@v7
         with:
@@ -169,12 +177,14 @@ jobs:
         run: bash scripts/use-primary-ubuntu-mirror.sh
       - run: npx playwright install --with-deps chromium
       - uses: ./.github/actions/local-iroh-relay
-      - run: node scripts/with-test-iroh-relay.mjs npx playwright test --reporter=list --project=core --shard=${{ matrix.shard }}
+      - name: Verify core shard
+        if: matrix.shard != ''
+        run: node scripts/with-test-iroh-relay.mjs npx playwright test --reporter=list --project=core --shard=${{ matrix.shard }}
       - name: Verify peer typing in a fresh browser process
         if: matrix.shard == '4/4'
         run: node scripts/with-test-iroh-relay.mjs npx playwright test --reporter=list --project=quiet-peer-typing --output=test-results/quiet-peer-typing
       - name: Verify deployment-configured diagnostics
-        if: matrix.shard == '1/4'
+        if: matrix.suite == 'telemetry'
         run: node scripts/with-test-iroh-relay.mjs npx playwright test --reporter=list --config=playwright.telemetry.config.ts telemetry.spec.ts
       - uses: actions/upload-artifact@v6
         if: failure() || cancelled()
@@ -356,20 +366,15 @@ jobs:
             . -> target
       - name: Build pinned Rusty and the Native archive verifier
         run: |
-          cargo build --locked --manifest-path "$RUNNER_TEMP/tincanban-rusty/Cargo.toml" --bin mesh-lighthouse
+          cargo build --locked --manifest-path "$RUNNER_TEMP/tincanban-rusty/Cargo.toml" --features tincanban-publication --bin mesh-lighthouse
           cargo build --locked -p tincanban-authority --example history_archive_verify
           cargo build --locked --manifest-path vendor/meta-mesh/Cargo.toml -p meta-mesh-core --example verify_service_login
       - name: Verify public publication protocol and storage
-        run: cargo test --locked --manifest-path "$RUNNER_TEMP/tincanban-rusty/Cargo.toml"
-      - name: Fetch the exact previously deployed reader artifacts
-        run: |
-          git fetch --no-tags --depth=1 origin 07242d4880821829026234ca1a3cb6bd07ee29fe
-          git -C vendor/meta-mesh fetch --no-tags --depth=1 origin 111943361d2c765557da00bbc568596ff1a5d047
+        run: cargo test --locked --manifest-path "$RUNNER_TEMP/tincanban-rusty/Cargo.toml" --features tincanban-publication
       - name: Verify actual clients against restarted Native storage and policy
         env:
           TINCANBAN_RUSTY_BINARY: ${{ runner.temp }}/tincanban-rusty/target/debug/mesh-lighthouse
           TINCANBAN_HISTORY_VERIFY_BINARY: ${{ github.workspace }}/target/debug/examples/history_archive_verify
-          TINCANBAN_PRIOR_READER_PROBE: "1"
         run: npm run test:rusty-management
 
   automation-worker:
@@ -466,7 +471,7 @@ jobs:
           cache-on-failure: true
           workspaces: ${{ runner.temp }}/tincanban-rusty -> target
       - name: Build pinned blind Rusty
-        run: cargo build --locked --manifest-path "$RUNNER_TEMP/tincanban-rusty/Cargo.toml" --bin mesh-lighthouse
+        run: cargo build --locked --manifest-path "$RUNNER_TEMP/tincanban-rusty/Cargo.toml" --features tincanban-publication --bin mesh-lighthouse
       - name: Use Ubuntu primary archive mirror for Chromium dependencies
         run: bash scripts/use-primary-ubuntu-mirror.sh
       - run: npx playwright install --with-deps ${{ matrix.browsers }}
@@ -583,7 +588,7 @@ jobs:
         with:
           workspaces: ${{ runner.temp }}/tincanban-rusty -> target
       - name: Build the pinned blind storage service
-        run: cargo build --locked --manifest-path "$RUNNER_TEMP/tincanban-rusty/Cargo.toml" --bin mesh-lighthouse
+        run: cargo build --locked --manifest-path "$RUNNER_TEMP/tincanban-rusty/Cargo.toml" --features tincanban-publication --bin mesh-lighthouse
       - name: Use Ubuntu primary archive mirror for browser dependencies
         if: runner.os == 'Linux'
         run: bash scripts/use-primary-ubuntu-mirror.sh

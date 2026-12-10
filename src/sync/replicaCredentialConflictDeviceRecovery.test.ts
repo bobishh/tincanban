@@ -31,8 +31,8 @@ vi.mock("./rustyEnrollment", async importOriginal => ({
 vi.mock("./rustyEnrollmentJournal", async importOriginal => ({
   ...await importOriginal<typeof EnrollmentJournalModule>(), completeScopeEnrollmentIntent: network.completeIntent,
 }))
-vi.mock("./blindReplicaStore", () => ({ createBlindReplica: (...args: unknown[]) => ({
-  flushCurrentSnapshot: () => network.snapshot(...args),
+vi.mock("./workspaceMirrorReplica", () => ({ createWorkspaceMirrorReplica: (_app: unknown, config: unknown) => ({
+  flushCurrentSnapshot: () => network.snapshot(config),
 }) }))
 
 const key = (value: number) => encodeBlindBytes(new Uint8Array(32).fill(value))
@@ -65,7 +65,7 @@ async function fixture() {
   await writeLocal(freezeKey, JSON.stringify(freeze))
   await writeLocal(journalKey, JSON.stringify(journal))
   const app = { getCurrentProfile: () => profile,
-    readWorkspaceDoc: async () => ({ id: config.workspaceId, ownerPersonId: owner }) }
+    readWorkspaceSummary: async () => ({ id: config.workspaceId, ownerPersonId: owner }) }
   network.snapshot.mockImplementation(async selected => {
     await persistPrivateReplicaProgress(owner, { ...selected, lastUploaded: key(20) })
   })

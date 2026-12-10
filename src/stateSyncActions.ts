@@ -8,11 +8,14 @@ import { addWorkspaceToPersonalRoot, requireProfile, switchWorkspace } from "./s
 import { defaultStorage, type WorkspaceStorage } from "./storage"
 import { WorkspaceBoundaryPendingError, WorkspaceUnavailableError } from "./workspaceAvailability"
 import { effectiveWorkspaceOwner } from "./sync/changeAuthorization"
+import { summarizeWorkspaceDocument } from "./sync/workspaceDocumentSummary"
+import { workspaceEditorHeads } from "./workspaceEditorDocument"
 
 export function createSyncActions() {
   return {
     readWorkspaceDoc,
     readWorkspaceOwner,
+    readWorkspaceSummary,
     withWorkspaceDoc,
     readWorkspaceHeads,
     readWorkspaceBytes,
@@ -39,15 +42,15 @@ async function publishReclassifiedWorkspace(id: string, storage: WorkspaceStorag
   let transferred = false
   try {
     result = await reclassifyStoredWorkspace(id, storage)
-    if (!result.doc) return
+    if (!result.present) return
     if (result.changed) {
-      transferred = stateRuntime.activeDoc?.id === id
-      await publishCommittedWorkspace(id, result.doc, storage)
+      transferred = !!result.doc && stateRuntime.activeDoc?.id === id
+      await publishCommittedWorkspace(id, result.doc, storage, result.view)
     }
     else {
-      if (stateRuntime.activeDoc?.id === id && !sameWorkspaceHeads(stateRuntime.activeDoc, result.doc)) {
+      if (result.doc && stateRuntime.activeDoc?.id === id && !sameWorkspaceHeads(stateRuntime.activeDoc, result.doc)) {
         transferred = true
-        updateReactiveState(result.doc)
+        await updateReactiveState(result.doc, result.view)
       }
       await refreshCausalReview(storage, id)
     }
@@ -56,7 +59,7 @@ async function publishReclassifiedWorkspace(id: string, storage: WorkspaceStorag
       "Access update pending. Workspace history could not be reclassified; reload to retry."
     throw error
   } finally {
-    if (result?.doc && !transferred) Automerge.free(result.doc)
+    if (result?.doc && !transferred && Automerge.isAutomerge(result.doc)) Automerge.free(result.doc)
   }
 }
 
@@ -85,7 +88,13 @@ async function readWorkspaceDocLease(id: string, storage: WorkspaceStorage = def
 }> {
   const active = stateRuntime.activeDoc?.id === id ? stateRuntime.activeDoc : null;
   if (active) return { doc: active, owned: false };
-  const loaded = await storage.loadWorkspaceDoc(id);
+  if (typeof window === "undefined") {
+    const saved = await storage.loadWorkspaceDoc(id)
+    if (!saved) throw new WorkspaceUnavailableError()
+    return { doc: saved.doc, owned: true }
+  }
+  const { openWorkspaceEditor } = await import("./stateEditorOpening")
+  const loaded = await openWorkspaceEditor(id, storage);
   if (!loaded) throw new WorkspaceUnavailableError();
   return { doc: loaded.doc, owned: true };
 }
@@ -95,42 +104,60 @@ async function withWorkspaceDoc<T>(id: string, read: (doc: Automerge.Doc<Workspa
   storage = defaultStorage): Promise<T> {
   const lease = await readWorkspaceDocLease(id, storage)
   try { return await read(lease.doc) }
-  finally { if (lease.owned) Automerge.free(lease.doc) }
+  finally { if (lease.owned && Automerge.isAutomerge(lease.doc)) Automerge.free(lease.doc) }
+}
+
+async function readWorkspaceSummary(id: string,
+  { storage = defaultStorage, classifyDefault = false }: { storage?: WorkspaceStorage; classifyDefault?: boolean } = {}) {
+  const active = stateRuntime.activeDoc
+  if (active?.id === id && !classifyDefault) return summarizeWorkspaceDocument(active, workspaceEditorHeads(active))
+  if (typeof window === "undefined") {
+    const classify = classifyDefault ? (await import("./domain/localBoardOwnership")).isEmptyDefaultBoard : undefined
+    const lease = await readWorkspaceDocLease(id, storage)
+    try {
+      const summary = summarizeWorkspaceDocument(lease.doc, Automerge.getHeads(lease.doc))
+      if (classify) summary.emptyDefault = classify(lease.doc)
+      return summary
+    }
+    finally { if (lease.owned) Automerge.free(lease.doc) }
+  }
+  const { readStoredWorkspaceSummary } = await import("./sync/workspaceDocumentWorkerClient")
+  const summary = await readStoredWorkspaceSummary(id, classifyDefault)
+  if (!summary) throw new WorkspaceUnavailableError()
+  return summary
 }
 
 async function readWorkspaceHeads(id: string): Promise<string[]> {
-  const lease = await readWorkspaceDocLease(id)
-  try { return Automerge.getHeads(lease.doc) }
-  finally { if (lease.owned) Automerge.free(lease.doc) }
+  const active = stateRuntime.activeDoc
+  if (active?.id === id) return workspaceEditorHeads(active)
+  return (await readWorkspaceSummary(id)).heads
 }
 
 async function recordVerifiedOwnerWorkspace(id: string, storage = defaultStorage): Promise<void> {
   const profile = await requireProfile()
-  const lease = await readWorkspaceDocLease(id, storage)
-  try {
-    if (lease.doc.ownerPersonId !== profile.identity.personId) {
-      throw new Error("Only a workspace owned by this identity can be added from an owner offer.")
-    }
-    await addWorkspaceToPersonalRoot(id, "import", storage)
-    await refreshAvailableWorkspaces(storage)
-  } finally { if (lease.owned) Automerge.free(lease.doc) }
+  const summary = await readWorkspaceSummary(id, { storage })
+  if (summary.id !== id || summary.ownerPersonId !== profile.identity.personId) {
+    throw new Error("Only a workspace owned by this identity can be added from an owner offer.")
+  }
+  await addWorkspaceToPersonalRoot(id, "import", storage)
+  await refreshAvailableWorkspaces(storage)
 }
 
 async function readWorkspaceBytes(
   id: string,
   storage = defaultStorage,
 ): Promise<Uint8Array> {
-  if (storage === defaultStorage && typeof window !== "undefined") {
-    const { readWorkspaceBytesInWorker } = await import("./sync/workspaceDocumentWorkerClient")
-    const bytes = await readWorkspaceBytesInWorker(id)
+  if (typeof window === "undefined") {
+    const bytes = await storage.loadCausalBytes(id)
     if (bytes) return bytes
-    throw new WorkspaceUnavailableError()
+    const lease = await readWorkspaceDocLease(id, storage)
+    try { return Automerge.save(lease.doc) }
+    finally { if (lease.owned) Automerge.free(lease.doc) }
   }
-  const bytes = await storage.loadCausalBytes(id)
+  const { readWorkspaceBytesInWorker } = await import("./sync/workspaceDocumentWorkerClient")
+  const bytes = await readWorkspaceBytesInWorker(id)
   if (bytes) return bytes
-  const lease = await readWorkspaceDocLease(id, storage);
-  try { return Automerge.save(lease.doc) }
-  finally { if (lease.owned) Automerge.free(lease.doc) }
+  throw new WorkspaceUnavailableError()
 }
 
 function loadIncomingWorkspace() {

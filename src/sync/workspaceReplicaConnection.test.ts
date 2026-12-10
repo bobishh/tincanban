@@ -3,7 +3,7 @@ import { bootstrapIdentity, resetIdentityStorageForTest, sha256Base64Url, signEn
 import * as localDb from "../localDb"
 import { getReplicaConfigurations, setReplicaPreference } from "./privateReplicaRepository"
 import { prepareReplicaCredentialFreeze } from "./replicaCredentialFreeze"
-import type { BlindReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig } from "../product-replica/config"
 import type { RustyScopeEnrollmentOptions } from "./rustyEnrollment"
 import type { RustyScopePolicyReceipt } from "../product-replica/rustyScopePolicy"
 
@@ -24,19 +24,18 @@ async function serviceFixture() {
 }
 
 async function receipt(config: BlindReplicaConfig, personId: string, service: Awaited<ReturnType<typeof serviceFixture>>,
-  minimumWriterVersion: unknown = 2) {
+  overrides: Partial<RustyScopePolicyReceipt["payload"]> = {}) {
   return await signEnvelope(service.servicePrivateKey, {
     kind: "rusty-scope-policy-receipt" as const, version: 1 as const, serviceId: service.serviceId, scopeId: config.scopeId,
-    personId, revision: 2, revoked: false, challengeId: "challenge-1", authorizationHash: "A".repeat(43),
-    ...(minimumWriterVersion === undefined || minimumWriterVersion === null ? {} : { minimumWriterVersion }),
-  }, service.serviceId, "RUSTY/2") as unknown as RustyScopePolicyReceipt
+    personId, revision: 2, revoked: false, challengeId: "challenge-1", authorizationHash: "A".repeat(43), ...overrides,
+  }, service.serviceId, "RUSTY/2")
 }
 
 function approveAndConfirm(service: Awaited<ReturnType<typeof serviceFixture>>) {
   remote.approve.mockImplementation(async (config, profile, _revoked, rawOptions) => {
     const identity = profile as { identity: { personId: string } }
     const options = rawOptions as RustyScopeEnrollmentOptions | undefined
-    await options?.confirmed?.(await receipt(config, identity.identity.personId, service, options.minimumWriterVersion ?? null))
+    await options?.confirmed?.(await receipt(config, identity.identity.personId, service))
     return 2
   })
 }
@@ -66,42 +65,33 @@ it("Given browser-owned signing keys, when connecting a workspace replica, then 
   expect(snapshot.identity).not.toBe(profile.identity)
 })
 
-it("Given a saved legacy enrollment, when setup resumes, then preserve its v1 request and accept its signed legacy receipt", async () => {
+it("activates a new workspace from a signed Rusty receipt without a writer selector", async () => {
   const service = await serviceFixture()
-  const profile = await bootstrapIdentity("Legacy setup resume")
-  remote.approve.mockRejectedValueOnce(new Error("approval reply lost"))
-  await expect(ensureWorkspaceReplicaConnection(service, workspaceId, profile, () => {})).rejects.toThrow("reply lost")
-  const key = await workspaceReplicaSetupKey(profile.identity.personId, service.origin, workspaceId)
-  const raw = (await localDb.readLocal(key))!
-  const saved = JSON.parse(raw) as { config: BlindReplicaConfig }
-  const legacyConfig = { ...saved.config }
-  delete legacyConfig.minimumWriterVersion
-  const legacyRaw = JSON.stringify({ ...JSON.parse(raw), config: legacyConfig })
-  await localDb.writeLocal(key, legacyRaw)
-
-  approveAndConfirm(service)
-  const result = await ensureWorkspaceReplicaConnection(service, workspaceId, profile, () => {})
-  expect(remote.approve).toHaveBeenCalledWith(legacyConfig, expect.anything(), false,
-    expect.objectContaining({ ensureCurrent: expect.any(Function), confirmed: expect.any(Function) }))
-  expect(remote.approve.mock.calls[1]?.[3]).not.toHaveProperty("minimumWriterVersion")
-  expect(result).toMatchObject({ ...legacyConfig, policyRevision: 2 })
+  const profile = await bootstrapIdentity("Workspace owner")
+  remote.approve.mockImplementation(async (config, _profile, _revoked, options) => {
+    await (options as RustyScopeEnrollmentOptions).confirmed?.(
+      await receipt(config, profile.identity.personId, service))
+    return 2
+  })
+  const config = await ensureWorkspaceReplicaConnection(service, workspaceId, profile, () => {})
+  expect(config).toMatchObject({ workspaceId, policyRevision: 2 })
+  expect(config).not.toHaveProperty("minimumWriterVersion")
+  expect(remote.approve.mock.calls[0]?.[3]).not.toHaveProperty("minimumWriterVersion")
 })
 
-it("Given a new v2 setup, when a saved receipt omits or downgrades its floor, then do not activate its credentials", async () => {
-  for (const receiptFloor of [undefined, 1]) {
+it("rejects a signed receipt that confirms another scope or revokes the requested scope", async () => {
+  for (const payload of [{ scopeId: "another-scope" }, { revoked: true }]) {
     resetIdentityStorageForTest()
     remote.approve.mockReset()
     const service = await serviceFixture()
-    const profile = await bootstrapIdentity("V2 setup receipt floor")
-    remote.approve.mockImplementation(async (config, _profile, _revoked, rawOptions) => {
-      const options = rawOptions as RustyScopeEnrollmentOptions | undefined
-      await options?.confirmed?.(await receipt(config, profile.identity.personId, service, receiptFloor ?? null))
+    const profile = await bootstrapIdentity("Workspace owner")
+    remote.approve.mockImplementation(async (config, _profile, _revoked, options) => {
+      await (options as RustyScopeEnrollmentOptions).confirmed?.(
+        await receipt(config, profile.identity.personId, service, payload))
       return 2
     })
-    await expect(ensureWorkspaceReplicaConnection(service, workspaceId, profile, () => {})).rejects.toThrow(/receipt binding|invalid/i)
+    await expect(ensureWorkspaceReplicaConnection(service, workspaceId, profile, () => {})).rejects.toThrow(/receipt/i)
     expect(await getReplicaConfigurations(profile.identity.personId)).toEqual([])
-    const key = await workspaceReplicaSetupKey(profile.identity.personId, service.origin, workspaceId)
-    expect(JSON.parse((await localDb.readLocal(key))!).stage).toBe("enroll")
   }
 })
 
@@ -115,15 +105,15 @@ it("Given Rusty enrollment loses its reply, when setup retries, then reuse the e
   const pendingRaw = await localDb.readLocal(key)
   expect(pendingRaw).not.toBeNull()
   const pendingConfig = (JSON.parse(pendingRaw!) as { config: BlindReplicaConfig }).config
-  expect(pendingConfig.minimumWriterVersion).toBe(2)
+  expect(pendingConfig).not.toHaveProperty("minimumWriterVersion")
   expect(await getReplicaConfigurations(profile.identity.personId)).toEqual([])
 
   approveAndConfirm(service)
   const result = await ensureWorkspaceReplicaConnection(service, workspaceId, profile, () => {})
   expect(remote.approve.mock.calls.map(([config]) => config)).toEqual([pendingConfig, pendingConfig])
-  expect(remote.approve.mock.calls.map(([, , , options]) => options)).toEqual([
-    expect.objectContaining({ minimumWriterVersion: 2 }), expect.objectContaining({ minimumWriterVersion: 2 }),
-  ])
+  for (const [, , , options] of remote.approve.mock.calls) {
+    expect(options).not.toHaveProperty("minimumWriterVersion")
+  }
   expect(result).toMatchObject({ ...pendingConfig, policyRevision: 2 })
   expect(await localDb.readLocal(key)).toBeNull()
 })
@@ -256,7 +246,7 @@ it("Given a credential transition is frozen, when explicit Connect starts, then 
   const config: BlindReplicaConfig = { purpose: "workspace", workspaceId, origin: service.origin,
     servicePublicKey: service.servicePublicKey, scopeId: "existing-scope", contentKey: "A".repeat(43),
     readToken: "B".repeat(43), writeToken: "C".repeat(43), keyEpoch: 1, policyRevision: 1,
-    cursor: 0, lastUploaded: "", minimumWriterVersion: 2 }
+    cursor: 0, lastUploaded: "" }
   await setReplicaPreference(profile.identity.personId, config)
   await prepareReplicaCredentialFreeze(profile, service.origin, service.servicePublicKey, "revoked-device", () => {})
   const readWorkspaceDoc = vi.fn(async () => ({ id: workspaceId, ownerPersonId: profile.identity.personId }))
@@ -275,7 +265,7 @@ it("Given an active workspace connection becomes frozen, when setup is called di
   const config: BlindReplicaConfig = { purpose: "workspace", workspaceId, origin: service.origin,
     servicePublicKey: service.servicePublicKey, scopeId: "existing-scope", contentKey: "A".repeat(43),
     readToken: "B".repeat(43), writeToken: "C".repeat(43), keyEpoch: 1, policyRevision: 1,
-    cursor: 0, lastUploaded: "", minimumWriterVersion: 2 }
+    cursor: 0, lastUploaded: "" }
   await setReplicaPreference(profile.identity.personId, config)
   await prepareReplicaCredentialFreeze(profile, service.origin, service.servicePublicKey, "revoked-device", () => {})
   remote.approve.mockClear()

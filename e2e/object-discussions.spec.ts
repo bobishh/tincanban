@@ -12,9 +12,9 @@ async function createItem(page: Page) {
   await form.getByLabel("Description", { exact: true }).fill("Offer: 80k plus equity. Ask about vesting.")
   await form.getByRole("button", { name: "Create item" }).click()
   await expect(form).toBeHidden()
-  if (!await page.getByRole("dialog", { name: "Item overview" }).isVisible()) await page.getByRole("button", { name: /Open Anchor Labs/ }).click()
-  await expect(page.getByRole("dialog", { name: "Item overview" }).locator(".detail-copy p").first()).toBeVisible()
-  return page.getByRole("dialog", { name: "Item overview" })
+  const overview = page.getByRole("dialog", { name: "Item overview" })
+  await expect(overview.locator(".detail-copy p").first()).toBeVisible()
+  return overview
 }
 
 async function send(page: Page, body: string) {

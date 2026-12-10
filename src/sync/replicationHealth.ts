@@ -1,4 +1,4 @@
-import type { BlindReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig } from "../product-replica/config"
 export type BoardReplicaRead = { phase: "checked"; checkedAt: number } | { phase: "catching-up" | "unavailable" }
 export type BoardFreshness = BoardReplicaRead | { phase: "unknown" | "checking" | "overdue" }
 export type ReplicaHealth = { phase: "syncing" | "catching-up" | "synced" | "paused" | "error"; lastSyncedAt?: number; retrying?: boolean;

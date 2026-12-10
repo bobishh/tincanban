@@ -102,6 +102,20 @@ test("Given independent devices without a signaling API, when a workspace invita
     await guestDialog.getByRole("button", { name: "Close", exact: true }).first().click()
     await expect(guest.getByRole("button", { name: "Open Host card — Engineer" })).toBeVisible()
     await expect(guest).toHaveURL(url => url.pathname === stableBoardPath)
+    const hasSharedCheckpoint = async () => guest.evaluate(() => new Promise<boolean>((resolve, reject) => {
+      const request = indexedDB.open("tincanban-workspace-state")
+      request.onerror = () => reject(request.error)
+      request.onsuccess = () => {
+        const db = request.result
+        const read = db.transaction("revisions").objectStore("revisions").getAll()
+        read.onerror = () => { db.close(); reject(read.error) }
+        read.onsuccess = () => {
+          resolve(read.result.some((row: { workspaceEngine?: { bytes?: string } }) => Boolean(row.workspaceEngine?.bytes)))
+          db.close()
+        }
+      }
+    }))
+    await expect.poll(hasSharedCheckpoint).toBe(true)
     await hostDialog.getByRole("button", { name: "Close", exact: true }).first().click()
     await page.getByRole("button", { name: "Sync", exact: true }).click()
     await hostDialog.getByRole("button", { name: "Add someone", exact: true }).click()
@@ -114,6 +128,7 @@ test("Given independent devices without a signaling API, when a workspace invita
     await guestContext.setOffline(true)
     await expect(guest.getByLabel("Mesh offline")).toBeVisible()
     await addLead(guest, "Saved offline")
+    await expect.poll(hasSharedCheckpoint).toBe(true)
     await addLead(page, "While guest offline")
     await guestContext.setOffline(false)
     await expect(page.getByRole("button", { name: "Open Saved offline — Engineer" })).toBeVisible({ timeout: 25_000 })

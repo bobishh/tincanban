@@ -12,11 +12,11 @@ export async function blobRequestSigning(profile: LocalProfile, workspaceId: str
     if (await currentAuthority() !== revision) throw new Error("Blob request authority or session changed while signing")
     return revision
   }
-  const binding = { conversationId: workspaceId, blobId, requesterPersonId: profile.identity.personId,
+  const binding = { scopeId: workspaceId, blobId, requesterPersonId: profile.identity.personId,
     requesterDeviceId: profile.device.deviceId }
   const options = { currentAuthority: unchanged, domain: BLOB_SIGNATURE_DOMAIN }
   // Resolve before any request/stream I/O; this checks the full certificate chain and private key.
-  const context = await resolveLocalSigningContext(profile, "blob-request", binding, options)
+  const context = await resolveLocalSigningContext(profile, "blob-range-request", binding, options)
   return Object.freeze({ personId: profile.identity.personId, deviceId: profile.device.deviceId,
     async sign(payload: BlobRequestPayload) { return signWithContext(context, structuredClone(payload)) },
   })

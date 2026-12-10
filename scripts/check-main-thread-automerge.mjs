@@ -6,22 +6,44 @@ import ts from "typescript";
 const automerge = /^@automerge\/automerge(?:\/|$)/;
 const bulkApis = new Set(["load", "loadIncremental", "getAllChanges", "getHistory", "getChangesMetaSince", "getChangesSince",
   "getChanges", "getCommits", "topoHistoryTraversal", "merge", "save", "saveSince"]);
-const legacyEntrypoints = new Set(["loadWorkspaceDoc", "readWorkspaceDoc", "withWorkspaceDoc", "createDeltaWorkspaceDocument",
-  "loadJournalProjection", "loadAdmittedDocument", "computeWorkspaceAdmission", "computeWorkspaceDocumentAdmission",
+const legacyEntrypoints = new Set(["loadWorkspaceDoc", "createDeltaWorkspaceDocument",
+  "loadColdNativeDocument", "loadJournalProjection", "loadAdmittedDocument", "loadCausalEvidence", "loadCausalBytes", "readWorkspaceBasisSnapshot",
+  "readDeltaWorkspace", "ensureReceivedHistory", "materializeDeltaWorkspace", "activeHistoryDifference",
+  "ensureHistoryProgressLocked", "deriveHistoryProgress",
+  "computeWorkspaceAdmission", "computeWorkspaceDocumentAdmission",
   "readWorkspaceBundleV2", "exportWorkspaceBundleV2", "buildWorkspaceBundle", "createAllWorkspaceArchive"]);
 const workerImplementations = new Set([
+  "src/app/identityPortalEnrollmentSession.ts",
+  "src/app/identityPortalEnrollmentWorker.ts",
   "src/domain/history.ts",
   "src/domain/workspaceBundle.ts",
   "src/sync/historyCheckpointVerification.ts",
+  "src/sync/historyRecoveryExportWorker.ts",
+  "src/sync/identityEnrollmentProfile.ts",
+  "src/sync/peerHistoryBackupWorkerOperation.ts",
+  "src/sync/peerHistoryReceiveWorkerOperation.ts",
+  "src/sync/workspaceCausalSource.ts",
   "src/sync/meshScopeDocument.ts",
+  "src/sync/meshScopeWorker.ts",
   "src/sync/workspaceAdmissionWorker.ts",
   "src/sync/workspaceBasisAdmission.ts",
   "src/sync/workspaceBundleWorkerOperations.ts",
+  "src/sync/workspaceCommandWorkerOperation.ts",
   "src/sync/workspaceDocumentInspection.ts",
+  "src/sync/workspaceDocumentWorker.ts",
+  "src/sync/workspaceEditorUpdate.ts",
+  "src/sync/workspaceGenesis.ts",
   "src/sync/workspaceHistoryRecoveryAdmission.ts",
+  "src/sync/workspaceIdentityBoardPlan.ts",
+  "src/sync/workspaceIncomingCommit.ts",
+  "src/sync/workspaceLocalCommit.ts",
+  "src/sync/workspaceDeltaAdmissionOperation.ts",
+  "src/sync/workspaceStartupAdmission.ts",
+  "src/sync/workspaceReviewDismissal.ts",
   "src/sync/workspaceRecoveryWorkerOperations.ts",
   "src/sync/workspaceReviewProjection.ts",
 ]);
+const controlGraphModule = "@meta-uber/mesh-replication/open-workspace-history";
 
 function isAutomergeSource(node) {
   return node && ts.isStringLiteralLike(node) && automerge.test(node.text);
@@ -170,15 +192,32 @@ export function findBulkAutomergeOperations(file, text) {
 
 export function findWorkerBypasses(file, text) {
   const allowed = file === "src/sync/workspaceDocumentWorker.ts" || file === "src/sync/workspaceDocumentWorkerClient.ts"
-    || file === "src/sync/workspaceDocumentInspection.ts" || file === "src/sync/workspaceReplicaEncoding.ts"
+    || file === "src/sync/peerHistoryArchiveWorker.ts" || file === "src/sync/workspaceArchivedHistoryWorker.ts"
+    || file === "src/sync/browserPeerHistoryBaselineReceive.ts" || file === "src/sync/peerHistoryReceiveWorkerOperation.ts"
+    || file === "src/sync/workspaceCommandWorkerOperation.ts"
+    || file === "src/sync/workspaceEditorUpdate.ts"
+    || file === "src/sync/workspaceDocumentInspection.ts"
     || file === "src/sync/workspaceBundleWorkerOperations.ts" || file === "src/sync/workspaceRecoveryWorkerOperations.ts"
     || file === "src/product-replica/index.ts";
   if (allowed) return [];
-  const blocked = new Set(["inspectWorkspaceDocument", "inspectWorkspaceSnapshotAccess", "decodeWorkspaceReplicaPayload", "mergeWorkspaceReplicaDelta",
-    "prepareWorkspaceReplicaDelta", "readWorkspaceReplicaSnapshot", "encodeWorkspaceReplica", "fingerprintIncomingReplica",
+  const blocked = new Set(["inspectWorkspaceDocument", "inspectWorkspaceSnapshotAccess",
     "createEntityHistoryProjection", "projectDocumentHistory", "projectEntityHistory",
     "projectCausalReview", "projectCausalReviewPatch", "resolvedReviewLinks", "materializeRawEvidence", "admitWorkspaceBasis",
-    "admitWorkspaceHistoryRecovery", "inspectWorkspaceRecoveryFile"]);
+    "admitWorkspaceHistoryRecovery", "inspectWorkspaceRecoveryFile", "readIdentityBoardOwnership", "persistReviewDismissal",
+    "prepareLocalCausalSource", "prepareRemoteCausalSource", "readReplicaAutomationRoutes",
+    "prepareAuthorizedWorkspace", "checkStoredIncomingWorkspace", "openWorkerHistoryBasis",
+    "withStoredIncomingWorkspace", "persistPreparedIncomingWorkspace", "commitStoredIncomingWorkspace", "prepareLocalSnapshot",
+    "openWorkspaceControlGraph", "getChangesAdded", "createHistoryArchiveReader", "createHistoryRecoveryFileWriter", "exportHistoryRecoveryArchive",
+    "checkStoredHistoryCheckpoint", "checkStoredHistoryPressure",
+    "prepareRustyHistoryBackup", "readOwnerHistorySnapshot", "readOfflineRustyHistory",
+    "retainLocalPeerHistoryArchive", "storeWorkspaceHistoryLineage",
+    "receivePeerBrowserHistoryBaseline", "activatePeerBrowserHistoryBaseline", "runPeerHistoryReceive", "borrowPeerHistoryReceive",
+    "executeStoredWorkspaceCommand", "commitWorkspaceWrite", "commitAuthorizedCommand", "commitVerifiedWorkspaceMigration",
+    "createMeshScopeRuntime", "authorizationExport", "assertScopeDocument", "includesWorkspaceHeads",
+    "runIdentityEnrollment", "createIdentityEnrollmentProfileStore",
+    "createWorkspaceEditorUpdate", "createWorkspaceEditorSnapshot", "createWorkspaceInStorage", "persistWorkspaceGenesis", "forkWorkspaceDocumentV2",
+    "checkStoredDeltaAdmission", "readStoredRetainedDeltaBase", "reassembleRetainedDeltaBase", "validateSavedDeltaAdmission", "prepareDeltaBasis",
+    "reclassifyNativeWorkspace", "reclassifyWorkspaceInStorage"]);
   const result = [];
   for (const { source, offset } of parsedScripts(file, text)) {
     function report(node, operation) {
@@ -188,7 +227,7 @@ export function findWorkerBypasses(file, text) {
     }
     function visit(node) {
       if (ts.isTypeNode(node)) return;
-      if (ts.isStringLiteralLike(node) && /\/(?:workspaceDocumentInspection|workspaceReplicaEncoding|workspaceReviewProjection|workspaceBasisAdmission|workspaceBundleWorkerOperations|workspaceRecoveryWorkerOperations|workspaceHistoryRecoveryAdmission|domain\/(?:history|workspaceBundle))(?:\.ts)?$/.test(node.text) &&
+      if (ts.isStringLiteralLike(node) && (node.text === controlGraphModule || /\/(?:browserPeerHistoryBaselineReceive|historyArchiveReader|historyCheckpointVerification|identityEnrollmentProfile|identityPortalEnrollmentSession|identityPortalEnrollmentWorker|meshScopeDocument|peerHistoryBackupWorkerOperation|peerHistoryReceiveWorkerOperation|stateLocalChangePersistence|stateProjection|workspaceArchivedHistoryWorker|workspaceCausalSource|workspaceCommandWorkerOperation|workspaceDocumentInspection|workspaceDocumentWorker|workspaceEditorUpdate|workspaceGenesis|workspaceReviewProjection|workspaceReviewDismissal|workspaceBasisAdmission|workspaceBundleWorkerOperations|workspaceRecoveryWorkerOperations|workspaceHistoryRecoveryAdmission|workspaceIdentityBoardPlan|workspaceIncomingAdmission|workspaceIncomingCommit|workspaceLocalCommit|workspaceDeltaAdmissionOperation|workspaceStartupAdmission|domain\/(?:forkWorkspaceDocument|history|workspaceBundle|replicaAutomationRoutes))(?:\.ts)?$/.test(node.text)) &&
         runtimeModuleReference(node)) {
         report(node, "workspace-document-worker-bypass");
       }
@@ -199,7 +238,7 @@ export function findWorkerBypasses(file, text) {
       const property = ts.isPropertyAccessExpression(node) ? node.name.text :
         ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) ? node.argumentExpression.text :
         ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) && !(node.parent.parent.type && !node.parent.parent.initializer)
-          ? (node.propertyName ?? node.name).getText(source) : undefined;
+          ? bindingProperty(node) : undefined;
       if (property && (blocked.has(property) || legacyEntrypoints.has(property))) {
         report(node, property);
       }
@@ -210,13 +249,18 @@ export function findWorkerBypasses(file, text) {
   return result;
 }
 
+function bindingProperty(node) {
+  const name = node.propertyName ?? node.name;
+  if (ts.isComputedPropertyName(name)) return ts.isStringLiteralLike(name.expression) ? name.expression.text : undefined;
+  return ts.isIdentifier(name) || ts.isStringLiteralLike(name) ? name.text : undefined;
+}
+
 function scan() {
   const files = readdirSync("src", { recursive: true }).filter(file => /\.(?:[cm]?[jt]sx?|vue)$/.test(file) &&
     !/(?:^vendor\/|\.(?:test|spec|d)\.[jt]sx?$)/.test(file));
   const operations = files.map(file => `src/${file}`).filter(file => !workerImplementations.has(file)).sort().flatMap(file => {
     const text = readFileSync(file, "utf8");
-    const bulk = file === "src/product-replica/workspaceReplicaPayload.ts" ? [] : findBulkAutomergeOperations(file, text);
-    return [...bulk, ...findWorkerBypasses(file, text)];
+    return [...findBulkAutomergeOperations(file, text), ...findWorkerBypasses(file, text)];
   });
   const byKey = new Map();
   for (const entry of operations) {

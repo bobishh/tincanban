@@ -6,7 +6,7 @@ import { beforeAll, beforeEach, expect, it, vi } from "vitest"
 const f = vi.hoisted(() => ({ identityPull: vi.fn(), workspacePull: vi.fn(), roots: vi.fn(),
   identityConfigs: vi.fn(), workspaceConfigs: vi.fn(), refreshCatalog: vi.fn(), signIn: vi.fn(), credential: vi.fn() }))
 vi.mock("../sync/identityReplicaStore", () => ({ createIdentityReplica: () => ({ pull: f.identityPull }) }))
-vi.mock("../sync/blindReplicaStore", () => ({ createBlindReplica: vi.fn(() => ({ pull: f.workspacePull })) }))
+vi.mock("../sync/workspaceMirrorReplica", () => ({ createWorkspaceMirrorReplica: vi.fn(() => ({ pull: f.workspacePull })) }))
 vi.mock("../sync/privateReplicaRepository", () => ({ getIdentityReplicaConfigurations: f.identityConfigs, getReplicaConfigurations: f.workspaceConfigs }))
 vi.mock("../sync/peerStore", () => ({ peerStore: { getWorkspaceCredential: f.credential } }))
 vi.mock("../storage", () => ({ defaultStorage: { loadPersonalRoot: f.roots } }))
@@ -15,9 +15,11 @@ vi.mock("./connectAdoptedIdentityBoards", () => ({ connectAdoptedIdentityBoards:
 vi.mock("../domain/identity", () => ({ isCurrentIdentityProfile: () => true }))
 vi.mock("./identityBrowserSignIn", () => ({ recordIdentityBrowserSignIn: f.signIn }))
 import { loadIdentityBoards, type IdentityWorkspaceRecovery } from "./loadIdentityBoards"
-import { createBlindReplica } from "../sync/blindReplicaStore"
+import { createWorkspaceMirrorReplica } from "../sync/workspaceMirrorReplica"
 import { createSyncActions } from "../stateSyncActions"
 import type { WorkspaceStorage } from "../storage"
+import { summarizeWorkspaceDocument, type WorkspaceDocumentSummary } from "../sync/workspaceDocumentSummary"
+import { isEmptyDefaultBoard } from "../domain/localBoardOwnership"
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -39,18 +41,22 @@ function app() {
     },
     activeWorkspace: { id: "guest-default" }, availableWorkspaces: { value: [{ id: "job-search" }] },
     readWorkspaceDoc: vi.fn(async (id: string) => ({ id, entities: { board: { id: `board-${id}`, kind: "board" } } })),
-    async withWorkspaceDoc<T>(id: string, read: (document: WorkspaceDocumentV2) => T | Promise<T>): Promise<T> {
-      return read(await this.readWorkspaceDoc(id) as unknown as WorkspaceDocumentV2)
+    async readWorkspaceSummary(id: string, options?: { classifyDefault?: boolean }): Promise<WorkspaceDocumentSummary> {
+      const doc = await this.readWorkspaceDoc(id) as unknown as WorkspaceDocumentV2
+      return { ...summarizeWorkspaceDocument(doc, []), emptyDefault: options?.classifyDefault ? isEmptyDefaultBoard(doc) : undefined }
     },
     switchWorkspace: vi.fn(), createWorkspaceAsync: vi.fn(), getActiveDoc: () => null }
 }
 it("Given a previously received catalog and all board copies retained locally, when resuming sign-in, then open the local board without network recovery", async () => {
   const state = app(), recover = vi.fn(async () => {})
+  const readSummary = vi.spyOn(state, "readWorkspaceSummary")
   await loadIdentityBoards(state as never, "/", recover, { catalogLoaded: true })
   expect(state.switchWorkspace).toHaveBeenCalledWith("job-search")
   expect(f.identityPull).not.toHaveBeenCalled()
   expect(f.workspacePull).not.toHaveBeenCalled()
   expect(recover).not.toHaveBeenCalled()
+  expect(readSummary).toHaveBeenCalledWith("job-search", { classifyDefault: true })
+  expect(readSummary).toHaveBeenCalledWith("job-search")
 })
 
 it("Given a retained board and a stalled catalog request, when resuming sign-in, then select the local board before that request completes", async () => {
@@ -163,7 +169,7 @@ it("Given Rusty knows one shared editor board and its peers are absent, when a c
     expect(state.switchWorkspace).not.toHaveBeenCalled()
     expect(f.workspacePull).not.toHaveBeenCalled()
     await loadIdentityBoards(state as never, "/", recoverOfflinePeers)
-    expect(createBlindReplica).toHaveBeenCalledExactlyOnceWith(scope, state, expect.any(Function), expect.any(Function))
+    expect(createWorkspaceMirrorReplica).toHaveBeenCalledExactlyOnceWith(state, scope, expect.any(Function))
     expect(state.switchWorkspace).toHaveBeenCalledWith("shared")
     expect(state.createWorkspaceAsync).not.toHaveBeenCalled()
     expect(recoverOfflinePeers).toHaveBeenLastCalledWith(["shared"], expect.any(Object))
@@ -308,9 +314,7 @@ it.each([false, true])("Given inactive native board documents and a pending peer
     allocated.push(doc)
     return { doc }
   } } as WorkspaceStorage
-  state.readWorkspaceDoc.mockImplementation(async id => await actions.readWorkspaceDoc(id, storage) as never)
-  Object.assign(state, { withWorkspaceDoc: <T>(id: string, read: (doc: Automerge.Doc<WorkspaceDocumentV2>) => T | Promise<T>) =>
-    actions.withWorkspaceDoc(id, read, storage) })
+  state.readWorkspaceSummary = (id, options) => actions.readWorkspaceSummary(id, { ...options, storage })
   if (pendingPeer) f.roots.mockResolvedValue({ identity: { personId: "bo" }, workspaces: {
     "job-search": { workspaceId: "job-search", forgotten: false }, missing: { workspaceId: "missing", forgotten: false },
   } })

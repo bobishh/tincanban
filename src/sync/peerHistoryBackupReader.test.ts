@@ -4,6 +4,7 @@ import { createPeerHistoryBackupReader } from "./peerHistoryBackupReader"
 import { createPeerHistoryBackupRepository } from "./peerHistoryBackupRepository"
 import { getReplicaConfigurations } from "./privateReplicaRepository"
 import type { BlindReplicaConfig } from "../product-replica/config"
+import { createArchiveRemote } from "@meta-uber/mesh-replication/history-archive-remote"
 
 vi.mock("./privateReplicaRepository", () => ({
   getReplicaConfigurations: vi.fn(),
@@ -22,7 +23,8 @@ test("Given a board arrives before its archive route, when retrying after delive
   vi.mocked(getReplicaConfigurations).mockResolvedValue([config])
   const fetchObject = vi.fn(async () => Response.json({ message: "Archive object unavailable" }, { status: 404 }))
   const reader = createPeerHistoryBackupReader({ workspaceId, personId, activeId: Promise.resolve(digest),
-    ensureCurrent: () => {}, guard: async () => {}, fetchFor: () => fetchObject })
+    ensureCurrent: () => {}, guard: async () => {},
+    download: (source, id) => createArchiveRemote(source, { fetch: fetchObject, ensureCurrent: () => {} }).download(id) })
   expect(await reader.readBaseline(digest)).toBeUndefined()
   await createPeerHistoryBackupRepository(personId, config, () => {}).write(digest, {
     version: 1, keyEpoch: 1, entries: [{ baselineId: digest,

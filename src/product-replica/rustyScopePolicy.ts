@@ -20,7 +20,7 @@ export function parseRustyScopePolicyReceipt(value: unknown): RustyScopePolicyRe
 }
 
 /** A service receipt confirms only storage policy. Current Owner requests separately authorize maintenance. */
-export async function verifyRustyWriterPolicyReceipt(value: unknown, storageValue: RustyPolicyStorage,
+export async function verifyRustyScopePolicyReceipt(value: unknown, storageValue: RustyPolicyStorage,
   personId: string, minimumRevision: number): Promise<RustyScopePolicyReceipt> {
   const receipt = parseRustyScopePolicyReceipt(value)
   const storage = structuredClone(storageValue)
@@ -28,8 +28,8 @@ export async function verifyRustyWriterPolicyReceipt(value: unknown, storageValu
   const key = decodeBlindBytes(storage.servicePublicKey)
   if (key.length !== 32 || !Number.isSafeInteger(minimumRevision) || minimumRevision < 0 ||
     payload.scopeId !== storage.scopeId || payload.personId !== personId || payload.revoked ||
-    payload.minimumWriterVersion !== 2 || payload.revision < minimumRevision ||
+    payload.revision < minimumRevision ||
     receipt.signerKeyId !== payload.serviceId || payload.serviceId !== await rustyHash(key) ||
-    !await verifyEnvelope(receipt, storage.servicePublicKey, "RUSTY/2")) throw new Error("Rusty receipt does not confirm this writer policy")
+    !await verifyEnvelope(receipt, storage.servicePublicKey, "RUSTY/2")) throw new Error("Rusty receipt does not confirm this scope policy")
   return receipt
 }

@@ -2,12 +2,12 @@ import { MeshNetworkError } from "@meta-uber/mesh-transport"
 import type { ArchiveObjectReadBinding } from "@meta-uber/mesh-replication/history-archive"
 import type { SessionEntry } from "./durableMeshBase"
 import { PeerHistoryObjectUnavailableError } from "./peerHistoryTransport"
-import type { BlobAuthoritySnapshot } from "./durableMeshBlobFetch"
+import type { WorkspaceTransferAuthority } from "./durableMeshTransferAuthority"
 import type { PeerHistoryBaselineDescriptor } from "./workspaceSetHistory"
 
 type HistoryReadContext = {
   workspaceId: string; currentRunId(): number; isRunning(): boolean; sessions(): SessionEntry[]
-  isCurrent(entry: SessionEntry, runId: number): boolean; readAuthority(): Promise<BlobAuthoritySnapshot>
+  isCurrent(entry: SessionEntry, runId: number): boolean; readAuthority(): Promise<WorkspaceTransferAuthority>
 }
 
 export async function fetchDurableMeshHistoryBaseline(input: HistoryReadContext & {

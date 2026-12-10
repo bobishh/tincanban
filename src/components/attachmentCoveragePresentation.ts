@@ -1,3 +1,4 @@
+import { blobDescriptor, isBlobReference } from "../domain/filePresentation"
 import type { FileReference } from "../domain/model"
 import type { AttachmentCoverageStatus } from "../sync/attachmentReplicationTypes"
 
@@ -7,18 +8,12 @@ export type AttachmentCoveragePresentation = { label: string; error?: string }
 
 const fallback: AttachmentCoveragePresentation = { label: "Not confirmed on Rusty" }
 
-function blobId(file: Extract<FileReference, { type: "blob" }>): string | undefined {
-  if (file.sha256) return `sha256:${file.sha256}`
-  if (file.hash) return `blake3:${file.hash}`
-  return undefined
-}
-
 function matchesFile(status: AttachmentCoverageStatus, workspaceId: string, file: FileReference): boolean {
-  if (file.type !== "blob") return false
+  const expected = blobDescriptor(file)
   const descriptor = status.descriptor
-  return status.workspaceId === workspaceId && descriptor.blobId === blobId(file) &&
-    descriptor.hash === file.hash && descriptor.name === file.fileName &&
-    descriptor.mediaType === file.mimeType && descriptor.size === file.byteLength
+  return expected !== undefined && status.workspaceId === workspaceId && descriptor.blobId === expected.blobId &&
+    descriptor.name === expected.name &&
+    descriptor.mediaType === expected.mediaType && descriptor.size === expected.size
 }
 
 function nonCompletePriority(status: AttachmentCoverageStatus): number {
@@ -40,7 +35,7 @@ export function attachmentCoveragePresentation(
   workspaceId: string | undefined,
   file: FileReference | undefined,
 ): AttachmentCoveragePresentation {
-  if (!coverage || !workspaceId || !file || file.type !== "blob") return fallback
+  if (!coverage || !workspaceId || !file || !isBlobReference(file)) return fallback
   const matching = Object.values(coverage).flat().filter(status => matchesFile(status, workspaceId, file))
   if (matching.some(status => status.phase === "complete")) return { label: "Complete on Rusty" }
   const current = matching.sort((left, right) => nonCompletePriority(left) - nonCompletePriority(right))[0]

@@ -2,6 +2,8 @@ import { hasEntityKind, type WorkspaceDocumentV2 } from "../domain/model"
 import { blobDescriptor } from "../attachments"
 import type { BlobDescriptor } from "@meta-uber/mesh-blob"
 
+export type AttachmentReference = BlobDescriptor
+
 export function workspaceBlobDescriptor(doc: WorkspaceDocumentV2, blobId: string, matches?: (value: BlobDescriptor) => boolean) {
   for (const entity of Object.values(doc.entities)) {
     const references = hasEntityKind(entity, "document")
@@ -16,4 +18,10 @@ export function workspaceBlobDescriptor(doc: WorkspaceDocumentV2, blobId: string
     }
   }
   return undefined
+}
+
+export function assertWorkspaceAttachment(doc: WorkspaceDocumentV2, workspaceId: string, requested: AttachmentReference) {
+  const matches = workspaceBlobDescriptor(doc, requested.blobId, current => current.name === requested.name &&
+    current.mediaType === requested.mediaType && current.size === requested.size)
+  if (doc.id !== workspaceId || !matches) throw new Error("Attachment reference is missing or changed")
 }

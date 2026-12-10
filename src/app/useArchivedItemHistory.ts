@@ -1,5 +1,5 @@
+import { workspaceEditorHeads } from "../workspaceEditorDocument"
 import { computed, onScopeDispose, ref, shallowRef, watch } from "vue"
-import { getHeads } from "@automerge/automerge/slim"
 import type { AppBoardContext } from "./useAppBoard"
 import type { HistoryEntry } from "../domain/history"
 import type { createWorkspaceArchivedHistorySession } from "./workspaceArchivedHistory"
@@ -79,7 +79,7 @@ function useCurrentItemHistory({ tincanban, selectedItemId }: Pick<AppBoardConte
     onCleanup(() => { current = false })
     currentHistoryLoading.value = true
     try {
-      const heads = getHeads(doc).sort()
+      const heads = workspaceEditorHeads(doc).sort()
       const { readStoredItemHistory } = await import("../sync/workspaceDocumentWorkerClient")
       if (!current) return
       const entries = await readStoredItemHistory(workspaceId(), entityId, heads)

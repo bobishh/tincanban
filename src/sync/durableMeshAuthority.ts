@@ -1,4 +1,5 @@
 import { WorkspaceDepartureDelivery } from "./workspaceDepartureDelivery"
+import { receiveDepartureFiles } from "./workspaceDepartureFiles"
 import { removableWorkspaceDevices, restoreEnrolledWorkspaceDevices } from "./workspaceDeviceRestoration"
 import { canonicalizeJson, type LocalProfile } from "../domain/identity"
 import { WorkspaceAuthorityClassification } from "./workspaceAuthorityClassification"
@@ -6,12 +7,12 @@ import type { DeviceCertificate, WorkspaceGrant } from "../domain/model"
 import { defaultProofStore, createWorkspaceGrant } from "../domain/proofs"
 import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
 import { type WorkspaceDeparture, createWorkspaceDeviceRevocation, type WorkspaceDeviceRevocation,
-  createWorkspaceRevocation, verifyWorkspaceMemberBundle, createWorkspaceSuccessionPolicy, createWorkspaceSuccessionVote, createWorkspaceSuccessionClaim,
+  createWorkspaceRevocation, createWorkspaceSuccessionPolicy, createWorkspaceSuccessionVote, createWorkspaceSuccessionClaim,
   type WorkspaceMemberBundle, type WorkspaceOwnershipTransfer, type WorkspaceSuccessionPolicy,
   type WorkspaceSuccessionVote, type WorkspaceSuccessionClaim } from "./meshRecords"
 import { type WorkspaceMeshCredential, type WorkspacePeerRecord } from "./peerStore"
 import { defaultStorage, isWorkspaceAuthorityMutation, type WorkspaceAuthorityMutationContext } from "../storage"
-import { hasLeftWorkspace, deviceRevocations, uniqueCertificates, meshCatalog, revocations, ownershipTransfers, successionPolicy, successionVotes, ownerAuthorities, isDeviceRevoked, type MeshExport, type ScopeAuthoritySnapshot } from "./durableMeshBase"
+import { hasLeftWorkspace, deviceRevocations, uniqueCertificates, meshCatalog, revocations, ownershipTransfers, successionPolicy, successionVotes, isDeviceRevoked, type MeshExport, type ScopeAuthoritySnapshot } from "./durableMeshBase"
 import { DurableMeshCredentials, type InvitationInstallOptions } from "./durableMeshCredentials"
 import { meshTrace } from "./meshTrace"
 import { assertKeeperGrantGeneration, emptyRevocationGeneration, reconcilePriorPersonRevocation } from "./revocationGeneration"
@@ -20,9 +21,9 @@ import { nextKeeperRevocationEpoch } from "./keeperGrantEpoch"
 import { workspaceOwnerSigningContext } from "./workspaceOwnerSigning"
 import { meshRecordSigning } from "./meshRecordSigning"
 import { persistVerifiedPeerBundle, persistWorkspaceParticipantGrant, renewWorkspaceParticipantAccess } from "./durableMeshPeerAdmission"
-import { recoverScopeAuthority, confirmedOwnershipSnapshot, createOwnershipProposal, mergeSuccessionState as mergeSuccessionStateInScope,
-  ownershipTransfersWithPending, persistScopeAuthoritySnapshot, planOwnershipMerge, preflightScopeAuthoritySnapshot, publishConfirmedToSessions,
-  type OwnershipMergePlan, type OwnershipTransferState } from "./durableMeshOwnershipScope"
+import { recoverScopeAuthority, createOwnershipProposal, mergeSuccessionState as mergeSuccessionStateInScope,
+  ownershipTransfersWithPending, persistScopeAuthoritySnapshot, planOwnershipMerge, preflightScopeAuthoritySnapshot,
+  assertOwnershipFrontier, confirmOwnershipDelivery, ownershipTransferReceipt, planWorkspaceOwnershipTransfer, verifyOwnershipRecipient, type OwnershipMergePlan, type OwnershipTransferState } from "./durableMeshOwnershipScope"
 export abstract class DurableMeshAuthority extends DurableMeshCredentials {
   private readonly authorityClassifications = new WorkspaceAuthorityClassification()
   async recoverWorkspaceAuthority(workspaceId: string, snapshots: unknown[]): Promise<void> { await recoverScopeAuthority(this.store, workspaceId, snapshots) }
@@ -115,6 +116,7 @@ export abstract class DurableMeshAuthority extends DurableMeshCredentials {
     raw: WorkspaceOwnershipTransfer[],
     plan?: OwnershipMergePlan,
     scopeAuthoritySnapshot?: ScopeAuthoritySnapshot,
+    beforeWrite?: () => Promise<void>,
   ): Promise<WorkspaceMeshCredential> {
     const incoming = await ownershipTransfersWithPending(this.store, initialCredential.workspaceId, raw)
     plan ??= planOwnershipMerge(initialCredential, incoming)
@@ -130,6 +132,7 @@ export abstract class DurableMeshAuthority extends DurableMeshCredentials {
       peers = adoption.peers as WorkspacePeerRecord[]
     }
     if (plan.steps.length || plan.persistCatalog) await defaultStorage.withWorkspaceAuthorityMutation(credential.workspaceId, async context => {
+      await beforeWrite?.()
       if (plan!.steps.length) {
         await context.write(() => this.store.transferWorkspaceCredential(initialCredential.ownerPersonId, credential, scopeAuthoritySnapshot))
         for (const peer of peers) await context.write(() => this.store.upsertPeer(peer))
@@ -265,19 +268,19 @@ export abstract class DurableMeshAuthority extends DurableMeshCredentials {
     if (plan.localAccessRevoked) throw new Error("Workspace access revoked")
   }
 
-  protected async mergeDepartures(credential: WorkspaceMeshCredential, records: WorkspaceDeparture[], disconnect = true): Promise<void> {
+  protected async mergeDepartures(credential: WorkspaceMeshCredential, records: WorkspaceDeparture[]): Promise<void> {
     if (!records.length) return
     const profile = await this.options.getProfile()
+    const peers = await this.store.listPeers(credential.workspaceId)
     const plan = meshRustRuntime().state.planAuthorityMerge({ credential,
-      peers: await this.store.listPeers(credential.workspaceId), localPersonId: profile.identity.personId,
+      peers, localPersonId: profile.identity.personId,
       localDeviceId: profile.device.deviceId, nowMs: Date.now(), records: { kind: "departures", records } })
     if (canonicalizeJson(plan.credential) === canonicalizeJson(credential) &&
-        (!disconnect || canonicalizeJson(plan.peers) === canonicalizeJson(await this.store.listPeers(credential.workspaceId)))) return
+        canonicalizeJson(plan.peers) === canonicalizeJson(peers)) return
     await defaultStorage.withWorkspaceAuthorityMutation(credential.workspaceId, async context => {
       await context.write(() => this.store.putWorkspaceCredential(plan.credential as WorkspaceMeshCredential))
-      if (disconnect) for (const peer of plan.peers) await context.write(() => this.store.upsertPeer(peer as WorkspacePeerRecord))
+      for (const peer of plan.peers) await context.write(() => this.store.upsertPeer(peer as WorkspacePeerRecord))
     })
-    if (!disconnect) return
     for (const session of [...this.sessions.values()]) {
       if (session.workspaceId === credential.workspaceId && plan.evictPersonIds.includes(session.remotePersonId)) await session.evict("member left workspace")
     }
@@ -424,46 +427,17 @@ export abstract class DurableMeshAuthority extends DurableMeshCredentials {
     await this.reclassifyWorkspaceAuthority(workspaceId)
   }
   private async readAuthorityHeads(workspaceId: string): Promise<string[]> { const read = this.options.workspaceStore.readAuthorityHeads; if (!read) throw new Error("Admitted workspace document unavailable for authority signing"); return read(workspaceId) }
-  async transferOwnership(workspaceId: string, personId: string): Promise<void> { return this.transferOwnershipWithReceipt(workspaceId, personId) }
-
-  private async transferOwnershipWithReceipt(workspaceId: string, personId: string): Promise<void> {
-    const [profile, credential, allPeers, pendingProposal] = await Promise.all([
-      this.options.getProfile(), this.store.getWorkspaceCredential(workspaceId), this.peerInstances(workspaceId),
-      this.store.getPendingOwnershipTransfer(workspaceId),
-    ])
-    if (pendingProposal) planOwnershipMerge(credential!, [pendingProposal.transfer as WorkspaceOwnershipTransfer])
-    const advertisements = allPeers.map(peer => peer.advertisement)
-    const targetPeers = allPeers.filter(peer => peer.personId === personId && !peer.revokedAt)
-    const sessions = [...this.sessions.values()].filter(session => session.workspaceId === workspaceId &&
-      session.remotePersonId === personId && session.ownershipReceiptSupported)
-    const plan = meshRustRuntime().state.planOwnershipAuthorityFlow({
-      localPersonId: profile.identity.personId, ownerPersonId: credential?.ownerPersonId ?? null,
-      credentialEpoch: credential?.epoch ?? null, targetPersonId: personId,
-      peers: allPeers.map((peer, index) => ({ personId: peer.personId, revoked: Boolean(peer.revokedAt),
-        online: targetPeers.some(target => target.deviceId === peer.deviceId && sessions.some(session => session.deviceId === target.deviceId)),
-        hasAdvertisement: Boolean(advertisements[index]) })),
-      transfers: credential ? [...ownershipTransfers(credential), ...(pendingProposal ? [pendingProposal.transfer as WorkspaceOwnershipTransfer] : [])]
-        .map(record => record.payload) : [],
-      confirmationSessionCount: sessions.length,
-    })
-    const targetAdvertisement = plan.selection.advertisementIndex === null ? undefined
-      : advertisements[plan.selection.advertisementIndex] as WorkspaceMemberBundle | undefined
-    const pending = pendingProposal && plan.selection.pendingIndex === ownershipTransfers(credential!).length
-      ? pendingProposal : undefined
-    const state: OwnershipTransferState = { profile, credential: credential!, sessions,
-      targetAdvertisement, transfer: pending?.transfer as WorkspaceOwnershipTransfer | undefined, current: credential!,
-      nextScopeAuthoritySnapshot: pending?.scopeAuthoritySnapshot }
-    for (const action of plan.actions) {
+  async transferOwnership(workspaceId: string, personId: string): Promise<void> {
+    const { actions, state } = await planWorkspaceOwnershipTransfer(workspaceId, personId, this.store,
+      this.options.getProfile(), this.peerInstances(workspaceId), this.sessions.values())
+    for (const action of actions) {
       await this.applyOwnershipTransferAction(action, workspaceId, state)
     }
     await this.reclassifyWorkspaceAuthority(workspaceId)
   }
 
   private async applyOwnershipTransferAction(action: string, workspaceId: string, state: OwnershipTransferState): Promise<void> {
-    if (action === "verifyTarget") state.target = await verifyWorkspaceMemberBundle(state.targetAdvertisement!, {
-      workspaceId, ownerPersonId: state.credential.ownerPersonId, ownerPublicKey: state.credential.ownerPublicKey,
-      ownerCertificates: state.credential.ownerCertificates as DeviceCertificate[], ownerHistory: ownerAuthorities(state.credential).slice(1),
-    })
+    if (action === "verifyTarget") state.target = await verifyOwnershipRecipient(state)
     if (action === "createTransfer") {
       const proposal = await createOwnershipProposal(state.profile, workspaceId, state.target!, state.credential, this.store, this.options.workspaceStore)
       state.transfer = proposal.transfer
@@ -471,30 +445,46 @@ export abstract class DurableMeshAuthority extends DurableMeshCredentials {
     }
     if (action === "persistProposal") await this.store.putPendingOwnershipTransfer({ version: 1, workspaceId,
       transfer: state.transfer!, scopeAuthoritySnapshot: state.nextScopeAuthoritySnapshot })
-    if (action === "confirmDelivery") await this.confirmOwnershipDelivery(workspaceId, state)
-    if (action === "mergeTransfer") await this.mergeConfirmedOwnershipTransfer(workspaceId, state)
+    if (action === "confirmDelivery") {
+      const journal = this.options.workspacePeers
+      if (!journal) throw new Error("Workspace journal is unavailable")
+      await confirmOwnershipDelivery(workspaceId, state,
+        (id, endpoint) => journal.flushPeer(id, endpoint), (event, detail, level) => this.trace(event, detail, level))
+    }
+    if (action === "mergeTransfer") {
+      const current = await this.store.getWorkspaceCredential(workspaceId) ?? state.credential
+      await this.mergeOwnershipTransfers(current, [state.transfer!], undefined, state.nextScopeAuthoritySnapshot)
+    }
     if (action === "notify") await this.notify()
     if (action === "publish") await this.publishAll()
   }
 
-  private async confirmOwnershipDelivery(workspaceId: string, state: OwnershipTransferState): Promise<void> {
-    const snapshot = await confirmedOwnershipSnapshot(this.options.workspaceStore, workspaceId, state.transfer!,
-      state.nextScopeAuthoritySnapshot, id => this.exportWorkspace(id))
-    if (!await publishConfirmedToSessions(state.sessions, state.credential.transportSecret, snapshot, "ownership delivery unconfirmed")) {
-      throw new Error("Ownership delivery is unconfirmed. Keep both devices open and retry the same recipient.")
-    }
-  }
-
-  private async mergeConfirmedOwnershipTransfer(workspaceId: string, state: OwnershipTransferState): Promise<void> {
-    state.current = await this.store.getWorkspaceCredential(workspaceId) ?? state.current
-    await this.mergeOwnershipTransfers(state.current, [state.transfer!], undefined, state.nextScopeAuthoritySnapshot)
+  protected async receiveOwnershipTransfer(workspaceId: string, remotePersonId: string, raw: unknown,
+    ensureCurrent: () => Promise<void>): Promise<void> {
+    const profile = await this.options.getProfile()
+    const { catalog, transfer } = ownershipTransferReceipt(raw, workspaceId, remotePersonId, profile.identity.personId)
+    const credential = await this.store.getWorkspaceCredential(workspaceId)
+    if (!credential) throw new Error("Missing workspace ownership credential")
+    const accepted = (current: WorkspaceMeshCredential) => current.ownerPersonId === profile.identity.personId &&
+      ownershipTransfers(current).some(record => canonicalizeJson(record) === canonicalizeJson(transfer))
+    if (accepted(credential)) return
+    const scope = await preflightScopeAuthoritySnapshot(this.store, workspaceId, credential, [transfer],
+      catalog.scopeAuthoritySnapshot, { revocations: [] }, profile.identity.personId)
+    const result = await this.mergeOwnershipTransfers(credential, [transfer], scope.ownershipPlan, scope.ownershipSnapshot,
+      () => assertOwnershipFrontier(this.store, credential, remotePersonId, transfer.payload.workspaceHeads, ensureCurrent))
+    if (!accepted(result)) throw new Error("Workspace ownership transfer was not admitted")
+    await this.reclassifyWorkspaceAuthority(workspaceId, "peer")
+    await this.notify()
   }
 
   private readonly departureDelivery = new WorkspaceDepartureDelivery({
-    profile: () => this.options.getProfile(), store: this.store, workspaceStore: this.options.workspaceStore,
-    requestWebRtc: id => this.requestWorkspaceWebRtc(id),
+    profile: () => this.options.getProfile(), store: this.store, read: id => this.options.workspaceStore.read(id),
+    flushPeer: async (id, endpoint) => {
+      if (!this.options.workspacePeers) throw new Error("Workspace journal is unavailable")
+      await this.options.workspacePeers.flushPeer(id, endpoint)
+    },
     heads: id => this.readAuthorityHeads(id), notify: () => this.notify(), publish: () => this.publishAll(),
-    sessions: () => [...this.sessions.values()].filter(entry => entry.ownershipReceiptSupported && this.departureDeliveryConnections.has(entry.connection)),
+    sessions: () => [...this.sessions.values()].filter(entry => entry.ownershipReceiptSupported),
     commit: async (credential, departure) => {
       await this.mergeDepartures(credential, [departure])
       await this.reclassifyWorkspaceAuthority(credential.workspaceId)
@@ -509,6 +499,15 @@ export abstract class DurableMeshAuthority extends DurableMeshCredentials {
     pending: (workspaceId, error) => this.trace("departure.delivery.pending", { workspaceId,
       reason: error instanceof Error ? error.message : String(error) }),
   })
+
+  protected async receiveDepartureDelivery(workspaceId: string, remotePersonId: string, delivery: unknown,
+    ensureCurrent: () => Promise<void>): Promise<void> {
+    await receiveDepartureFiles(delivery, workspaceId, remotePersonId, () => this.options.workspaceStore.read(workspaceId),
+      async descriptor => {
+        if (!this.options.workspacePeers) throw new Error("Workspace attachment transport is unavailable")
+        await this.options.workspacePeers.persistBlob(workspaceId, descriptor, ensureCurrent)
+      })
+  }
 
   async leaveWorkspace(workspaceId: string): Promise<void> { await this.departureDelivery.leave(workspaceId) }
   protected async flushPendingDepartures(): Promise<void> { await this.departureDelivery.flush() }

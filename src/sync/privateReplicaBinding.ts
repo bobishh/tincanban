@@ -1,5 +1,5 @@
 import { canonicalizeJson } from "../domain/identity"
-import type { PrivateReplicaConfig } from "./blindReplication"
+import type { PrivateReplicaConfig } from "../product-replica/config"
 
 /** Match installed access while ignoring replica progress. */
 export function privateReplicaConfigurationKey(config: PrivateReplicaConfig): string {

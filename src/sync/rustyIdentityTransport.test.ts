@@ -97,7 +97,7 @@ it("Given a verified owner authority, When a scope write is sent, Then sign the 
   const f = await fixture()
   const fetcher = createRustyIdentityScopeFetcher({ ...f.base, fetcher: f.rawFetch })
 
-  const response = await fetcher("https://rusty.example/v2/scopes/scope-1/objects/object-1?writerVersion=2", {
+  const response = await fetcher("https://rusty.example/v2/scopes/scope-1/objects/object-1?observedSequence=2", {
     method: "PUT", headers: { Authorization: "Bearer write-token", "Content-Type": "application/json" }, body: "{\"opaque\":true}",
   })
 
@@ -109,7 +109,7 @@ it("Given a verified owner authority, When a scope write is sent, Then sign the 
   expect(proof.payload).toMatchObject({
     kind: "rusty-identity-request-proof", personId: f.profile.identity.personId,
     deviceId: f.profile.device.deviceId, scopeId: "scope-1", action: "write", grantId: null,
-    policyEpoch: 4, method: "PUT", path: "/v2/scopes/scope-1/objects/object-1?writerVersion=2",
+    policyEpoch: 4, method: "PUT", path: "/v2/scopes/scope-1/objects/object-1?observedSequence=2",
   })
 })
 

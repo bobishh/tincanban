@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { canonicalizeJson } from "../domain/identity"
 import { readLocal } from "../localDb"
-import type { PrivateReplicaConfig } from "./blindReplication"
+import type { PrivateReplicaConfig } from "../product-replica/config"
 import { blindHash } from "./blindClient"
 import { rustyOrigin as blindOrigin } from "@meta-uber/mesh-replication/rusty-replica"
 import { parsePrivateReplicaConfig } from "./blindReplicaConfig"

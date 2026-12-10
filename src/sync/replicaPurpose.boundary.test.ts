@@ -2,10 +2,10 @@ import { expect, it, vi } from "vitest"
 import type { LocalProfile } from "../domain/identity"
 import type { AutomationWorkerIdentity } from "../app/automation"
 import type { WorkspaceDocumentV2 } from "../domain/model"
-import type { BlindReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig } from "../product-replica/config"
 import { exportApprovedAutomation } from "../app/automationActivation"
 import { prepareAutomationActivation } from "../app/automation"
-import { createBlindReplica } from "./blindReplicaStore"
+import { createWorkspaceMirrorReplica } from "./workspaceMirrorReplica"
 
 function forgedIdentityConfig() {
   return {
@@ -56,18 +56,15 @@ it("rejects mixed identity config before activation reads profile or assembles a
   expect(config).toMatchObject({ purpose: "identity", personId: "private-person-secret" })
 })
 
-it("rejects identity config before creating a workspace blind replica", () => {
+it("rejects identity config before creating a workspace mirror", async () => {
   const config = forgedIdentityConfig()
   const ensureIdentity = vi.fn()
   const getCurrentProfile = vi.fn(() => ({ identity: { personId: "private-person-secret" } }))
-  const persist = vi.fn(async () => {})
-
-  expect(() => createBlindReplica(config as unknown as BlindReplicaConfig,
-    { getCurrentProfile } as never, ensureIdentity, persist)).toThrow(/identity.*replica|workspace.*replica/i)
+  await expect(createWorkspaceMirrorReplica({ getCurrentProfile } as never,
+    config as unknown as BlindReplicaConfig, ensureIdentity)).rejects.toThrow(/identity.*replica|workspace.*replica/i)
 
   expect(ensureIdentity).not.toHaveBeenCalled()
   expect(getCurrentProfile).not.toHaveBeenCalled()
-  expect(persist).not.toHaveBeenCalled()
   expect(config).toMatchObject({ purpose: "identity", personId: "private-person-secret" })
 })
 

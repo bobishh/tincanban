@@ -3,7 +3,7 @@ import { expect, test } from "vitest"
 import { RustyResponseError } from "@meta-uber/mesh-replication/rusty-replica"
 import { recordReplicaHealth } from "./replicaHealthRun"
 import { replicaKey, replicaStatus, replicationPresence, type ReplicaHealth } from "./replicationHealth"
-import type { BlindReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig } from "../product-replica/config"
 import { clearMeshTrace, meshTraceSnapshot } from "./meshTrace"
 
 const config = { origin: "https://rusty.example", scopeId: "scope", workspaceId: "board" } as BlindReplicaConfig

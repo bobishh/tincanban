@@ -443,7 +443,7 @@ async function syncFromRusty(page: Page): Promise<void> {
   await page.evaluate(async () => {
     const { useTincanban } = await import("/src/test/stateFixture.ts")
     const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
-    const { createBlindReplica } = await import("/src/sync/blindReplicaStore.ts")
+    const { createWorkspaceMirrorReplica } = await import("/src/sync/workspaceMirrorReplica.ts")
     const workspace = useTincanban()
     const personId = workspace.getCurrentProfile()!.identity.personId
     const config = (await getReplicaConfigurations(personId)).find(value =>
@@ -454,7 +454,7 @@ async function syncFromRusty(page: Page): Promise<void> {
         throw new Error("Application workspace changed during synchronization")
       }
     }
-    const replica = createBlindReplica(config, workspace, guard, async () => {})
+    const replica = await createWorkspaceMirrorReplica(workspace, config, guard)
     if (!await replica.pull()) throw new Error("Application workspace still receiving Rusty changes")
     // A completed sync pass can only confirm older pending bytes. Bind/retry needs
     // the current board snapshot confirmed by Rusty, including newer owner moves.

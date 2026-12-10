@@ -4,7 +4,7 @@ import { compareAndSwapLocal, readLocal, listLocalKeys } from "../localDb"
 import { withLocalStateWriteLock } from "../localStateLock"
 import { verifyAutomationInstanceIdentity, type AutomationInstanceIdentityProof } from "../domain/automationInstanceIdentity"
 import type { AutomationInstanceDescription } from "../domain/automationInstanceData"
-import type { PrivateReplicaConfig } from "./blindReplication"
+import type { PrivateReplicaConfig } from "../product-replica/config"
 import { parseReplicaCredentialFreeze, replicaCredentialFreezeKey, type ReplicaCredentialFreeze } from "./replicaCredentialFreeze"
 import { parseReplicaWriterWorkers, type ReplicaWriterWorker } from "./replicaWriterWorkersState"
 import { readScopeEnrollmentIntent, type ScopeEnrollmentBinding, type ScopeEnrollmentIntent } from "./rustyEnrollmentJournal"
@@ -60,7 +60,7 @@ async function workerDescription(worker: CredentialTransitionWorker, proof: Auto
 
 function assertStorageDescription(description: AutomationInstanceDescription, config: PrivateReplicaConfig, revision?: number) {
   if (!description.storage || !same(storagePin(description.storage), storagePin(config)) ||
-    revision !== undefined && (description.storage.policyRevision !== revision || description.storage.minimumWriterVersion !== 2)) {
+    revision !== undefined && description.storage.policyRevision !== revision) {
     throw new Error("Worker storage confirmation differs from this credential transition")
   }
 }
@@ -136,8 +136,7 @@ function validateActivatedCredentials(journal: CredentialTransitionJournal): voi
     for (const config of journal.activated) {
       const selected = resource(freeze, config.scopeId)
       const confirmation = journal.scopes.find(item => item.scopeId === config.scopeId)!
-      const expected = { ...selected.next, policyRevision: confirmation.receipt.payload.revision, preferenceRevision: config.preferenceRevision,
-        ...(selected.next.purpose === "identity" ? {} : { minimumWriterVersion: 2 as const }) }
+      const expected = { ...selected.next, policyRevision: confirmation.receipt.payload.revision, preferenceRevision: config.preferenceRevision }
       if (!config.preferenceRevision || seen.has(config.scopeId) || privateReplicaBinding(freeze.personId, config) !== privateReplicaBinding(freeze.personId, expected)) {
         throw new Error("Activated credentials differ from their confirmed transition")
       }
@@ -265,8 +264,7 @@ export function confirmCredentialTransitionScope(pending: ReplicaCredentialFreez
     const binding: ScopeEnrollmentBinding = { origin: pending.origin, scopeId, servicePublicKey: pending.servicePublicKey,
       personId: pending.personId, deviceId: profile.device.deviceId, revoked: false,
       readTokenHash: await sha256Base64Url(encoder.encode(next.readToken)), writeTokenHash: await sha256Base64Url(encoder.encode(next.writeToken)),
-      scopePurpose: next.purpose === "identity" ? "person-identity" : "workspace",
-      ...(next.purpose === "identity" ? {} : { minimumWriterVersion: 2 as const }) }
+      scopePurpose: next.purpose === "identity" ? "person-identity" : "workspace" }
     const request = await readScopeEnrollmentIntent(binding)
     if (!request) throw new Error("Original scope enrollment request must remain durable until its confirmation is saved")
     await verifySavedScopeEnrollmentConfirmation(next, profile, request, value)

@@ -5,7 +5,7 @@ import type { HistoryPreparationIdentity } from "@meta-uber/mesh-replication/his
 import { createWorkspaceHistoryPreparation } from "./historyPreparationRepository"
 import { parseWireHistoryBaseline, type WireHistoryBaseline } from "../product-replica"
 import { decodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
-import type { BlindReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig } from "../product-replica/config"
 import { contentKeysForEpoch } from "./replicaContentKeys"
 
 const STORE = "records"

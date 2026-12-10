@@ -8,16 +8,17 @@ import { canReconnectDevice, reconnectWorkspaceDevice, showWorkspaceJoinStep } f
 import type { SyncNode, SyncTransport } from "./transport"
 import { type LiveWorkspaceSync, type WorkspaceReplica, type WorkspaceSetStore } from "./workspaceSet"
 import type { DurableMesh, DurableMeshOptions, MeshPeerView, MeshSuccessionView } from "./durableMesh"
-import { createDeviceSyncState, userMessage } from "./deviceSyncState"
+import { createDeviceSyncState, resetPairingDialog, userMessage } from "./deviceSyncState"
 import type { selectDeviceEnrollment } from "./deviceSyncEnrollment"
 import { requestDeviceEnrollmentLazily, selectDeviceEnrollmentLazily, lazyIdentityPeerRecovery } from "./lazyDeviceEnrollment"
 import { WorkspaceAdmissionFailure } from "./workspaceAdmissionFailure"
 import type { WorkspaceHostContext } from "./deviceSyncHost"
+import type { WorkspacePeerHost } from "./workspacePeerHost"
 import { createKeeperOperations } from "./keeperOperations"
 import type { KeeperDiscovery } from "./keeperDiscovery"
 import type { KeeperPairing } from "./keeperPairing"
 import type { BlobDescriptor } from "@meta-uber/mesh-blob"
-import { connectWorkspaceJoin, isWorkspacePairingLocation, reportWorkspaceJoinFailure } from "./workspaceJoinBrowserView"
+import { connectWorkspaceJoin, isWorkspacePairingLocation, reportWorkspaceJoinFailure, savedWorkspaceInvite } from "./workspaceJoinBrowserView"
 import { clearPairingLocation, copyInviteLink } from "./deviceSyncInviteView"
 import { recoverLiveSession } from "./deviceSyncLiveRecovery"
 import { meshTrace } from "./meshTrace"
@@ -66,6 +67,7 @@ export class DeviceSyncController {
   private approveResolve: ((approved: boolean) => void) | undefined
   private readonly identityPeerRecovery: ReturnType<typeof lazyIdentityPeerRecovery>
   private durableMesh?: DurableMesh
+  private workspacePeers?: WorkspacePeerHost
   private durableMeshPromise?: Promise<DurableMesh | undefined>
   private readonly authorityFingerprint = new AuthorityFingerprintTracker(); private readonly keeperOperations = createKeeperOperations(() => this.ensureDurableMesh(), () => this.workspaceHostContext())
 
@@ -88,10 +90,14 @@ export class DeviceSyncController {
   private async ensureDurableMesh(): Promise<DurableMesh | undefined> {
     if (this.durableMesh) return this.durableMesh
     const store = this.meshWorkspaceStore
-    if (!this.workspaceStore || !store) return undefined
+    if (!store) return
     if (!this.durableMeshPromise) {
-      this.durableMeshPromise = import("./durableMesh").then(({ DurableMesh }) => {
-        if (this.durableMesh) return this.durableMesh
+      this.durableMeshPromise = Promise.all([import("./durableMesh"), import("./workspacePeerHost")]).then(([{ DurableMesh }, { WorkspacePeerHost }]) => {
+        this.workspacePeers = new WorkspacePeerHost({
+          blob: store.blob, getProfile: () => this.getProfile(),
+          revokedWorkspaceIds: (credentials, profile) => this.durableMesh?.revokedWorkspaceIds(credentials, profile) ?? Promise.resolve([]),
+          report: error => { this.state.meshDiagnostic.value = userMessage(error, "Workspace replication failed") },
+        })
         this.durableMesh = new DurableMesh(this.meshOptions(store))
         this.attachMeshStore()
         return this.durableMesh
@@ -105,7 +111,7 @@ export class DeviceSyncController {
 
   private meshOptions(store: WorkspaceSetStore): DurableMeshOptions {
     return {
-      transport: this.transport, workspaceStore: store, workspace: this.workspace,
+      transport: this.transport, workspaceStore: store, workspace: this.workspace, workspacePeers: this.workspacePeers,
       getProfile: () => this.getProfile(),
       onChange: (ids, peers, revoked, succession, fingerprint) => this.updateMeshState(ids, peers, revoked, succession, fingerprint),
       onDiagnostic: message => { this.state.meshDiagnostic.value = message },
@@ -189,7 +195,10 @@ export class DeviceSyncController {
   private publishInstalled(intent?: { workspaceId: string; changed: boolean }) {
     const mesh = this.durableMesh
     if (!mesh || (intent && !intent.workspaceId)) return
-    const task = intent ? mesh.publishWorkspace(intent.workspaceId, intent.changed) : mesh.publishAll()
+    const task = Promise.all([
+      this.workspacePeers?.publish(intent?.workspaceId),
+      intent ? mesh.publishWorkspace(intent.workspaceId, intent.changed) : mesh.publishAll(),
+    ])
     void task.catch(error => { this.state.meshDiagnostic.value = userMessage(error, "Board delivery failed") })
   }
 
@@ -286,13 +295,7 @@ export class DeviceSyncController {
   private async close() {
     this.run += 1
     this.wakeRetry?.(); await this.ownerReconnectFlow.close()
-    this.state.isOpen.value = false
-    this.state.step.value = "idle"
-    this.state.qrCode.value = ""
-    this.state.inviteUrl.value = ""
-    this.state.copyNotice.value = ""
-    this.state.error.value = ""
-    this.state.authCode.value = ""; this.state.parsedInvite.value = null; this.state.ownerReconnectReview.value = null
+    resetPairingDialog(this.state)
     await this.handoffDirectNode("Pairing closed")
   }
 
@@ -399,7 +402,7 @@ export class DeviceSyncController {
     await this.close()
     this.state.isOpen.value = true
     try {
-      const saved = this.savedWorkspaceInvite(rawInvite)
+      const saved = savedWorkspaceInvite(rawInvite)
       if (saved && await this.reopenSavedWorkspace(saved)) return
       const invite = parseInvitation(rawInvite)
       if (invite.kind === "device-enrollment") await import("./enrollmentDiagnostics")
@@ -410,13 +413,6 @@ export class DeviceSyncController {
       this.state.step.value = "error"
       this.state.error.value = userMessage(err, "This pairing link is invalid.")
     }
-  }
-
-  private savedWorkspaceInvite(rawInvite: string) {
-    try {
-      const invite = parseInvitation(rawInvite, Number.NEGATIVE_INFINITY)
-      return invite.kind === "workspace-join" ? invite : undefined
-    } catch { return undefined }
   }
 
   private async reopenSavedWorkspace(invite: Extract<ScopedInvitation, { kind: "workspace-join" }>) {
@@ -522,7 +518,10 @@ export class DeviceSyncController {
         stop: () => this.stopLiveSync(), resetMesh: async () => { await (this.durableMesh ?? await this.durableMeshPromise)?.dispose(); this.durableMesh = undefined; this.durableMeshPromise = undefined },
         identityChanged: this.identityChanged, refreshProfile: () => this.getProfile(), join: () => this.acceptWorkspaceJoin() }),
       joinFromLocation: (raw: string) => isWorkspacePairingLocation(raw, url => { void this.prepareJoin(url) }), startDurableMesh: () => this.startDurableMesh(), recoverIdentityWorkspaces: this.identityPeerRecovery.recover, stopLiveSync: () => this.stopLiveSync(), addOwnerWorkspace: async (id: string) => { await (await this.ensureDurableMesh())?.addOwnerWorkspace(id); await this.identityPeerRecovery.start() },
-      fetchBlob: async (workspaceId: string, descriptor: BlobDescriptor) => (await this.ensureDurableMesh())?.fetchBlob(workspaceId, descriptor),
+      fetchBlob: async (workspaceId: string, descriptor: BlobDescriptor) => {
+        await this.ensureDurableMesh()
+        return this.workspacePeers?.fetchBlob(workspaceId, descriptor)
+      },
       deliverBoard: (intent: { workspaceId: string; changed: boolean }) => this.publishInstalled(intent),
       deliverUnknownBoard: () => this.publishInstalled(),
       ...createPeerHistoryReadActions({ durableMesh: () => this.durableMesh, durableMeshPromise: () => this.durableMeshPromise,

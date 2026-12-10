@@ -11,18 +11,20 @@ import { exportApprovedAutomation } from "./automationActivation"
 
 const mocks = vi.hoisted(() => ({ prepare: vi.fn(), resolveContext: vi.fn(), exportAuthorization: vi.fn(),
   workspaceRole: vi.fn(), admissionAuthority: vi.fn(), readSigningAuthority: vi.fn(), readOwnerHistory: vi.fn(), assertUnfrozen: vi.fn(async () => {}), freezeKey: vi.fn(async () => "freeze-key"),
-  assertHistoryReader: vi.fn(async () => {}), ensureWriter: vi.fn(), savedConfigs: vi.fn() }))
+  assertHistoryReader: vi.fn(async () => {}), savedConfigs: vi.fn() }))
 
 vi.mock("../app/automation", () => ({ prepareAutomationActivation: mocks.prepare }))
 vi.mock("../domain/localSigningContext", () => ({ resolveLocalSigningContext: mocks.resolveContext }))
 vi.mock("../sync/changeAuthorization", () => ({ exportAuthorizationBundle: mocks.exportAuthorization,
   workspaceRole: mocks.workspaceRole, localWorkspaceAdmissionAuthority: mocks.admissionAuthority,
   readWorkspaceSigningAuthority: mocks.readSigningAuthority }))
-vi.mock("../sync/receivedHistoryBaselineRepository", () => ({ readOwnerHistorySnapshot: mocks.readOwnerHistory }))
+vi.mock("../sync/peerHistoryArchiveClient", () => ({ readOwnerHistorySnapshotInWorker: mocks.readOwnerHistory }))
+vi.mock("../sync/workspaceMirrorReplica", () => ({ createWorkspaceMirrorReplica: (_app: unknown, _config: unknown, guard: () => void) => ({
+  flushCurrentSnapshot: async () => { guard() },
+}) }))
 vi.mock("../sync/replicaCredentialFreeze", () => ({ assertReplicaCredentialsUnfrozen: mocks.assertUnfrozen,
   replicaCredentialFreezeKey: mocks.freezeKey }))
 vi.mock("./automationInstanceClient", () => ({ assertAutomationKeyHistorySupported: mocks.assertHistoryReader }))
-vi.mock("../sync/workspaceReplicaWriter", () => ({ ensureWorkspaceReplicaWriter: mocks.ensureWriter }))
 vi.mock("../sync/privateReplicaRepository", () => ({ getReplicaConfigurations: mocks.savedConfigs }))
 
 beforeAll(async () => {
@@ -66,7 +68,6 @@ function fixture() {
 
 function readyMocks(state: Fixture) {
   mocks.savedConfigs.mockResolvedValue([state.config])
-  mocks.ensureWriter.mockImplementation(async (_app: unknown, config: unknown) => config)
   mocks.workspaceRole.mockResolvedValue("owner")
   mocks.admissionAuthority.mockResolvedValue(state.authority)
   mocks.readSigningAuthority.mockReset().mockResolvedValue({ invalid: false, authority: { scopeAuthoritySnapshot: state.scopeAuthoritySnapshot } })
@@ -93,7 +94,6 @@ describe("automation activation signing boundary", () => {
     vi.clearAllMocks()
     mocks.assertUnfrozen.mockReset().mockResolvedValue(undefined)
     mocks.freezeKey.mockReset().mockResolvedValue("freeze-key")
-    mocks.ensureWriter.mockReset()
     mocks.savedConfigs.mockReset()
   })
 
@@ -200,9 +200,8 @@ describe("automation activation signing boundary", () => {
   it("Given a stale Vue config after the repository confirms a newer Rusty policy, When exporting approval, Then sign the repository revision", async () => {
     const state = fixture()
     readyMocks(state)
-    const latest = { ...state.config, policyRevision: 2, minimumWriterVersion: 2 as const }
+    const latest = { ...state.config, policyRevision: 2 }
     mocks.savedConfigs.mockResolvedValue([latest])
-    mocks.ensureWriter.mockResolvedValue(latest)
     mocks.prepare.mockImplementation(async (input: Record<string, unknown>) => ({
       ...structuredClone(state.packet), blind: structuredClone(input.blind),
     }))
@@ -210,9 +209,8 @@ describe("automation activation signing boundary", () => {
       personId: "worker-person", identityPublicKey: "worker-public", deviceId: "worker-device",
       devicePublicKey: "worker-device-public", deviceCertificate: { signature: "worker-cert" } }
     const result = await exportApprovedAutomation(state.host as never, state.config, JSON.stringify(worker))
-    expect(mocks.ensureWriter).toHaveBeenCalledWith(state.host, latest, expect.any(Function))
     expect(mocks.prepare).toHaveBeenCalledWith(expect.objectContaining({ blind: latest }))
-    expect(JSON.parse(result).blind).toMatchObject({ policyRevision: 2, minimumWriterVersion: 2 })
+    expect(JSON.parse(result).blind).toMatchObject({ policyRevision: 2 })
   })
 
   it("Given visible owner UI but native visitor authority, When exporting, Then refuse before activation or command", async () => {
@@ -247,9 +245,8 @@ describe("automation activation signing boundary", () => {
   it("Given confirmed Rusty policy, When background replication advances before approval rereads access, Then export with current progress", async () => {
     const state = fixture()
     readyMocks(state)
-    const confirmed = { ...state.config, minimumWriterVersion: 2 as const, preferenceRevision: "device:1" }
+    const confirmed = { ...state.config, preferenceRevision: "device:1" }
     const refreshed = { ...confirmed, cursor: 12, lastUploaded: "A".repeat(43) }
-    mocks.ensureWriter.mockResolvedValue(confirmed)
     mocks.savedConfigs.mockResolvedValueOnce([confirmed]).mockResolvedValueOnce([refreshed])
     await expect(exportApprovedAutomation(state.host as never, state.config, "{}")).resolves.toBeTruthy()
     expect(mocks.prepare).toHaveBeenCalledWith(expect.objectContaining({ blind: refreshed }))
@@ -281,12 +278,11 @@ describe("automation activation signing boundary", () => {
     { readToken: "replacement" }, { writeToken: "replacement" }, { contentKey: "replacement" },
     { servicePublicKey: "replacement" }, { policyRevision: 3 }, { keyEpoch: 2 },
     { historicalContentKeys: { "1": "replacement" } }, { historicalContentKeyVariants: { "1": ["replacement"] } },
-    { preferenceRevision: "device:2" }, { minimumWriterVersion: undefined }, { removalPending: true },
+    { preferenceRevision: "device:2" }, { removalPending: true },
   ])("Given confirmed Rusty policy, When authority changes to %j before approval rereads access, Then refuse before key export", async change => {
     const state = fixture()
     readyMocks(state)
-    const confirmed = { ...state.config, minimumWriterVersion: 2 as const, preferenceRevision: "device:1" }
-    mocks.ensureWriter.mockResolvedValue(confirmed)
+    const confirmed = { ...state.config, preferenceRevision: "device:1" }
     mocks.savedConfigs.mockResolvedValueOnce([confirmed]).mockResolvedValueOnce([{ ...confirmed, ...change }])
     await expect(exportApprovedAutomation(state.host as never, state.config, "{}"))
       .rejects.toThrow(/policy changed during automation approval/i)

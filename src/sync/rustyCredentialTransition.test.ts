@@ -14,7 +14,7 @@ it("Given an incompatible automation, when starting device removal, then fail be
   const repository = await import("./privateReplicaRepository")
   const config = { purpose: "workspace" as const, workspaceId: "board", scopeId: "scope", origin: "https://rusty.example",
     servicePublicKey: key(1), contentKey: key(2), readToken: key(3), writeToken: key(4), keyEpoch: 1, policyRevision: 1,
-    cursor: 0, lastUploaded: "", minimumWriterVersion: 2 as const }
+    cursor: 0, lastUploaded: "" }
   await repository.setReplicaPreference(profile.identity.personId, config)
   vi.spyOn((await import("../storage")).defaultStorage, "loadPersonalRoot").mockResolvedValue({
     identity: profile.identity, devices: { "removed-device": {} },
@@ -29,7 +29,7 @@ it("Given an incompatible automation, when starting device removal, then fail be
   vi.spyOn(await import("./workspaceReplicaWorkers"), "discoverWorkspaceReplicaWorkers")
     .mockRejectedValue(new Error("Automation uses another storage epoch"))
   const app = { getCurrentProfile: () => profile,
-    readWorkspaceDoc: async () => ({ id: config.workspaceId, ownerPersonId: profile.identity.personId }),
+    readWorkspaceSummary: async () => ({ id: config.workspaceId, ownerPersonId: profile.identity.personId }),
   }
   const { revokeRustyIdentityDevice } = await import("./rustyCredentialTransition")
   await expect(revokeRustyIdentityDevice(app as never, config.origin, "removed-device", () => {}))

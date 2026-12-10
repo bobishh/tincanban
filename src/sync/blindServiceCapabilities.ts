@@ -1,19 +1,15 @@
 export type BlindServiceCapabilities = { modes: string[]; applicationWrites: boolean; classification: boolean;
-  snapshotCheckpoints?: { version: number; observedSequence?: boolean }; scopeManagement?: { version: number }; personManagement?: unknown; encryptedBlobs?: unknown;
-  writerPolicy?: unknown; deviceAccessRestoration?: unknown; scopeEnrollmentRetry?: unknown; blobCoverage?: unknown; encryptedArchives?: unknown; archiveCoverageBatches?: unknown; archiveCoverageAggregates?: unknown }
+  snapshotCheckpoints?: { version: number; observedSequence?: boolean }; scopeManagement?: { version: number }; personManagement?: unknown; encryptedBlobChunks?: unknown;
+  deviceAccessRestoration?: unknown; scopeEnrollmentRetry?: unknown; encryptedArchives?: unknown; archiveCoverageBatches?: unknown; archiveCoverageAggregates?: unknown }
 
-function supportedEncryptedBlobs(capabilities: BlindServiceCapabilities): { version: 1; maximumCiphertextBytes: number } | undefined {
-  if (!Object.hasOwn(capabilities, "encryptedBlobs")) return undefined
-  const value = capabilities.encryptedBlobs
-  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 2 ||
-    !Object.hasOwn(value, "version") || !Object.hasOwn(value, "maximumCiphertextBytes")) {
-    throw new Error("Rusty encrypted blob protocol upgrade required")
+function supportedEncryptedBlobChunks(capabilities: BlindServiceCapabilities): { maximumCiphertextBytes: 262160 } | undefined {
+  if (!Object.hasOwn(capabilities, "encryptedBlobChunks")) return undefined
+  const value = capabilities.encryptedBlobChunks
+  if (!value || typeof value !== "object" || Object.keys(value).length !== 1 ||
+    !("maximumCiphertextBytes" in value) || value.maximumCiphertextBytes !== 262160) {
+    throw new Error("Rusty encrypted chunk protocol upgrade required")
   }
-  const version = (value as { version?: unknown }).version
-  const maximumCiphertextBytes = (value as { maximumCiphertextBytes?: unknown }).maximumCiphertextBytes
-  if (version !== 1 || !Number.isSafeInteger(maximumCiphertextBytes) || (maximumCiphertextBytes as number) < 1 ||
-    (maximumCiphertextBytes as number) > 1_048_592) throw new Error("Rusty encrypted blob protocol upgrade required")
-  return { version: 1, maximumCiphertextBytes: maximumCiphertextBytes as number }
+  return { maximumCiphertextBytes: 262160 }
 }
 
 function supportsScopeManagement(capabilities: BlindServiceCapabilities): boolean {
@@ -30,25 +26,22 @@ function supportedSingleVersion(capabilities: BlindServiceCapabilities, name: "s
 }
 
 export function supportedManagementFeatures(capabilities: BlindServiceCapabilities): { snapshotCheckpoints?: 1; snapshotWriteFence?: 1; scopeManagement?: 1; personManagement?: 1; deviceAccessRestoration?: 1; scopeEnrollmentRetry?: 1;
-  encryptedBlobs?: { version: 1; maximumCiphertextBytes: number }; writerPolicy?: { version: 1; maximumWriterVersion: 2 };
-  blobCoverage?: { version: 1; maximumObjects: 33 };
+  encryptedBlobChunks?: { maximumCiphertextBytes: 262160 };
   encryptedArchives?: { version: 1; maximumCiphertextBytes: 262160 }; archiveCoverageBatches?: { version: 1; maximumObjects: 64 };
   archiveCoverageAggregates?: { version: 1; maximumChildren: 8; maximumHeight: 31 } } {
   const scopeManagement = supportsScopeManagement(capabilities)
   const scopeEnrollmentRetry = supportedSingleVersion(capabilities, "scopeEnrollmentRetry", "Rusty scope enrollment retry protocol upgrade required")
   const deviceAccessRestoration = supportedSingleVersion(capabilities, "deviceAccessRestoration", "Rusty device restoration upgrade required")
   const personManagement = supportedSingleVersion(capabilities, "personManagement", "Rusty person management protocol upgrade required")
-  const blobCapability = supportedEncryptedBlobs(capabilities)
-  const blobCoverage = supportedBlobCoverage(capabilities)
-  const writerPolicy = supportedWriterPolicy(capabilities)
+  const encryptedBlobChunks = supportedEncryptedBlobChunks(capabilities)
   return { ...(capabilities.snapshotCheckpoints?.version === 1 ? { snapshotCheckpoints: 1 as const,
     ...(capabilities.snapshotCheckpoints.observedSequence === true ? { snapshotWriteFence: 1 as const } : {}) } : {}),
     ...(scopeManagement ? { scopeManagement: 1 as const } : {}),
     ...(scopeEnrollmentRetry ? { scopeEnrollmentRetry: 1 as const } : {}),
     ...(deviceAccessRestoration ? { deviceAccessRestoration: 1 as const } : {}),
-    ...(personManagement ? { personManagement: 1 as const } : {}), ...(blobCapability ? { encryptedBlobs: blobCapability } : {}),
-    ...(blobCoverage ? { blobCoverage } : {}),
-    ...(writerPolicy ? { writerPolicy } : {}), ...supportedArchiveFeatures(capabilities) }
+    ...(personManagement ? { personManagement: 1 as const } : {}),
+    ...(encryptedBlobChunks ? { encryptedBlobChunks } : {}),
+    ...supportedArchiveFeatures(capabilities) }
 }
 
 function supportedArchiveFeatures(capabilities: BlindServiceCapabilities) {
@@ -84,26 +77,4 @@ function supportedArchiveCoverageBatches(capabilities: BlindServiceCapabilities)
 function supportedArchiveCoverageAggregates(capabilities: BlindServiceCapabilities):
   { version: 1; maximumChildren: 8; maximumHeight: 31 } | undefined {
   return supportedArchiveCapability(capabilities, "archiveCoverageAggregates", { version: 1, maximumChildren: 8, maximumHeight: 31 })
-}
-
-function supportedBlobCoverage(capabilities: BlindServiceCapabilities): { version: 1; maximumObjects: 33 } | undefined {
-  if (!Object.hasOwn(capabilities, "blobCoverage")) return undefined
-  const value = capabilities.blobCoverage
-  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 2 ||
-    !Object.hasOwn(value, "version") || !Object.hasOwn(value, "maximumObjects") ||
-    (value as { version?: unknown }).version !== 1 || (value as { maximumObjects?: unknown }).maximumObjects !== 33) {
-    throw new Error("Rusty blob coverage protocol upgrade required")
-  }
-  return { version: 1, maximumObjects: 33 }
-}
-
-function supportedWriterPolicy(capabilities: BlindServiceCapabilities): { version: 1; maximumWriterVersion: 2 } | undefined {
-  if (!Object.hasOwn(capabilities, "writerPolicy")) return undefined
-  const value = capabilities.writerPolicy
-  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 2 ||
-    !Object.hasOwn(value, "version") || !Object.hasOwn(value, "maximumWriterVersion") ||
-    (value as { version?: unknown }).version !== 1 || (value as { maximumWriterVersion?: unknown }).maximumWriterVersion !== 2) {
-    throw new Error("Rusty writer policy upgrade required")
-  }
-  return { version: 1, maximumWriterVersion: 2 }
 }

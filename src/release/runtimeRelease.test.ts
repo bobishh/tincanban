@@ -12,7 +12,7 @@ it("Given a newer incompatible cohort, when this tab observes it, then retain da
   applyReleaseObservation(cohort(3), "a".repeat(40))
   expect(releaseState.value.status).toBe("upgrade-required")
   expect(() => assertClientReleaseWritable("workspace-changes")).toThrow(/update|required/i)
-  expect(() => assertClientReleaseWritable("blob-request")).not.toThrow()
+  expect(() => assertClientReleaseWritable("blob-range-request")).not.toThrow()
 })
 it("Given newer assets with the same reader contract, when the tab checks release state, then offer reload without claiming this device upgraded", () => {
   applyReleaseObservation(cohort(), "a".repeat(40))

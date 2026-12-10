@@ -1,9 +1,9 @@
 import * as Automerge from "@automerge/automerge/slim"
-import { canonicalizeJson, publicKeyId, sha256Base64Url, type LocalProfile } from "../domain/identity"
+import { canonicalizeJson, sha256Base64Url, type LocalProfile } from "../domain/identity"
 import { signingEvidence, signWithContext } from "../domain/signingContext"
 import type { WorkspaceDocumentV2, WorkspaceGrant, DeviceCertificate } from "../domain/model"
 import { defaultProofStore } from "../domain/proofs"
-import { peerStore, type WorkspaceAuthorityRecord, type WorkspaceMeshCredential } from "./peerStore"
+import { peerStore, type WorkspaceAuthorityRecord } from "./peerStore"
 import { type WorkspaceAuthority, type WorkspaceDeviceRevocation, type WorkspaceOwnershipTransfer,
   type WorkspaceSuccessionClaim } from "./meshRecords"
 import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
@@ -11,6 +11,7 @@ import { mergeAuthorizationRecords, putRecords, records, recordsForExport, type 
 import { receivedHistoryBasisIdentity } from "../product-replica/receivedHistoryBasisIdentity"
 import type { IncomingAuthorizationBundle, WorkspaceAdmissionBase, WorkspaceAdmissionResult, WorkspaceWriteAuthorityEvidence } from "../product-replica"
 import type { StoredCausalEvidence } from "../storageJournal"
+import type { prepareRemoteCausalSource } from "./workspaceCausalSource"
 import { defaultStorage } from "../storage"
 import { meshTrace } from "./meshTrace"
 import { admissionInputHash, hasOnlyStoredAdmissionProofs, matchesAdmissionCheckpoint,
@@ -20,53 +21,11 @@ import type { WorkspaceRole } from "../domain/permissions"
 import { authorityValidationFingerprint, canonicalAuthorityJson, normalizeAuthorityDepartures, normalizeCertificateSets } from "./authorityFingerprint"
 import type { WorkspaceSigningContextFactory } from "./workspaceSigning"
 import type { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
+import { readWorkspaceSigningAuthority, type StoredWorkspaceAuthority } from "./workspaceSigningAuthority"
+export { readWorkspaceSigningAuthority, workspaceAuthorityIsInvalid } from "./workspaceSigningAuthority"
 export type { WorkspaceSigningContextFactory } from "./workspaceSigning"
 export class WorkspaceChangeRejected extends Error {
   constructor(message: string) { super(message); this.name = "WorkspaceChangeRejected" }
-}
-
-type StoredWorkspaceAuthority = WorkspaceMeshCredential | WorkspaceAuthorityRecord
-
-async function storedWorkspaceAuthority(workspaceId: string): Promise<{ authority: StoredWorkspaceAuthority | null; invalid: boolean }> {
-  try {
-    // Active transport credentials are replaceable connection state. Durable
-    // authority records are the authorization source of truth, including
-    // historical owner keys needed to validate an older legitimate grant.
-    const authority = await peerStore.getWorkspaceAuthority(workspaceId)
-    if (authority) return validateStoredAuthority(authority)
-    return validateStoredAuthority(await peerStore.getWorkspaceCredential(workspaceId))
-  } catch {
-    return { authority: null, invalid: typeof indexedDB !== "undefined" }
-  }
-}
-
-export { storedWorkspaceAuthority as readWorkspaceSigningAuthority }
-
-/** Invalid durable authority is a read-only state, not permission to replay raw history. */
-export async function workspaceAuthorityIsInvalid(workspaceId: string): Promise<boolean> {
-  return (await storedWorkspaceAuthority(workspaceId)).invalid
-}
-
-async function validateStoredAuthority(authority: StoredWorkspaceAuthority | null): Promise<{ authority: StoredWorkspaceAuthority | null; invalid: boolean }> {
-  if (!authority) return { authority: null, invalid: false }
-  // Never treat historical keys as a repair path for a malformed current
-  // authority. That would let a locally forged owner record retain editor
-  // privileges through an older, valid owner grant.
-  try {
-    if (await publicKeyId(authority.ownerPublicKey) !== authority.ownerPersonId)
-      return { authority: null, invalid: true }
-    const scope = (authority as StoredWorkspaceAuthority & { scopeAuthoritySnapshot?: unknown }).scopeAuthoritySnapshot
-    if (scope) {
-      const validated = meshRustRuntime().state.validateScopeAuthority(scope, Date.now()) as {
-        scopeId: string; controller: { personId: string; publicKey: string }
-      }
-      if (validated.scopeId !== authority.workspaceId || validated.controller.personId !== authority.ownerPersonId ||
-        validated.controller.publicKey !== authority.ownerPublicKey) return { authority: null, invalid: true }
-    }
-  } catch {
-    return { authority: null, invalid: true }
-  }
-  return { authority, invalid: false }
 }
 
 function uniqueCertificates(profile: Pick<LocalProfile, "certificate" | "identity">, certificates: DeviceCertificate[]) {
@@ -117,10 +76,10 @@ type Authorization = WorkspaceChangeAuthorization
 type AccessProfile = Pick<LocalProfile, "identity" | "device" | "certificate">
 
 export async function workspaceRole(doc: WorkspaceDocumentV2, profile: AccessProfile,
-  currentAuthority?: Awaited<ReturnType<typeof storedWorkspaceAuthority>>): Promise<WorkspaceRole> {
+  currentAuthority?: Awaited<ReturnType<typeof readWorkspaceSigningAuthority>>): Promise<WorkspaceRole> {
   // Signing already read and validated this exact authority within the same guard.
   // Role policy still checks live evidence and its post-await authority fingerprint.
-  const stored = currentAuthority ?? await storedWorkspaceAuthority(doc.id)
+  const stored = currentAuthority ?? await readWorkspaceSigningAuthority(doc.id)
   if (stored.invalid) {
     traceWorkspaceAccess(doc, profile, stored.authority, "visitor", "invalid")
     return "visitor"
@@ -162,7 +121,7 @@ function traceWorkspaceAccess(doc: WorkspaceDocumentV2, profile: AccessProfile, 
 /** Immutable grant identity embedded in each newly authored editor change. */
 export async function localChangeAuthorityGrantHash(workspaceId: string, personId: string, allowVisitorProfile = false): Promise<string | undefined> {
   if (typeof indexedDB === "undefined") return undefined
-  const stored = await storedWorkspaceAuthority(workspaceId)
+  const stored = await readWorkspaceSigningAuthority(workspaceId)
   const authority = stored.authority
   if (stored.invalid) throw new Error("Workspace authority is unavailable")
   if (!authority) throw new Error("Workspace authority is unavailable")
@@ -184,7 +143,7 @@ async function decideWorkspaceRole(doc: WorkspaceDocumentV2, profile: AccessProf
     deviceRevocations?: WorkspaceDeviceRevocation[]
     departures?: Array<{ record: unknown; authority: WorkspaceAuthority }>
   } | undefined
-  const localCertificates = uniqueCertificates(profile, await defaultProofStore.listCertificates().catch(() => []))
+  const localCertificates = await readAccessCertificates(profile)
   const role = await (await import("./workspaceAccess")).decideAccess(doc as Automerge.Doc<WorkspaceDocumentV2>, {
     snapshot: {
       workspaceId: doc.id, genesisOwner, genesisEpoch: 1,
@@ -206,20 +165,25 @@ async function decideWorkspaceRole(doc: WorkspaceDocumentV2, profile: AccessProf
   return role
 }
 
+async function readAccessCertificates(profile: AccessProfile) {
+  const signer = typeof window === "undefined" ? profile.certificate : undefined
+  return uniqueCertificates(profile, await defaultProofStore.listCertificates(signer).catch(() => []))
+}
+
 async function assertCurrentAccessAuthority(workspaceId: string, authority: StoredWorkspaceAuthority) {
   if (typeof indexedDB === "undefined") return
-  if (authorityValidationFingerprint((await storedWorkspaceAuthority(workspaceId)).authority) !== authorityValidationFingerprint(authority))
+  if (authorityValidationFingerprint((await readWorkspaceSigningAuthority(workspaceId)).authority) !== authorityValidationFingerprint(authority))
     throw new Error("Workspace authority changed during access validation. Retry.")
 }
 
 export async function effectiveWorkspaceOwner(workspaceId: string, genesisOwnerPersonId: string) {
   if (typeof indexedDB === "undefined") return genesisOwnerPersonId
-  return (await storedWorkspaceAuthority(workspaceId)).authority?.ownerPersonId ?? genesisOwnerPersonId
+  return (await readWorkspaceSigningAuthority(workspaceId)).authority?.ownerPersonId ?? genesisOwnerPersonId
 }
 
 export async function workspaceWritesBlocked(workspaceId: string) {
   if (typeof indexedDB === "undefined") return false
-  const stored = await storedWorkspaceAuthority(workspaceId)
+  const stored = await readWorkspaceSigningAuthority(workspaceId)
   if (stored.invalid) throw new Error("Workspace authority could not be verified")
   return Boolean(stored.authority && meshRustRuntime().state.hasAuthorityConflict(stored.authority))
 }
@@ -235,7 +199,7 @@ export async function prepareLocalChangeAuthorizations(doc: Automerge.Doc<Worksp
   signingContext?: WorkspaceSigningContextFactory, accessBasis?: Automerge.Doc<WorkspaceDocumentV2>) {
   profile = capturedWorkspaceSigner(profile)
   hashes = hashes.slice()
-  const credential = typeof indexedDB === "undefined" ? undefined : (await storedWorkspaceAuthority(doc.id)).authority
+  const credential = typeof indexedDB === "undefined" ? undefined : (await readWorkspaceSigningAuthority(doc.id)).authority
   if (typeof indexedDB !== "undefined" && !credential) throw new Error("Workspace authority is unavailable. Import this board as a new board.")
   const ownerPersonId = credential?.ownerPersonId ?? doc.ownerPersonId
   const { context, requireCurrent } = await resolveWorkspaceSigningContext(signingAccessDocument(doc, hashes, accessBasis), profile,
@@ -278,7 +242,7 @@ async function resolveWorkspaceSigningContext(doc: Automerge.Doc<WorkspaceDocume
   scopeField: string, factory?: WorkspaceSigningContextFactory) {
   const { workspaceSigningContext } = await import("./workspaceSigning")
   return workspaceSigningContext(doc, profile, purpose, scopeField, factory, {
-    readAuthority: () => storedWorkspaceAuthority(doc.id),
+    readAuthority: () => readWorkspaceSigningAuthority(doc.id),
     authorityFingerprint: authorityValidationFingerprint,
     workspaceRole: (target, signer) => workspaceRole(target, signer),
   })
@@ -312,16 +276,20 @@ export async function exportAuthorizationBundle(bytes: Uint8Array, knownProfile?
   return exportDocumentAuthorizationBundle(document, knownProfile)
 }
 
-export async function exportDocumentAuthorizationBundle(doc: Pick<WorkspaceDocumentV2, "id" | "ownerPersonId">, knownProfile?: LocalProfile): Promise<{
+export async function exportDocumentAuthorizationBundle(doc: Pick<WorkspaceDocumentV2, "id" | "ownerPersonId">,
+  knownProfile?: Pick<LocalProfile, "identity" | "certificate">): Promise<{
   version: 1; records: WorkspaceChangeAuthorization[]; authority: WorkspaceWriteAuthorityEvidence
 }> {
   const { authority: evidence } = await localWorkspaceAdmissionAuthority(doc, knownProfile)
-  return { version: 1, records: await recordsForExport(doc.id), authority: evidence }
+  const { readWorkspaceEngineAuthorizations } = await import("./workspaceEngineCheckpoint")
+  const retained = await readWorkspaceEngineAuthorizations(doc.id, evidence.currentOwner)
+  return { version: 1, records: retained ?? await recordsForExport(doc.id), authority: evidence }
 }
 
 /** Current authority only; ordinary local commands never export historical proofs. */
-export async function localWorkspaceAdmissionAuthority(doc: Pick<WorkspaceDocumentV2, "id" | "ownerPersonId">, knownProfile?: LocalProfile) {
-  const stored = await storedWorkspaceAuthority(doc.id)
+export async function localWorkspaceAdmissionAuthority(doc: Pick<WorkspaceDocumentV2, "id" | "ownerPersonId">,
+  knownProfile?: Pick<LocalProfile, "identity" | "certificate">) {
+  const stored = await readWorkspaceSigningAuthority(doc.id)
   if (stored.invalid) throw new Error("Workspace authority could not be verified")
   let authority = stored.authority
   if (!authority && typeof indexedDB === "undefined" && knownProfile?.identity.personId === doc.ownerPersonId) {
@@ -339,7 +307,8 @@ export async function localWorkspaceAdmissionAuthority(doc: Pick<WorkspaceDocume
   const credential = stored.authority
   if (credential && meshRustRuntime().state.hasAuthorityConflict(credential)) throw new Error("Workspace writes paused: conflicting ownership records")
   const credentialFingerprint = authorityValidationFingerprint(credential)
-  return { authority: evidence, credentialFingerprint, fingerprint: canonicalAuthorityJson({ authority: evidence, credential: credentialFingerprint }) }
+  return { authority: evidence, archiveAuthority: credential?.scopeAuthoritySnapshot, credentialFingerprint,
+    fingerprint: canonicalAuthorityJson({ authority: evidence, credential: credentialFingerprint }) }
 }
 
 function workspaceWriteAuthorityEvidence(doc: Pick<WorkspaceDocumentV2, "id" | "ownerPersonId">, authority: StoredWorkspaceAuthority | null): WorkspaceWriteAuthorityEvidence | undefined {
@@ -376,7 +345,7 @@ function assertSupportedAuthorityCatalog(catalog: { breakGlassClaims?: unknown[]
 }
 
 async function incomingCredential(workspaceId: string): Promise<StoredWorkspaceAuthority | null> {
-  try { return (await storedWorkspaceAuthority(workspaceId)).authority } catch (error) {
+  try { return (await readWorkspaceSigningAuthority(workspaceId)).authority } catch (error) {
     if (typeof indexedDB === "undefined" && /IndexedDB is not available/i.test(error instanceof Error ? error.message : String(error))) return null
     throw error
   }
@@ -415,26 +384,40 @@ export async function evaluateIncomingWorkspaceAdmission(local: Automerge.Doc<Wo
   return evaluateReceivedWorkspace(local, remote, context, () => incomingCredential(remote.id), receivedBasis, storedEvidence, localBase)
 }
 
-/** Admit a board that has no local history. Callers check absence within the storage transaction. */
+/** Verify a signed import against the receiver's current authority, if a local board exists. */
 export async function importIncomingWorkspaceHistory(remote: Automerge.Doc<WorkspaceDocumentV2>, raw: unknown,
-  receivedBasis?: WasmVerifiedReceivedHistoryBaseline) {
+  receivedBasis?: WasmVerifiedReceivedHistoryBaseline,
+  localImport?: { doc: Automerge.Doc<WorkspaceDocumentV2>; prior: Authorization[] }) {
   const [{ importReceivedWorkspace }, context] = await Promise.all([import("./workspaceAdmissionReuse"),
-    workspaceAdmissionContext(remote, raw, [], false, undefined, receivedBasis)])
-  return importReceivedWorkspace(undefined, remote, context, () => incomingCredential(remote.id), receivedBasis)
+    workspaceAdmissionContext(localImport?.doc ?? remote, raw, localImport?.prior ?? [], Boolean(localImport), undefined, receivedBasis)])
+  return importReceivedWorkspace(localImport?.doc, remote, context, () => incomingCredential(remote.id), receivedBasis)
 }
 
 /** Reclassify saved raw evidence without opening its full document in the UI. */
 export async function recoverStoredWorkspaceAdmission(workspaceId: string, bytes: Uint8Array, raw: unknown,
   priorEvidenceRecords: Authorization[], receivedBasis?: WasmVerifiedReceivedHistoryBaseline, evidence?: StoredCausalEvidence,
   localBase?: WorkspaceAdmissionBase & { credentialFingerprint: string }) {
-  const [{ admitStoredWorkspaceEvidence }, { inspectDocument }] = await Promise.all([
-    import("./workspaceAdmissionReuse"), import("./workspaceDocumentWorkerClient"),
-  ])
+  const { inspectDocument } = await import("./workspaceDocumentWorkerClient")
   const document = await inspectDocument({ kind: "stored-admission-metadata", bytes })
   if (document.id !== workspaceId) throw new Error("Stored evidence belongs to a different workspace")
+  return admitPreparedHistory({ ...document, rawBytes: bytes }, raw, priorEvidenceRecords, receivedBasis, evidence, localBase)
+}
+
+/** The worker-prepared union must extend an already verified admission frontier. */
+export function evaluatePreparedWorkspaceAdmission(source: ReturnType<typeof prepareRemoteCausalSource>, raw: unknown,
+  priorEvidenceRecords: Authorization[], receivedBasis?: WasmVerifiedReceivedHistoryBaseline, evidence?: StoredCausalEvidence,
+  localBase?: WorkspaceAdmissionBase & { credentialFingerprint: string }) {
+  return admitPreparedHistory(source, raw, priorEvidenceRecords, receivedBasis, evidence, localBase)
+}
+
+async function admitPreparedHistory(
+  document: Omit<ReturnType<typeof prepareRemoteCausalSource>, "incomingHashes"> & { incomingHashes?: string[] },
+  raw: unknown, priorEvidenceRecords: Authorization[], receivedBasis?: WasmVerifiedReceivedHistoryBaseline, evidence?: StoredCausalEvidence,
+  localBase?: WorkspaceAdmissionBase & { credentialFingerprint: string }) {
+  const { admitStoredWorkspaceEvidence } = await import("./workspaceAdmissionReuse")
   const context = await workspaceAdmissionContext(document, raw, priorEvidenceRecords, true, undefined, receivedBasis)
-  return admitStoredWorkspaceEvidence(workspaceId, bytes, document.heads, context, () => incomingCredential(workspaceId),
-    receivedBasis, evidence, localBase)
+  return admitStoredWorkspaceEvidence(document.id, document.rawBytes, document.heads,
+    context, () => incomingCredential(document.id), receivedBasis, evidence, localBase, document.incomingHashes)
 }
 
 /**

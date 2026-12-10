@@ -4,7 +4,7 @@ import type { AttachmentLocator } from "../product-replica"
 
 const locator = (blobByte: string, transferId: string, manifestByte: string): AttachmentLocator => ({
   version: 1,
-  blobId: `sha256:${blobByte.repeat(43)}`,
+  blobId: `blake3:${blobByte.toLowerCase().repeat(64)}`,
   transferId,
   manifestId: manifestByte.repeat(43),
 })
@@ -26,7 +26,7 @@ describe("private attachment locator index", () => {
 
   it("sorts mixed-case IDs by ordinal value without locale-sensitive comparison", () => {
     const lower = locator("a", "transfer-a", "C")
-    const upper = locator("A", "transfer-a", "C")
+    const upper = locator("a", "Transfer-a", "C")
     const localeCompare = vi.spyOn(String.prototype, "localeCompare").mockImplementation(() => {
       throw new Error("Locale comparison must not be used")
     })
@@ -39,10 +39,10 @@ describe("private attachment locator index", () => {
 
   it.each([
     [{ version: 1, blobId: "https://example.test/file", transferId: "x", manifestId: "A".repeat(43) }],
-    [{ version: 2, blobId: `sha256:${"A".repeat(43)}`, transferId: "x", manifestId: "A".repeat(43) }],
-    [{ version: 1, blobId: `sha256:${"A".repeat(43)}`, transferId: "x", manifestId: "not-base64url" }],
-    [{ version: 1, blobId: `sha256:${"A".repeat(43)}`, transferId: "bad id", manifestId: "A".repeat(43) }],
-    [{ version: 1, blobId: `sha256:${"A".repeat(43)}`, transferId: "x", manifestId: "A".repeat(43), name: "private.pdf" }],
+    [{ version: 2, blobId: `blake3:${"a".repeat(64)}`, transferId: "x", manifestId: "A".repeat(43) }],
+    [{ version: 1, blobId: `blake3:${"a".repeat(64)}`, transferId: "x", manifestId: "not-base64url" }],
+    [{ version: 1, blobId: `blake3:${"a".repeat(64)}`, transferId: "bad id", manifestId: "A".repeat(43) }],
+    [{ version: 1, blobId: `blake3:${"a".repeat(64)}`, transferId: "x", manifestId: "A".repeat(43), name: "private.pdf" }],
   ])("rejects malformed or extra locator fields: %j", value => {
     expect(() => parseAttachmentLocators(value)).toThrow()
   })

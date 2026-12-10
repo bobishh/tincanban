@@ -69,7 +69,7 @@ export abstract class DurableMeshCredentials extends DurableMeshBase {
   abstract probeWorkspaceConnection(envelope: MeshWorkspaceEnvelope, profile: LocalProfile, grant?: WorkspaceGrant): Promise<boolean>
   abstract recoverWorkspaceAuthority(workspaceId: string, snapshots: unknown[]): Promise<void>
   private readonly ownerWorkspaceOffers = new Map<string, Promise<void>>()
-  protected abstract mergeDepartures(credential: WorkspaceMeshCredential, records: WorkspaceDeparture[], disconnect?: boolean): Promise<void>
+  protected abstract mergeDepartures(credential: WorkspaceMeshCredential, records: WorkspaceDeparture[]): Promise<void>
   protected abstract mergeDeviceRevocations(credential: WorkspaceMeshCredential, records: WorkspaceDeviceRevocation[]): Promise<void>
 
   protected abstract refreshOwnBundle(credential: WorkspaceMeshCredential, profile: LocalProfile,
@@ -230,7 +230,7 @@ export abstract class DurableMeshCredentials extends DurableMeshBase {
       if (!readAuthorization) throw new Error("Signed board authorization proof is unavailable.")
       const authorization = await readAuthorization(document, workspaceId)
       scopes.push({ workspaceId, document: toBase64Url(document),
-        authorizationBundle: exportWorkspaceProofs(document, authorization) })
+        authorizationBundle: await exportWorkspaceProofs(document, authorization) })
     }
     return scopes
   }
@@ -267,7 +267,7 @@ export abstract class DurableMeshCredentials extends DurableMeshBase {
       if (!readAuthorization) throw new Error("Signed board authorization proof is unavailable.")
       const authorization = await readAuthorization(document, workspaceId)
       scopes.push({ workspaceId, document: toBase64Url(document),
-        authorizationBundle: exportWorkspaceProofs(document, authorization), grant: latest[0]! })
+        authorizationBundle: await exportWorkspaceProofs(document, authorization), grant: latest[0]! })
     }
     return scopes
   }

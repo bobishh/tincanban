@@ -1,5 +1,5 @@
 import { expect, it } from "vitest"
-import { createBlobDescriptorFromId, verifyBlobBytes } from "@meta-uber/mesh-blob"
+import { createBlobDescriptor, verifyBlobBytes } from "@meta-uber/mesh-blob"
 import { canonicalizeJson, fromBase64Url, sha256Base64Url, toBase64Url } from "../domain/identity"
 import type { HistoryRecoveryEvidencePart, HistoryRecoveryRecord } from "./historyRecoveryArchive"
 import { decodeWorkspaceRecoveryEvidence } from "./workspaceHistoryRecoveryDecode"
@@ -138,15 +138,15 @@ it("Given metadata row IDs and evidence categories bound to another workspace or
 
 it("Given private attachment metadata and bytes, when decoding, then verify blob identity before returning attachments", async () => {
   const bytes = encoder.encode("restored attachment bytes")
-  const blobId = `sha256:${await sha256Base64Url(bytes)}`
-  const descriptor = createBlobDescriptorFromId(blobId, bytes.length, "notes.txt", "text/plain")
+  const descriptor = await createBlobDescriptor(bytes, "notes.txt", "text/plain")
+  const { blobId } = descriptor
   const metadata = evidence("attachment-metadata", blobId, encoder.encode(canonicalizeJson({ descriptor })))
   const data = evidence("attachment-bytes", blobId, bytes)
   const decoded = await decodeWorkspaceRecoveryEvidence([...metadata, ...data], workspaceId)
   expect(decoded.attachments).toHaveLength(1)
   await expect(verifyBlobBytes(descriptor, decoded.attachments[0]!.bytes)).resolves.toEqual(bytes)
   const changed = new Uint8Array(decoded.attachments[0]!.bytes); changed[0] ^= 1
-  await expect(verifyBlobBytes(descriptor, changed)).rejects.toThrow(/content|hash/i)
+  await expect(verifyBlobBytes(descriptor, changed)).rejects.toThrow(/content|digest|hash/i)
 })
 
 it("Given auxiliary private state, when decoding, then keep it detached from journal writes and reject inconsistent fragment order", async () => {

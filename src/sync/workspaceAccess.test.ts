@@ -171,3 +171,28 @@ it("Given an open browser document with unchanged authority, When resolving acce
   expect(messages).toHaveLength(1)
   Automerge.free(doc)
 })
+
+it("Given signed ownership history, when loading its control graph fails, then retry the same frontier before checking access", async () => {
+  const doc = Automerge.from<WorkspaceDocumentV2>(createWorkspaceDoc(crypto.randomUUID(), "Transfer access", "owner", "blank"))
+  const heads = Automerge.getHeads(doc).sort()
+  const snapshot = { workspaceId: doc.id, ownershipTransfers: [{ payload: { workspaceHeads: heads } }] }
+  const policy = vi.spyOn(await import("./workspaceAdmissionClient"), "runWorkspaceAccess").mockResolvedValue("owner")
+  const requests: unknown[] = []
+  vi.stubGlobal("window", {})
+  vi.stubGlobal("Worker", class {
+    onmessage?: (event: { data: unknown }) => void
+    postMessage({ id, request }: { id: number; request: unknown }) {
+      requests.push(request)
+      if (requests.length === 1) throw new Error("Control graph worker stopped")
+      queueMicrotask(() => this.onmessage?.({ data: { id, result: { accessControlGraph: { [heads[0]!]: [] } } } }))
+    }
+    terminate() {}
+  })
+  try {
+    await expect(decideAccess(doc, { snapshot })).rejects.toThrow("Control graph worker stopped")
+    expect(policy).not.toHaveBeenCalled()
+    await expect(decideAccess(doc, { snapshot })).resolves.toBe("owner")
+    expect(requests).toEqual(Array(2).fill({ kind: "stored-access-control-graph", workspaceId: doc.id, heads, snapshot }))
+    expect(policy).toHaveBeenCalledExactlyOnceWith({ snapshot: { ...snapshot, document: [] }, controlGraph: { [heads[0]!]: [] } }, false)
+  } finally { Automerge.free(doc) }
+})

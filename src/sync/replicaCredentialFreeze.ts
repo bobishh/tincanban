@@ -2,12 +2,12 @@ import { captureIdentityProfile } from "../domain/identity"
 import { canonicalizeJson, type LocalProfile } from "../domain/identity"
 import { compareAndSwapLocal, readLocal } from "../localDb"
 import { withLocalStateWriteLock } from "../localStateLock"
-import type { PrivateReplicaConfig } from "./blindReplication"
+import type { PrivateReplicaConfig } from "../product-replica/config"
 import { rustyOrigin as blindOrigin } from "@meta-uber/mesh-replication/rusty-replica"
 import { encodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
 import { rotateReplicaContentKeys } from "./replicaContentKeys"
 import { exportPrivateReplicaState, getPrivateReplicaConfigurations, getPrivateReplicaConflictSummaries,
-  planPrivateReplicaImport, privateReplicaBinding, privateReplicaStateStorageKey, readReplicaWriterUpgrade } from "./privateReplicaRepository"
+  planPrivateReplicaImport, privateReplicaBinding, privateReplicaStateStorageKey } from "./privateReplicaRepository"
 import { replicaCredentialFreezeKey, readReplicaCredentialFreeze, parseReplicaCredentialFreeze as parseFreeze, type ReplicaCredentialFreeze } from "./replicaCredentialFreezeState"
 export { replicaCredentialFreezeKey, parseReplicaCredentialFreeze, readReplicaCredentialFreeze,
   assertReplicaCredentialsUnfrozen, replicaCredentialOriginCondition, replicaCredentialFreezeCondition,
@@ -53,9 +53,6 @@ export async function prepareReplicaCredentialFreeze(profile: LocalProfile, orig
     }
     if (!configurations.length || configurations.some(config => config.servicePublicKey !== servicePublicKey || config.removalPending)) {
       throw new Error("Current pinned Rusty connections are required before credential transition")
-    }
-    for (const config of configurations) {
-      if (config.purpose !== "identity" && await readReplicaWriterUpgrade(personId, config)) throw new Error("Finish the pending writer policy transition first")
     }
     const bindings = (configs: readonly PrivateReplicaConfig[]) => configs.map(config => privateReplicaBinding(personId, config)).sort()
     const preparedBindings = bindings(configurations)

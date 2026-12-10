@@ -1,5 +1,5 @@
 import { withLocalStateWriteLock } from "../localStateLock"
-import type { PrivateReplicaConfig } from "./blindReplication"
+import type { PrivateReplicaConfig } from "../product-replica/config"
 
 /** Own a complete cursor/outbox operation across clients and tabs, independently of storage transactions. */
 export function withPrivateReplicaOperation<T>(owner: string, config: Pick<PrivateReplicaConfig, "origin" | "scopeId">,

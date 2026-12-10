@@ -6,10 +6,14 @@ export type { MeshTraceEvent, MeshTraceLevel }
 
 let verboseConsoleLogging = typeof window !== "undefined" &&
   new URLSearchParams(window.location.search).get("syncTrace") === "1"
-const traceBuffer = new MeshTraceBuffer("tincanban.mesh", 500, {
-  info: line => { if (verboseConsoleLogging) console.info(line) },
-  warn: (line: string) => writeConsoleWarning(line),
-})
+let traceBuffer: MeshTraceBuffer | undefined
+
+function getTraceBuffer() {
+  return traceBuffer ??= new MeshTraceBuffer("tincanban.mesh", 500, {
+    info: line => { if (verboseConsoleLogging) console.info(line) },
+    warn: writeConsoleWarning,
+  })
+}
 const automaticLifecycle = new Set(["node.started", "credential.prepared", "session.started", "session.closed", "session.recovery.started"])
 const incidentWindowMs = 60_000
 const maxIncidentsPerWindow = 120
@@ -68,7 +72,7 @@ export function setMeshTraceVerboseLogging(enabled: boolean) {
 }
 
 export function meshTrace(event: string, detail: Record<string, unknown> = {}, level: MeshTraceLevel = "info", error?: unknown) {
-  traceBuffer.trace(event, detail, level)
+  getTraceBuffer().trace(event, detail, level)
   if (typeof window === "undefined") return
   if (!telemetryConfig().enabled) { resetIncidentBudget(); return }
   const automatic = level === "warn" || automaticLifecycle.has(event)
@@ -84,11 +88,11 @@ export function meshTrace(event: string, detail: Record<string, unknown> = {}, l
 }
 
 export function meshTraceSnapshot(): MeshTraceEvent[] {
-  return traceBuffer.snapshot()
+  return getTraceBuffer().snapshot()
 }
 
 export function clearMeshTrace() {
-  traceBuffer.clear()
+  traceBuffer?.clear()
   resetIncidentBudget()
   consoleWindowStart = undefined
   consoleWarningCount = 0

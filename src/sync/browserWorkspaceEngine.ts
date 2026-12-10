@@ -1,0 +1,264 @@
+import { BrowserWorkspaceRuntime, type BrowserWorkspaceOptions, type WorkspaceCheckpointProjection, type WorkspaceCheckpointStore } from "@meta-uber/mesh-workspace"
+import type { WorkspaceDocumentV2 } from "../domain/model"
+import type { LocalProfile } from "../domain/identity"
+import { canonicalizeJson } from "../domain/identityCrypto"
+import { readStoredAttachmentRange, writeStoredAttachmentStream } from "../attachments"
+import { checkStorageFailureHook } from "../storage"
+import { withWorkspaceMutation } from "../workspaceMutation"
+import { openWorkspaceJournal, requestResult, transactionDone, type StoredWorkspaceRevision,
+  type StoredWorkspaceSnapshot, type WorkspaceEngineCheckpoint } from "../storageJournal"
+import { evaluateWorkspace } from "../vendor/browser-policy/tincanban_browser_policy.js"
+import { refreshWorkspaceEngineAuthority } from "./workspaceEngineJournal"
+import type { WorkspaceEngineConfiguration } from "./workspaceEngineCheckpoint"
+import { localWorkspaceAdmissionAuthority } from "./changeAuthorization"
+import { workspaceEngineHistoryRows } from "./workspaceEngineHistory"
+import { evaluateWorkspaceInWorker } from "./workspaceDocumentWorkerClient"
+
+type RuntimeInput = Pick<BrowserWorkspaceOptions<WorkspaceDocumentV2>, "workspace" | "connect" | "handshake" | "rusty" | "peerBlobs" | "onError"> & {
+  profile: LocalProfile
+  genesisOwner: string
+  assertActive(): void
+  notify(): void
+  mirror?: WorkspaceEngineConfiguration["mirror"]
+  archiveAuthority?: unknown
+  accessEpoch?: number
+  restore?: boolean
+}
+
+/** Network effects and local edits share the workspace revision in the browser journal. */
+export async function openBrowserWorkspaceEngine(input: RuntimeInput) {
+  const { workspace, assertActive, notify, connect, handshake, rusty, peerBlobs, onError } = input
+  const database = await openWorkspaceJournal()
+  const prepare = () => prepareCheckpoint(database, input)
+  const first = await withWorkspaceMutation(workspace, prepare)
+  if (!first?.workspaceEngine) return
+  assertActive()
+  const { configuration } = first.workspaceEngine
+  const storage: WorkspaceCheckpointStore = {
+    async read() {
+      assertActive()
+      const current = await withWorkspaceMutation(workspace, prepare)
+      assertActive()
+      if (!current?.workspaceEngine) {
+        throw new Error("Workspace engine configuration changed")
+      }
+      return { revision: current.revision, bytes: current.workspaceEngine.bytes, configuration: current.workspaceEngine.configuration }
+    },
+    compareAndSet(revision, bytes, projection) {
+      return withWorkspaceMutation(workspace, async () => {
+        assertActive()
+        if ((await prepare())?.revision !== revision) return false
+        return saveCheckpoint(database, workspace, revision, bytes, projection, assertActive)
+      })
+    },
+  }
+  assertActive()
+  return new BrowserWorkspaceRuntime<WorkspaceDocumentV2>({
+    workspace, config: JSON.parse(configuration), initialSnapshot: null,
+    policy: { evaluateWorkspace: rusty ? evaluateWorkspaceInWorker : evaluateWorkspace }, storage,
+    blobs: {
+      readRange: readStoredAttachmentRange,
+      putStream: (descriptor, source) => writeStoredAttachmentStream(descriptor, source, assertActive),
+    },
+    connect, handshake, rusty, peerBlobs, onError, onProjection: notify, pollPeersOnly: true, projectEditor: true,
+  })
+}
+
+async function saveCheckpoint(database: IDBDatabase, workspace: string, revision: string | number,
+  bytes: string, projection: WorkspaceCheckpointProjection | undefined, assertActive: () => void): Promise<boolean> {
+  const history = projection?.historyLineage ? workspaceEngineHistoryRows(workspace, projection.historyLineage) : []
+  const stores = projection ? ["revisions", "snapshots", "frontiers"] : ["revisions"]
+  if (history.length) stores.push("receivedBaselines", "historyProgress")
+  const transaction = database.transaction(stores, "readwrite", { durability: "strict" })
+  const done = transactionDone(transaction)
+  const revisions = transaction.objectStore("revisions")
+  try {
+    const row = await requestResult(revisions.get(workspace)) as StoredWorkspaceRevision | undefined
+    assertActive()
+    const current = row?.workspaceEngine
+    const matched = !!row && !!current && row.revision === revision
+    if (matched && current.bytes !== bytes) {
+      checkStorageFailureHook()
+      const next = { ...row, revision: crypto.randomUUID(), workspaceEngine: { ...current, bytes } }
+      if (projection) await saveProjection(transaction, next, projection, history, assertActive)
+      revisions.put(next)
+    }
+    await done
+    return matched
+  } catch (error) {
+    try { transaction.abort() } catch { /* Already aborted. */ }
+    await done.catch(() => undefined)
+    throw error
+  }
+}
+
+async function saveProjection(transaction: IDBTransaction, row: StoredWorkspaceRevision,
+  projection: WorkspaceCheckpointProjection, history: ReturnType<typeof workspaceEngineHistoryRows>, assertActive: () => void) {
+  const state = projection.state as Partial<WorkspaceDocumentV2> | null
+  const workspace = row.workspaceId
+  if (state?.id !== workspace || typeof state.title !== "string" || typeof state.ownerPersonId !== "string") return
+  const snapshots = transaction.objectStore("snapshots")
+  const previous = await requestResult(snapshots.get(workspace)) as StoredWorkspaceSnapshot | undefined
+  assertActive()
+  const head = history.at(-1)
+  if (head) {
+    const baselines = transaction.objectStore("receivedBaselines")
+    for (const archive of history) {
+      if (!await requestResult(baselines.getKey(archive.id))) baselines.add(archive)
+    }
+    assertActive()
+    if (head.baselineId !== previous?.receivedHistory?.baselineId) {
+      transaction.objectStore("historyProgress").put({ id: workspace, workspaceId: workspace,
+        baselineId: head.baselineId, admittedChanges: 0, encodedBytes: 0 })
+    }
+  }
+  const snapshot: StoredWorkspaceSnapshot = {
+    id: workspace, workspaceId: workspace, bytes: projection.bytes, heads: [...projection.heads].sort(),
+    title: state.title, archivedAt: state.archivedAt ?? null, ownerPersonId: state.ownerPersonId,
+    savedAt: new Date().toISOString(),
+    receivedHistory: head?.baselineId ? { baselineId: head.baselineId, excludedLocalChangeHashes: [] }
+      : previous?.receivedHistory,
+  }
+  snapshots.put(snapshot)
+  transaction.objectStore("frontiers").delete(workspace)
+  row.projectionOwner = state.ownerPersonId
+  row.startupAdmission = undefined
+  row.editorRevision = row.revision
+}
+
+export async function detachBrowserWorkspaceMirror(workspace: string, scope: string, assertActive: () => void): Promise<void> {
+  const database = await openWorkspaceJournal()
+  for (;;) {
+    assertActive()
+    const saved = await readRevision(database, workspace)
+    if (!saved?.workspaceEngine) return
+    const previous = JSON.parse(saved.workspaceEngine.configuration) as WorkspaceEngineConfiguration
+    if (previous.mirror?.scopeId !== scope) return
+    delete previous.mirror
+    const configuration = JSON.stringify(previous)
+    const result = JSON.parse(evaluateWorkspace(configuration, "null", saved.workspaceEngine.bytes,
+      '{"type":"dispatch","event":{"type":"mirrorDetached"}}', Date.now())) as { checkpoint: string; rejection?: string | null }
+    if (result.rejection) throw new Error(result.rejection)
+    const tx = database.transaction("revisions", "readwrite", { durability: "strict" })
+    const done = transactionDone(tx)
+    try {
+      const store = tx.objectStore("revisions")
+      const current = await requestResult(store.get(workspace)) as StoredWorkspaceRevision | undefined
+      assertActive()
+      if (current?.revision === saved.revision) {
+        store.put({ ...saved, revision: crypto.randomUUID(),
+          workspaceEngine: { ...saved.workspaceEngine, configuration, bytes: result.checkpoint } })
+        await done
+        return
+      }
+      await done
+    } catch (error) {
+      try { tx.abort() } catch { /* Already aborted. */ }
+      await done.catch(() => undefined)
+      throw error
+    }
+  }
+}
+
+async function prepareCheckpoint(database: IDBDatabase, input: RuntimeInput): Promise<StoredWorkspaceRevision | undefined> {
+  const { workspace, profile, genesisOwner, assertActive } = input
+  const first = await readRevision(database, workspace)
+  const checkpoint = first?.workspaceEngine
+  if (!first || !checkpoint) return input.restore ? openEmptyCheckpoint(database, input, first?.revision) : first
+  const refreshed = await refreshWorkspaceEngineAuthority({ id: workspace, ownerPersonId: genesisOwner }, profile, checkpoint, input.accessEpoch)
+  assertActive()
+  const nextCheckpoint = await prepareMirrorCheckpoint(refreshed?.checkpoint ?? checkpoint, input)
+  if (nextCheckpoint === checkpoint) return first
+  const tx = database.transaction("revisions", "readwrite", { durability: "strict" })
+  const done = transactionDone(tx)
+  try {
+    const store = tx.objectStore("revisions")
+    const current = await requestResult(store.get(workspace)) as StoredWorkspaceRevision | undefined
+    assertActive()
+    if (current?.revision !== first.revision) {
+      await done
+      return prepareCheckpoint(database, input)
+    }
+    const next = { ...current, revision: crypto.randomUUID(), workspaceEngine: nextCheckpoint }
+    store.put(next)
+    await done
+    input.notify()
+    return next
+  } catch (error) {
+    try { tx.abort() } catch { /* Already aborted. */ }
+    await done.catch(() => undefined)
+    throw error
+  }
+}
+
+async function prepareMirrorCheckpoint(checkpoint: WorkspaceEngineCheckpoint, { mirror, rusty, archiveAuthority }: RuntimeInput) {
+  if (!mirror) return checkpoint
+  const config = JSON.parse(checkpoint.configuration) as WorkspaceEngineConfiguration
+  const previous = config.mirror
+  if (canonicalizeJson(previous ?? null) === canonicalizeJson(mirror)) return checkpoint
+  if (previous) assertMirrorBinding(previous, mirror)
+  const configuration = JSON.stringify({ ...config, mirror, archiveAuthority: archiveAuthority ?? config.archiveAuthority })
+  const send = !!rusty?.access.writeToken
+  const event = previous && previous.keyEpoch < mirror.keyEpoch ? { type: "mirrorRekey", previousEpoch: previous.keyEpoch, send }
+    : !previous && send ? { type: "mirrorSnapshot" } : undefined
+  if (!event) return { ...checkpoint, configuration }
+  const result = JSON.parse(await evaluateWorkspaceInWorker(configuration, "null", checkpoint.bytes,
+    JSON.stringify({ type: "dispatch", event }), Date.now())) as { checkpoint: string; rejection?: string | null }
+  if (result.rejection) throw new Error(result.rejection)
+  return { ...checkpoint, configuration, bytes: result.checkpoint }
+}
+
+function assertMirrorBinding(previous: NonNullable<RuntimeInput["mirror"]>, mirror: NonNullable<RuntimeInput["mirror"]>) {
+  if (previous.scopeId !== mirror.scopeId || previous.keyEpoch > mirror.keyEpoch ||
+      previous.keyEpoch === mirror.keyEpoch && canonicalizeJson(previous.key) !== canonicalizeJson(mirror.key)) {
+    throw new Error("Workspace has a different Rusty scope or key")
+  }
+}
+
+async function openEmptyCheckpoint(database: IDBDatabase, input: RuntimeInput,
+  expectedRevision: string | undefined): Promise<StoredWorkspaceRevision | undefined> {
+  const { workspace, profile, genesisOwner, assertActive, mirror, archiveAuthority } = input
+  const { authority, archiveAuthority: localArchiveAuthority, fingerprint } =
+    await localWorkspaceAdmissionAuthority({ id: workspace, ownerPersonId: genesisOwner }, profile)
+  const { currentOwner, currentEpoch, ...controls } = authority
+  const configuration = JSON.stringify({ localPerson: profile.identity.personId, localDevice: profile.device.deviceId,
+    localAccessEpoch: input.accessEpoch ?? currentEpoch, mirror, archiveAuthority: archiveAuthority ?? localArchiveAuthority })
+  const empty = { ...controls, workspaceId: workspace, expectedCurrentOwner: currentOwner, document: [] }
+  const result = JSON.parse(evaluateWorkspace(configuration, JSON.stringify({ empty }), undefined,
+    '{"type":"inspect"}', Date.now())) as { checkpoint: string; rejection?: string | null }
+  if (result.rejection) throw new Error(result.rejection)
+  assertActive()
+  checkStorageFailureHook()
+  const tx = database.transaction(["revisions", "snapshots"], "readwrite", { durability: "strict" })
+  const done = transactionDone(tx)
+  try {
+    const revisions = tx.objectStore("revisions")
+    const current = await requestResult(revisions.get(workspace)) as StoredWorkspaceRevision | undefined
+    assertActive()
+    if (current?.workspaceEngine || current?.revision !== expectedRevision) {
+      await done
+      return prepareCheckpoint(database, input)
+    }
+    if (await requestResult(tx.objectStore("snapshots").getKey(workspace))) {
+      throw new Error("Workspace recovery requires a fresh local replica")
+    }
+    assertActive()
+    const row: StoredWorkspaceRevision = { ...current, id: workspace, workspaceId: workspace, revision: crypto.randomUUID(),
+      workspaceEngine: { authorityFingerprint: fingerprint, configuration, bytes: result.checkpoint } }
+    revisions.put(row)
+    await done
+    return row
+  } catch (error) {
+    try { tx.abort() } catch { /* Already aborted. */ }
+    await done.catch(() => undefined)
+    throw error
+  }
+}
+
+async function readRevision(database: IDBDatabase, workspace: string) {
+  const transaction = database.transaction("revisions")
+  const done = transactionDone(transaction)
+  const row = await requestResult(transaction.objectStore("revisions").get(workspace)) as StoredWorkspaceRevision | undefined
+  await done
+  return row
+}

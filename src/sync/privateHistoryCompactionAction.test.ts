@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest"
 import { defaultStorage } from "../storage"
 import { createHistoryCompactionAction } from "./privateHistoryCompactionAction"
 import { createReplicationState } from "./privateReplicationState"
-import type { BlindReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig } from "../product-replica/config"
 
 const archive = vi.hoisted(() => vi.fn())
 vi.mock("./peerHistoryCapture", () => ({ archiveWorkspaceHistoryLocally: archive }))

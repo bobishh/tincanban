@@ -13,7 +13,7 @@ import { verifyRustyManagementCapability, type RustyManagementCapability } from 
 
 type CheckpointAuthorization = { kind: "rusty-snapshot-checkpoint"; version: 1; serviceId: string; origin: string; scopeId: string;
   keyEpoch: number; policyRevision: number; expectedSequence: number; objectId: string; requestId: string; issuedAt: number; expiresAt: number;
-  managementRevision?: number; writerVersion?: 2 }
+  managementRevision?: number }
 export type BlindCheckpointRequest = { object: BlindObject; identity: PublicIdentity; deviceId: string; certificates: DeviceCertificate[];
   authorization: SignedEnvelope<CheckpointAuthorization>; managementCapability?: SignedEnvelope<RustyManagementCapability> }
 export type BlindCheckpointReceipt = SignedEnvelope<{ kind: "rusty-snapshot-checkpoint-receipt"; version: 1; serviceId: string;
@@ -28,7 +28,6 @@ export async function prepareBlindCheckpoint(access: BlindAccess, object: BlindO
   profile = captureIdentityProfile(profile)
   const service = await discoverBlindKeeper(access.origin)
   if (service.servicePublicKey !== access.servicePublicKey) throw new Error("Rusty checkpoint service pin changed")
-  const writerVersion = service.writerPolicy?.maximumWriterVersion === 2 ? 2 as const : undefined
   const binding = { origin: blindOrigin(access.origin), servicePublicKey: access.servicePublicKey, resourceKind: "scope" as const, resourceId: access.scopeId }
   if (service.scopeManagement === 1) {
     const status = await readRustyManagementStatus(binding, profile, guard)
@@ -39,14 +38,12 @@ export async function prepareBlindCheckpoint(access: BlindAccess, object: BlindO
   const issuedAt = Date.now()
   const context = await resolveLocalSigningContext(profile, "rusty-snapshot-checkpoint", {
     origin: blindOrigin(access.origin), scopeId: access.scopeId,
-    ...(writerVersion === undefined ? {} : { writerVersion }),
   }, { expiresAt: issuedAt + 120000, ensureCurrent: guard.ensureCurrent,
     currentAuthority: async () => `${await managementRevision()}/${await guard.currentAuthority?.() ?? ""}` })
   const payload: CheckpointAuthorization = { kind: "rusty-snapshot-checkpoint", version: 1,
     serviceId: await blindHash(decodeBlindBytes(access.servicePublicKey)), origin: blindOrigin(access.origin), scopeId: access.scopeId,
     keyEpoch: object.keyEpoch, policyRevision: access.policyRevision, expectedSequence, objectId: await blindObjectId(object),
     requestId: crypto.randomUUID(), issuedAt, expiresAt: issuedAt + 120000,
-    ...(writerVersion === undefined ? {} : { writerVersion }),
     ...(managementCapability ? { managementRevision: managementCapability.payload.revision } : {}) }
   return { object, identity: signingEvidence(context).identity, deviceId: context.deviceId, certificates: signingEvidence(context).certificates,
     authorization: await signWithContext(context, payload), ...(managementCapability ? { managementCapability } : {}) }

@@ -33,7 +33,10 @@ export type PeerHistoryObjectReader = {
   readDocument: (descriptor: PeerHistoryBaselineDescriptor, workspaceId: string) => Promise<Uint8Array>
   invitationScopeAuthority?: (workspaceId: string) => unknown
   authorizeHistoryAncestor?: (basis: WasmVerifiedReceivedHistoryBaseline) => Promise<void>
+  authorizeVerifiedHistoryAncestor?: (child: VerifiedHistoryAncestor) => Promise<void>
 }
+
+export type VerifiedHistoryAncestor = { workspaceId: string; baselineId: string; previousBaselineId: string; signedJson: Uint8Array }
 
 export function createPeerHistoryObjectReader(connection: SyncConnection, ensureCurrent: () => void | Promise<void>,
   admittedInvitationScopes?: ReadonlyMap<string, unknown>): PeerHistoryObjectReader {

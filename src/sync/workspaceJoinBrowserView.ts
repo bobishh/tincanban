@@ -1,10 +1,17 @@
 import { offlineRetryDelay } from "./offlineRetry"
-import type { ScopedInvitation } from "@meta-uber/mesh-pairing"
+import { parseInvitation, type ScopedInvitation } from "@meta-uber/mesh-pairing"
 import { userMessage, type DeviceSyncState } from "./deviceSyncState"
 import { record } from "./telemetry"
 import type { connectWorkspaceJoin as ConnectWorkspaceJoin } from "./workspaceJoinBrowserFlow"
 
 type WorkspaceJoinInvite = Extract<ScopedInvitation, { kind: "workspace-join" }>
+
+export function savedWorkspaceInvite(rawInvite: string) {
+  try {
+    const invite = parseInvitation(rawInvite, Number.NEGATIVE_INFINITY)
+    if (invite.kind === "workspace-join") return invite
+  } catch { return undefined }
+}
 
 export async function connectWorkspaceJoin(...args: Parameters<typeof ConnectWorkspaceJoin>) {
   while (args[0].currentRun() === args[1] && !navigator.onLine) {

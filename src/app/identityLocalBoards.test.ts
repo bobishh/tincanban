@@ -4,7 +4,15 @@ import { readFile } from "node:fs/promises"
 import { createWorkspaceDoc } from "../domain/seeds"
 import { forkWorkspaceDocumentV2 } from "../domain/forkWorkspaceDocument"
 import type { WorkspaceDocumentV2 } from "../domain/model"
-import { planIdentityLocalBoards, selectedIdentityLocalBoardIds } from "./identityLocalBoards"
+import { selectedIdentityLocalBoardIds } from "./identityLocalBoards"
+import { addLocalBoardCandidate, type IdentityLocalBoardChoicePlan } from "../domain/localBoardOwnership"
+import type { WorkspaceRole } from "../domain/permissions"
+
+function planIdentityLocalBoards(previousPersonId: string, candidates: Array<{ doc: Automerge.Doc<WorkspaceDocumentV2>; role: WorkspaceRole }>) {
+  const plan: IdentityLocalBoardChoicePlan = { previousPersonId, discardUntouchedDefaultIds: [], ownedBoards: [] }
+  for (const { doc, role } of candidates) addLocalBoardCandidate(plan, doc, role)
+  return plan
+}
 
 beforeAll(async () => {
   await Automerge.initializeWasm(await readFile("node_modules/@automerge/automerge/dist/automerge.wasm"))

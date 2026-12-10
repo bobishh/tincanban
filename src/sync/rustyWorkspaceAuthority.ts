@@ -1,15 +1,8 @@
-import { inspectDocument } from "./workspaceDocumentWorkerClient"
-import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
-import { canonicalizeJson, type LocalProfile } from "../domain/identity"
-import type { WorkspaceWriteAuthorityEvidence, IncomingAuthorizationBundle } from "../product-replica"
-import { defaultStorage } from "../storage"
+import type { LocalProfile } from "../domain/identity"
 import { peerStore, type WorkspaceAuthorityRecord } from "./peerStore"
-import type { BlindReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig } from "../product-replica/config"
 import { recoverScopeAuthority } from "./durableMeshOwnershipScope"
 import { readRustyOwnerWorkspaceScopeAuthority } from "./rustyIdentityTransport"
-
-type ScopeView = { scopeId: string; creator: WorkspaceWriteAuthorityEvidence["genesisOwner"];
-  controller: WorkspaceWriteAuthorityEvidence["currentOwner"]; controlEpoch: number }
 
 /** Bootstrap from Rusty's signed ledger, never from a catalog reference or the local profile alone. */
 export async function ensureOwnedRustyWorkspaceAuthority(config: BlindReplicaConfig, profile: LocalProfile,
@@ -20,35 +13,4 @@ export async function ensureOwnedRustyWorkspaceAuthority(config: BlindReplicaCon
   const accepted = await readRustyOwnerWorkspaceScopeAuthority(profile, config, ensureCurrent)
   ensureCurrent()
   return recoverScopeAuthority(peerStore, config.workspaceId, [accepted.snapshot], ensureCurrent)
-}
-
-/** Call after full signed document/history admission; retain its verified workspace proof projection for future writes. */
-export async function rememberAdmittedRustyWorkspaceAuthority(config: BlindReplicaConfig, bytes: Uint8Array,
-  authorization: unknown, ensureCurrent: () => void): Promise<void> {
-  if (config.boardAccess) return
-  const current = await peerStore.getWorkspaceAuthority(config.workspaceId)
-  if (!current?.scopeAuthoritySnapshot) return
-  const view = meshRustRuntime().state.validateScopeAuthority(current.scopeAuthoritySnapshot, Date.now()) as ScopeView
-  const bundle = authorization as IncomingAuthorizationBundle
-  const document = await inspectDocument({ kind: "metadata", bytes })
-  ensureCurrent()
-  if (document.id !== config.workspaceId) throw new Error("Admitted workspace binding changed")
-  const evidence = meshRustRuntime().state.prepareWriteEvidence({ incoming: bundle.authority, known: null,
-    records: bundle.version === 1 ? bundle.records : bundle.pages.flat(),
-    genesisPersonId: view.creator.personId, remoteOwnerPersonId: document.ownerPersonId }) as WorkspaceWriteAuthorityEvidence
-  if (evidence.genesisOwner.publicKey !== view.creator.publicKey || evidence.currentOwner.personId !== view.controller.personId ||
-      evidence.currentOwner.publicKey !== view.controller.publicKey || evidence.currentEpoch !== view.controlEpoch) {
-    throw new Error("Admitted workspace ownership differs from Rusty's signed controller")
-  }
-  const record: WorkspaceAuthorityRecord = { ...current, ownerCertificates: evidence.currentOwner.certificates,
-    catalog: { ownershipTransfers: evidence.ownershipTransfers, successionClaims: evidence.successionClaims,
-      revocations: evidence.revocations, departures: evidence.departures,
-      deviceRevocations: evidence.deviceRevocations.map(entry => ({ record: entry.record, authority: entry.signer })) } }
-  ensureCurrent()
-  await defaultStorage.withWorkspaceAuthorityMutation(config.workspaceId, async context => {
-    const saved = await peerStore.getWorkspaceAuthority(config.workspaceId)
-    ensureCurrent()
-    if (canonicalizeJson(saved) === canonicalizeJson(record)) return
-    await context.write(() => { ensureCurrent(); return peerStore.putWorkspaceAuthority(record) })
-  })
 }

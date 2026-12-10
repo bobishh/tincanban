@@ -1,6 +1,6 @@
 import { shallowRef, ref } from "vue"
 import { expect, test } from "vitest"
-import type { BlindReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig } from "../product-replica/config"
 import { createBoardFreshness } from "./replicaHealthRun"
 import { replicaConfirmationLifetime } from "./replicationHealth"
 

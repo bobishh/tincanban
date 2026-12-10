@@ -256,9 +256,26 @@ export class ProofStore {
     return value ? structuredClone(value) : null
   }
 
-  async listCertificates(): Promise<DeviceCertificate[]> {
+  async listCertificates(signer?: DeviceCertificate): Promise<DeviceCertificate[]> {
     await this.loaded
+    // Enrollment can persist an issuer after a long-lived worker opened its proof store.
+    if (this.persist && signer && !this.hasCachedIssuers(signer)) {
+      const { certificates } = decodeStoredProofData(await readLocal(proofStoreKey))
+      this.certificates = new Map(Object.entries(certificates))
+    }
     return structuredClone(Array.from(this.certificates.values()))
+  }
+
+  private hasCachedIssuers(signer: DeviceCertificate): boolean {
+    const visited = new Set<string>()
+    let hash = signer.payload.issuerCertificateHash
+    while (hash && !visited.has(hash)) {
+      visited.add(hash)
+      const issuer = this.certificates.get(hash)
+      if (!issuer?.payload) return false
+      hash = issuer.payload.issuerCertificateHash
+    }
+    return true
   }
 
   async putGenesis(workspaceId: string, gen: WorkspaceGenesis): Promise<void> {

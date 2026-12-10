@@ -5,7 +5,8 @@ import type { WorkspaceRole } from "./domain/permissions"
 import { mergeAuthorizationRecords, type WorkspaceChangeAuthorization } from "./product-replica/workspaceAuthorizationRecords"
 import type { WorkspaceDocumentV2 } from "./domain/model"
 import { advanceWorkspaceRevision, advanceHistoryProgress, advanceLocalHistoryProgress, readLocalJournalReference, updateLocalJournal, requestResult, transactionDone,
-  type StoredHistoryProgress, type StoredReceiptRecord, type StoredWorkspaceRevision, type StoredWorkspaceSnapshot } from "./storageJournalRecords"
+  type StoredHistoryProgress, type StoredReceiptRecord, type StoredWorkspaceRevision,
+  type StoredWorkspaceSnapshot } from "./storageJournalRecords"
 import { readDeltaTail } from "./workspaceDeltaTail"
 
 export type WorkspaceDeltaCommand = {
@@ -253,7 +254,7 @@ export class WorkspaceDeltaJournal {
       const admission = currentStartupAdmission(revision, frontier)
       const nextAdmission = admission ? { ...admission, basisHash: frontier.basisHash } : undefined
       advanceWorkspaceRevision(transaction, basis.workspaceId,
-        { projection: "replace", owner: revision?.projectionOwner, admission: nextAdmission }, nextRevision)
+        { projection: "replace", owner: revision?.projectionOwner, admission: nextAdmission, workspaceEngine: revision?.workspaceEngine }, nextRevision)
     }
     await done
     return installed
@@ -421,7 +422,13 @@ function sameBasis(left: StoredWorkspaceSnapshot | undefined, right: StoredWorks
 
 type CheckedDeltaWorkspace = NonNullable<Awaited<ReturnType<WorkspaceDeltaJournal["read"]>>>
 
-export function createDeltaWorkspaceDocument(saved: CheckedDeltaWorkspace,
+export type DeltaWorkspaceProjection = {
+  basis: Pick<StoredWorkspaceSnapshot, "bytes">
+  frontier: Pick<WorkspaceDeltaFrontier, "workspaceId" | "heads" | "title" | "archivedAt">
+  deltas: ReadonlyArray<{ command: Pick<StoredWorkspaceDelta["command"], "changeBytes"> }>
+}
+
+export function createDeltaWorkspaceDocument(saved: DeltaWorkspaceProjection,
   prefix?: { document: Automerge.Doc<WorkspaceDocumentV2>; revision: number }): Automerge.Doc<WorkspaceDocumentV2> {
   let doc = prefix ? Automerge.clone(prefix.document) : Automerge.load<WorkspaceDocumentV2>(saved.basis.bytes)
   const deltas = prefix ? saved.deltas.slice(prefix.revision) : saved.deltas

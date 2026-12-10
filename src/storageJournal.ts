@@ -1,6 +1,6 @@
 import { clearLocalJournal, localJournalEntries, readLocalJournal, readLocalJournalReference, requestResult, transactionDone,
   type StoredWorkspaceSnapshot } from "./storageJournalRecords"
-import { WorkspaceDeltaJournal, materializeDeltaWorkspace, type WorkspaceDeltaFrontier } from "./workspaceDeltaJournal"
+import { WorkspaceDeltaJournal, type WorkspaceDeltaFrontier } from "./workspaceDeltaJournal"
 export * from "./storageJournalRecords"
 
 const journalDatabaseName = "tincanban-workspace-state"
@@ -105,16 +105,21 @@ export async function deleteWorkspaceJournal(workspaceId: string): Promise<void>
 }
 
 export async function readWorkspaceSnapshot(workspaceId: string): Promise<StoredWorkspaceSnapshot | undefined> {
-  const journal = new WorkspaceDeltaJournal(typeof indexedDB === "undefined" ? undefined : await openWorkspaceJournal())
-  const frontier = await journal.readFrontier(workspaceId)
-  if (frontier?.revision) {
+  if (typeof window === "undefined") {
+    const journal = new WorkspaceDeltaJournal(typeof indexedDB === "undefined" ? undefined : await openWorkspaceJournal())
+    const frontier = await journal.readFrontier(workspaceId)
+    if (!frontier?.revision) return readWorkspaceBasisSnapshot(workspaceId)
     const saved = await journal.read(workspaceId)
-    return saved ? materializeDeltaWorkspace(saved) : undefined
+    if (!saved) return undefined
+    const { materializeDeltaWorkspace } = await import("./workspaceDeltaJournal")
+    return materializeDeltaWorkspace(saved)
   }
-  return readWorkspaceBasisSnapshot(workspaceId)
+  const { readWorkspaceSnapshotInWorker } = await import("./sync/workspaceDocumentWorkerClient")
+  return readWorkspaceSnapshotInWorker(workspaceId)
 }
 
 export async function readWorkspaceBasisSnapshot(workspaceId: string): Promise<StoredWorkspaceSnapshot | undefined> {
+  if (typeof window !== "undefined") throw new Error("Reading a workspace basis requires a worker")
   if (typeof indexedDB === "undefined") return readLocalJournal(workspaceId).snapshot
   const database = await openWorkspaceJournal()
   const transaction = database.transaction("snapshots", "readonly")

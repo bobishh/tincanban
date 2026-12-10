@@ -1,4 +1,5 @@
 import type { WorkspaceDeparture } from "@meta-uber/mesh-workspace"
+import type { BlobDescriptor } from "@meta-uber/mesh-blob"
 import { compareAndSwapLocal, readLocal } from "./localDb"
 
 const prefix = "tincanban.workspace-departure.v1."
@@ -7,8 +8,7 @@ export type PendingWorkspaceDeparture = {
   workspaceId: string
   personId: string
   departure: WorkspaceDeparture
-  baselineId?: string
-  snapshot: string
+  blobs: BlobDescriptor[]
   delivered: boolean
   removeCopy: boolean
   resumed?: boolean
@@ -19,7 +19,7 @@ function entryKey(workspaceId: string, personId: string): string { return prefix
 function parseDeparture(raw: string, key: string): PendingWorkspaceDeparture {
   const entry = JSON.parse(raw) as PendingWorkspaceDeparture
   if (!entry || typeof entry.workspaceId !== "string" || !entry.workspaceId || typeof entry.personId !== "string" || !entry.personId ||
-    entryKey(entry.workspaceId, entry.personId) !== key || typeof entry.snapshot !== "string" || !entry.snapshot ||
+    entryKey(entry.workspaceId, entry.personId) !== key || !Array.isArray(entry.blobs) ||
     typeof entry.delivered !== "boolean" || typeof entry.removeCopy !== "boolean" || !entry.departure) {
     throw new Error("Invalid pending workspace departure")
   }
@@ -45,7 +45,7 @@ export async function readPendingWorkspaceDeparture(workspaceId: string, personI
   return raw === null ? null : parseDeparture(raw, key)
 }
 
-/** Metadata-only discovery keeps idle retries and local edit guards independent of snapshot size. */
+/** Metadata-only discovery lets idle retries and local edit guards skip the delivery records. */
 export async function listPendingWorkspaceDepartures(): Promise<WorkspaceDepartureSummary[]> {
   return parseIndex(await readLocal(indexKey))
 }

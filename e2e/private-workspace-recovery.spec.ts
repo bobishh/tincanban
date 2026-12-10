@@ -6,6 +6,11 @@ test("Given a private workspace recovery file, when created then inspected and r
     const send = Worker.prototype.postMessage
     Worker.prototype.postMessage = function (message, options?: Transferable[] | StructuredSerializeOptions) {
       if (message?.request?.kind === "stored-attachments") sessionStorage.setItem("recovery-attachments-worker", "used")
+      if (message?.kind === "export-workspace-recovery" && sessionStorage.getItem("fail-recovery-export-worker")) {
+        sessionStorage.removeItem("fail-recovery-export-worker")
+        this.dispatchEvent(new ErrorEvent("error", { message: "Recovery export worker stopped" }))
+        return
+      }
       if (message?.request?.kind === "workspace-recovery-admission" && sessionStorage.getItem("fail-recovery-worker")) {
         sessionStorage.removeItem("fail-recovery-worker")
         this.dispatchEvent(new ErrorEvent("error", { message: "Recovery history worker stopped" }))
@@ -23,8 +28,12 @@ test("Given a private workspace recovery file, when created then inspected and r
   const backups = sync.getByRole("region", { name: "Private workspace recovery" })
   await expect(backups.getByRole("button", { name: "Create private recovery backup", exact: true })).toBeVisible()
   await expect(backups.getByLabel("Recovery words", { exact: true })).toHaveCount(0)
-  const downloadEvent = page.waitForEvent("download")
+  await page.evaluate(() => sessionStorage.setItem("fail-recovery-export-worker", "true"))
   await backups.getByRole("button", { name: "Create private recovery backup", exact: true }).click()
+  await expect(backups.getByRole("alert")).toContainText("Recovery export worker stopped")
+  await expect(backups.getByLabel("Recovery words", { exact: true })).toHaveCount(0)
+  const downloadEvent = page.waitForEvent("download")
+  await backups.getByRole("button", { name: "Retry private backup", exact: true }).click()
   const file = await (await downloadEvent).path()
   expect(await page.evaluate(() => sessionStorage.getItem("recovery-attachments-worker"))).toBe("used")
   const words = await backups.getByLabel("Recovery words", { exact: true }).inputValue()

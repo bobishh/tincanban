@@ -7,21 +7,19 @@ import { listPendingWorkspaceDepartures } from "../storageWorkspaceDeparture"
 import type { Ref } from "vue"
 import type { useTincanban } from "../state"
 import { canonicalizeJson } from "../domain/identity"
-import type { BlindReplicaConfig, IdentityReplicaConfig, PrivateReplicaConfig, PrivateReplicaConflictSummary } from "./blindReplication"
+import type { BlindReplicaConfig, IdentityReplicaConfig, PrivateReplicaConfig } from "../product-replica"
 import { replicaKey, type ReplicaHealth } from "./replicationHealth"
-import { getPrivateReplicaConfigurations, getPrivateReplicaConflictSummaries, persistPrivateReplicaProgress, readReplicaWriterUpgrade } from "./privateReplicaRepository"
+import { getPrivateReplicaConfigurations, getPrivateReplicaConflictSummaries, type PrivateReplicaConflictSummary } from "./privateReplicaRepository"
 import { provisionIdentityReplicas } from "./provisionIdentityReplicas"
 import type { AttachmentCoverageStatus } from "./attachmentReplicationTypes"
-import type { ReplicaWriterUpgrade } from "./privateReplicaPreferences"
 import { defaultStorage } from "../storage"
 import type { BoardReplicaRead } from "./replicationHealth"
 import { privateReplicaConfigurationKey, privateReplicaOperationKey } from "./privateReplicaBinding"
-import type * as BlindReplicaStore from "./blindReplicaStore"
+import type { createWorkspaceMirrorReplica } from "./workspaceMirrorReplica"
 
 type Replica = { binding: string; sync: (observeRead?: (result: BoardReplicaRead) => void) => Promise<boolean | void>; pull?: () => Promise<boolean>; flushCurrentSnapshot?: () => Promise<void> }
-type Session = { owner: string; epoch?: number; guard: () => void; reload: () => Promise<void>;
-  configs: Ref<BlindReplicaConfig[]>; cache: Map<string, Replica>; attachmentCoverage?: Ref<Record<string, AttachmentCoverageStatus[]>>;
-  queueWriterMaintenance?: (config: BlindReplicaConfig) => void }
+type Session = { owner: string; epoch?: number; guard: () => void;
+  cache: Map<string, Replica>; attachmentCoverage?: Ref<Record<string, AttachmentCoverageStatus[]>> }
 type State = { configs: Ref<BlindReplicaConfig[]>; identityConfigs: Ref<IdentityReplicaConfig[]>; statuses: Ref<Record<string, ReplicaHealth>>;
   profileSetupErrors: Ref<Record<string, string>>; profilePermissionUpdates?: Ref<string[]>; deviceSyncIssues?: Ref<Record<string, string>>;
   preferenceConflicts?: Ref<PrivateReplicaConflictSummary[]>; attachmentCoverage?: Ref<Record<string, AttachmentCoverageStatus[]>> }
@@ -74,27 +72,9 @@ export function forgetPrivateReplica(config: PrivateReplicaConfig, state: State,
   }
 }
 
-function requiresWriterRecovery(config: PrivateReplicaConfig, upgrade: ReplicaWriterUpgrade | undefined): config is BlindReplicaConfig {
-  if (config.purpose === "identity" || !upgrade) return false
-  return !upgrade.localActivated || (upgrade.confirmed?.payload.revision ?? 0) > config.policyRevision
-}
-
 /** Share construction so concurrent callers use one replica operation queue. */
 const constructing = new WeakMap<Session["cache"], Map<string, Promise<Replica>>>()
-let blindReplicaStore: Promise<typeof BlindReplicaStore> | undefined
-const loadBlindReplicaStore = () => blindReplicaStore ??= import("./blindReplicaStore")
-
-function applyPersistedReplicaProgress(configs: Ref<BlindReplicaConfig[]>, value: BlindReplicaConfig) {
-  const credential = privateReplicaConfigurationKey(value)
-  const index = configs.value.findIndex(config => privateReplicaConfigurationKey(config) === credential)
-  if (index < 0) return
-  const current = configs.value[index]!
-  if (current.cursor === value.cursor && current.lastUploaded === value.lastUploaded) return
-  const next = configs.value.slice()
-  next[index] = { ...current, cursor: value.cursor, lastUploaded: value.lastUploaded }
-  configs.value = next
-}
-
+let workspaceMirrorModule: Promise<{ createWorkspaceMirrorReplica: typeof createWorkspaceMirrorReplica }> | undefined
 export function resolvePrivateReplica(app: ReturnType<typeof useTincanban>, config: PrivateReplicaConfig, session: Session): Promise<Replica> {
   session.guard()
   const key = privateReplicaOperationKey(session.owner, session.epoch ?? null, config)
@@ -108,17 +88,9 @@ export function resolvePrivateReplica(app: ReturnType<typeof useTincanban>, conf
 }
 
 async function constructPrivateReplica(app: ReturnType<typeof useTincanban>, config: PrivateReplicaConfig, session: Session): Promise<Replica> {
-  const { owner, guard, configs, cache } = session
+  const { guard, cache } = session
   config = JSON.parse(canonicalizeJson(config)) as PrivateReplicaConfig
   guard()
-  const pendingWriterUpgrade = config.purpose !== "identity" ? await readReplicaWriterUpgrade(owner, config) : undefined
-  if (requiresWriterRecovery(config, pendingWriterUpgrade)) {
-    const { ensureWorkspaceReplicaWriter } = await import("./workspaceReplicaWriter")
-    guard()
-    config = await ensureWorkspaceReplicaWriter(app, config, guard, { storageOnly: true })
-    await session.reload()
-    guard()
-  }
   const key = replicaKey(config)
   const binding = privateReplicaConfigurationKey(config)
   const cached = cache.get(key)
@@ -131,25 +103,14 @@ async function constructPrivateReplica(app: ReturnType<typeof useTincanban>, con
       if (!profile) throw new Error("Identity unavailable during private replication")
       return module.createIdentityReplica(config, profile, guard)
     })
-    : await loadBlindReplicaStore().then(module => {
-      guard()
-      return module.createBlindReplica(config, app, guard, async (value, configurations) => {
+    : await (workspaceMirrorModule ??= import("./workspaceMirrorReplica")).then(module => module.createWorkspaceMirrorReplica(app, config, guard,
+      session.attachmentCoverage && (statuses => {
         guard()
-        if (!configurations) await persistPrivateReplicaProgress(owner, value, guard)
-        guard()
-        // One scope's completion carries an old full list. Patch only that scope's cursor.
-        applyPersistedReplicaProgress(configs, value)
-      }, states => {
-        guard()
-        if (session.attachmentCoverage) session.attachmentCoverage.value = { ...session.attachmentCoverage.value, [key]: states }
-      })
-    })
+        const coverage = session.attachmentCoverage!
+        coverage.value = { ...coverage.value, [key]: statuses }
+      })))
   guard()
-  const result: Replica = { binding, sync: async observeRead => {
-    const synced = await implementation.sync(observeRead)
-    if (config.purpose !== "identity" && (config.minimumWriterVersion !== 2 || pendingWriterUpgrade)) session.queueWriterMaintenance?.(config)
-    return synced
-  } }
+  const result: Replica = { binding, sync: observeRead => implementation.sync(observeRead) }
   if (typeof implementation.pull === "function") {
     result.pull = async () => { guard(); const caughtUp = await implementation.pull(); guard(); return caughtUp }
   }
@@ -174,7 +135,6 @@ type PrivateReplicaDeliveryInput = {
   revoke: (config: BlindReplicaConfig) => Promise<unknown>
   reload: (owner: string, epoch: number) => Promise<void>
   provision: (owner: string, epoch: number) => Promise<string[]>
-  maintainWriters: (owner: string, epoch: number) => void
   afterFullPass: (owner: string, epoch: number) => Promise<void>
   hasConfiguredWork: () => boolean
 }
@@ -202,7 +162,6 @@ export function createPrivateReplicaDelivery(input: PrivateReplicaDeliveryInput)
     prepare: async () => { await health() },
     reload: session => input.reload(session.owner, session.epoch),
     provision: session => input.provision(session.owner, session.epoch),
-    maintainWriters: session => { input.maintainWriters(session.owner, session.epoch) },
     catchingUp: () => Object.values(state.statuses.value).some(status => status.phase === "catching-up"),
     begin: boardOnly => { beginDeliveryPass(state, boardOnly) },
     end: () => { state.busy.value = false },

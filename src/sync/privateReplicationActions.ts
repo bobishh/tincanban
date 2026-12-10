@@ -1,5 +1,5 @@
 import type { useTincanban } from "../state"
-import type { BlindReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig } from "../product-replica/config"
 import type { AutomationConfiguration } from "../app/automation"
 import type { PrivateReplicationState } from "./privateReplicationState"
 import type { createPrivateReplicaRuntime } from "./privateReplicaLoop"

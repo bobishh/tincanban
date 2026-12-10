@@ -4,7 +4,7 @@ import type { KeeperDisconnectReceipt } from "./keeperIntegrationStatus"
 import type { KeeperIntegrationStatus, KeeperSettingsScope, KeeperSettingsReceipt } from "./keeperIntegrationStatus"
 import type { updateKeeperIntegrationSettings } from "./keeperIntegrationSettingsApi"
 import type { WorkspaceJoinInvitation } from "@meta-uber/mesh-pairing"
-import { keeperIntegrationReferences, ownerKeepers, removeOwnerKeeper, saveKeeperIntegrationReference, saveOwnerKeeper, type KeeperDetails } from "./ownerKeeper"
+import { keeperIntegrationReferences, removeOwnerKeeper, saveKeeperIntegrationReference, saveOwnerKeeper, type KeeperDetails } from "./ownerKeeper"
 import type { LocalProfile } from "../domain/identity"
 import type { KeeperIntegrationReference } from "../domain/model"
 import type { KeeperDiscovery } from "./keeperDiscovery"
@@ -155,25 +155,18 @@ function traceRemoval(trace: RemovalOptions["trace"], event: string, detail: Rec
   trace?.(event, detail)
 }
 
-function removalSource(reference: KeeperIntegrationReference | undefined, legacyKeeper: Awaited<ReturnType<typeof ownerKeepers>>[number] | undefined) {
-  if (reference) return "integration-reference"
-  if (legacyKeeper?.details?.boardIds?.length) return "saved"
-  return "current-workspaces"
-}
-
 function keeperReferenceForPerson(integrations: Record<string, KeeperIntegrationReference>, personId: string,
   allowRemovalRetry = false) {
   return selectKeeperReference(integrations, personId, { allowRemovalRetry })
 }
 
-function resolveRemovalDiscovery(personId: string, reference: KeeperIntegrationReference | undefined,
-  legacyKeeper: Awaited<ReturnType<typeof ownerKeepers>>[number] | undefined, options: RemovalOptions) {
+function resolveRemovalDiscovery(personId: string, reference: KeeperIntegrationReference | undefined, options: RemovalOptions) {
   const discovery = options.discovery ?? (reference ? cachedDiscovery({
     origin: reference.serviceOrigin, boardIds: reference.workspaceIds, futureBoards: reference.futureBoards,
     integrationId: reference.integrationId, servicePersonId: reference.servicePersonId,
     serviceDeviceId: reference.serviceDeviceId, servicePublicKey: reference.servicePublicKey,
     serviceCertificates: reference.serviceCertificates, revision: reference.revision,
-  }) : legacyKeeper?.details ? cachedDiscovery(legacyKeeper.details) : undefined)
+  }) : undefined)
   if (!discovery) throw new Error("Enter and verify this Rusty keeper's address before removing it.")
   if (discovery.personId !== personId) throw new Error("This address points to a different keeper identity.")
   if (options.knownServiceDeviceIds?.length && !options.knownServiceDeviceIds.includes(discovery.deviceId)) {
@@ -213,15 +206,14 @@ async function removalIntent(discovery: KeeperDiscovery, profile: LocalProfile, 
 async function localRemovalContext(personId: string, options: RemovalOptions, profile: LocalProfile) {
   const { integrations } = await keeperIntegrationReferences()
   const reference = keeperReferenceForPerson(integrations, personId, true)
-  const legacyKeeper = (await ownerKeepers(profile.identity.personId)).find(item => item.personId === personId)
-  const integrationId = reference?.integrationId ?? legacyKeeper?.details?.integrationId
-  const discovery = resolveRemovalDiscovery(personId, reference, legacyKeeper, options)
+  const integrationId = reference?.integrationId
+  const discovery = resolveRemovalDiscovery(personId, reference, options)
   const mesh = await options.mesh()
   if (!mesh) throw new Error("Mesh unavailable")
   const localOwners = await localOwnerFlags(options.workspaces, options.workspaceOwner!, profile.identity.personId)
   const locallyRevoked = new Set<string>()
   traceRemoval(options.trace, "scopes-loaded", { peerId: personId, recordId: integrationId ?? "none",
-    outcome: removalSource(reference, legacyKeeper),
+    outcome: reference ? "integration-reference" : "verified-address",
     phase: `owned:${[...localOwners.values()].filter(Boolean).length};available:${localOwners.size}` })
   await revokeLocalScopes(mesh, personId, cachedRemovalScopes(reference), localOwners, locallyRevoked, options.trace)
   traceRemoval(options.trace, "local-context-ready", { peerId: personId, recordId: integrationId ?? "none",
@@ -316,17 +308,6 @@ export async function removeKeeperAccess(personId: string, options: RemovalOptio
   const profile = await options.getProfile()
   if (personId === profile.identity.personId) throw new Error("Cannot remove this identity")
   if (!options.workspaceOwner) throw new Error("Workspace ownership is unavailable")
-  const { integrations } = await keeperIntegrationReferences()
-  const reference = keeperReferenceForPerson(integrations, personId, true)
-  const legacyKeeper = (await ownerKeepers(profile.identity.personId)).find(item => item.personId === personId)
-  if (!reference && !legacyKeeper?.details?.integrationId) {
-    const { beginLegacyLocalRemoval } = await import("./legacyKeeperRemoval")
-    const result = await beginLegacyLocalRemoval(personId, profile, options, legacyKeeper)
-    traceRemoval(options.trace, "complete", { peerId: personId, outcome: result })
-    return result
-  }
-  traceRemoval(options.trace, "selection", { peerId: personId, recordId: reference?.integrationId ?? legacyKeeper?.details?.integrationId ?? "none",
-    outcome: "selected" })
   const context = await localRemovalContext(personId, options, profile)
   const intent = await removalIntentWithLocalError(context.discovery, profile, context.integrationId,
     context.reference, context.localOwners, context.locallyRevoked, options.trace)

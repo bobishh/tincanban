@@ -95,8 +95,7 @@ test("Given a local journal created before the catalog index, when tincanban ope
     return useTincanban().getActiveDoc()?.id
   }), { timeout: 15_000 }).toBe(workspaceId)
   expect(await page.evaluate(async id => {
-    const { defaultStorage } = await import("/src/storage.ts")
-    return (await defaultStorage.loadWorkspaceDoc(id))?.doc.title
+    return (await (await import("/e2e/support/nativeDocument.ts")).readFixtureWorkspace(id))?.doc.title
   }, workspaceId)).toBe("Older local board")
 })
 

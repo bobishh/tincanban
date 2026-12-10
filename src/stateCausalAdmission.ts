@@ -1,22 +1,15 @@
 import type { Context } from "@opentelemetry/api"
 import * as Automerge from "@automerge/automerge/slim"
 import type { WorkspaceDocumentV2 } from "./domain/model"
-import { validateWorkspaceDoc } from "./domain/model"
-import { sha256Base64Url } from "./domain/identityCrypto"
-import { exportDocumentAuthorizationBundle, importIncomingWorkspaceHistory, recoverStoredWorkspaceAdmission, localWorkspaceAdmissionAuthority, storedWorkspaceAdmissionIsCurrent, workspaceAuthorityIsInvalid } from "./sync/changeAuthorization"
-import { admissionPolicy } from "./sync/workspaceAdmissionCheckpoint"
+import { captureIdentityProfile, type LocalProfile } from "./domain/identity"
+import { exportDocumentAuthorizationBundle, importIncomingWorkspaceHistory } from "./sync/changeAuthorization"
 import { mergeAuthorizationRecords, type WorkspaceChangeAuthorization } from "./sync/workspaceChangeProofStore"
-import type { LocalProfile } from "./domain/identity"
-import { defaultStorage, type WorkspaceTransactionContext } from "./storage"
-import type { LoadedWorkspaceDocument } from "./storageTransactionAccess"
+import { checkStorageFailureHook, defaultStorage, WorkspaceRevisionConflict } from "./storage"
 import { stateRuntime } from "./stateContext"
-import { meshTrace } from "./sync/meshTrace"
-import { diagnoseStartupStep } from "./sync/startupDiagnostics"
-import { retainedWorkspaceDeltaBase, reusableDeltaAdmission } from "./stateDeltaAdmission"
-import { matchesWorkspaceAdmissionAuthority } from "./sync/authorityFingerprint"
-import type { WorkspaceDeltaFrontier } from "./workspaceDeltaJournal"
-import { migrateOwnedWorkspace } from "./stateWorkspaceMigration"
-import { commitVerifiedWorkspaceMigration } from "./stateLocalChangePersistence"
+import { telemetryConfig } from "./sync/telemetryConfig"
+import { assertClientReleaseWritable } from "./release/releaseCompatibility"
+import { workspaceEditorHeads } from "./workspaceEditorDocument"
+import type { WorkspaceView } from "./stateProjection"
 
 export async function waitForWorkspaceAdmission(workspaceId: string): Promise<void> {
   await stateRuntime.workspaceAdmissionChecks.get(workspaceId)
@@ -47,174 +40,39 @@ export async function initialWorkspaceAdmission(doc: Automerge.Doc<WorkspaceDocu
     admissionCheckpoint: admitted.admissionCheckpoint }
 }
 
-export async function reclassifyStoredWorkspace(workspaceId: string, storage = defaultStorage, diagnosticContext?: Context): Promise<{
-  doc: Automerge.Doc<WorkspaceDocumentV2> | undefined
-  changed: boolean
+export async function reclassifyStoredWorkspace(workspaceId: string, storage = defaultStorage, diagnosticContext?: Context,
+  editor = stateRuntime.activeDoc?.id === workspaceId ? stateRuntime.activeDoc : undefined): Promise<{
+  present: boolean; doc?: Automerge.Doc<WorkspaceDocumentV2>; changed: boolean; view?: WorkspaceView
 }> {
-  const startedAt = performance.now()
-  let stage = "waiting-for-lock"
-  meshTrace("workspace.reclassify.started", { workspaceId })
-  const phase = async <T>(name: string, operation: () => Promise<T>): Promise<T> => {
-    stage = name
-    const phaseStartedAt = performance.now()
-    const result = await diagnoseStartupStep(`reclassify-${name}`, operation, { workspaceId }, diagnosticContext)
-    meshTrace("workspace.reclassify.phase", { workspaceId, stage: name, phase: name,
-      elapsedMs: Math.round(performance.now() - phaseStartedAt) })
-    return result
-  }
-  return storage.withWorkspaceTransaction(workspaceId, async transaction => {
-    const loaded = await phase("load-document", () => transaction.loadWorkspaceDoc())
-    if (!loaded) return { doc: undefined, changed: false }
-    let retained = false
-    try {
-      const result = await reclassifyLoadedWorkspace(workspaceId, storage, loaded, transaction, phase, commitPhase => {
-        stage = `commit-${commitPhase}`
-        meshTrace("workspace.commit.phase", { workspaceId, phase: commitPhase,
-          elapsedMs: Math.round(performance.now() - startedAt) })
-      })
-      retained = result.doc === loaded.doc
-      return result
-    } finally { if (!retained) Automerge.free(loaded.doc) }
-  }).then(result => {
-    meshTrace("workspace.reclassify.completed", { workspaceId, changed: result.changed,
-      elapsedMs: Math.round(performance.now() - startedAt) })
-    return result
-  }).catch(error => {
-    meshTrace("workspace.reclassify.failed", { workspaceId, stage,
-      elapsedMs: Math.round(performance.now() - startedAt),
-      reason: error instanceof Error ? error.message : String(error) }, "warn")
-    throw error
-  })
-}
-
-type AdmissionPhase = <T>(name: string, operation: () => Promise<T>) => Promise<T>
-
-async function reclassifyLoadedWorkspace(workspaceId: string, storage: typeof defaultStorage, loaded: LoadedWorkspaceDocument,
-  transaction: WorkspaceTransactionContext, phase: AdmissionPhase, onCommitPhase: (name: string) => void) {
-  if (await matchesStartupAdmission(loaded, transaction.capturedRevision,
-    () => phase("startup-admission", () => startupAuthorityHash(loaded.doc)))) {
-    await restoreSavedFrontier(storage, loaded, transaction)
-    return { doc: loaded.doc, changed: false }
-  }
-  const receivedBasis = await phase("load-history-basis", () => transaction.getVerifiedReceivedHistoryBaseline())
-  // Keep the last admitted projection available if its local authority record
-  // is malformed. Raw causal bytes may contain unreviewed changes, so this
-  // branch must neither replay them nor persist a new classification.
-  if (await phase("validate-authority", () => workspaceAuthorityIsInvalid(workspaceId))) {
-    return { doc: loaded.doc, changed: false }
-  }
-  const frontier = await phase("reuse-projection", () => reusableDeltaAdmission(loaded.doc, transaction,
-    stateRuntime.currentProfile ?? undefined))
-  if (frontier) {
-    meshTrace("workspace.reclassify.reused", { workspaceId })
-    await rememberStartupAdmission(storage, loaded.doc, false, frontier, transaction.capturedRevision)
-    return { doc: loaded.doc, changed: false }
-  }
-  const evidence = await phase("load-evidence", () => transaction.loadCausalEvidence())
-  const authorization = await phase("export-authorization", () => exportDocumentAuthorizationBundle(loaded.doc, stateRuntime.currentProfile ?? undefined))
-  if (evidence && await phase("reuse-projection", () => storedWorkspaceAdmissionIsCurrent(loaded.doc, evidence, authorization,
-    undefined, receivedBasis))) {
-    meshTrace("workspace.reclassify.reused", { workspaceId })
-    await rememberStartupAdmission(storage, loaded.doc, evidence.decisions.some(decision => decision.status.type !== "admitted"))
-    return { doc: loaded.doc, changed: false }
-  }
-  return admitStoredWorkspaceHistory(storage, loaded, transaction, phase, onCommitPhase, receivedBasis, evidence, authorization)
-}
-
-async function admitStoredWorkspaceHistory(storage: typeof defaultStorage, loaded: LoadedWorkspaceDocument,
-  transaction: WorkspaceTransactionContext, phase: AdmissionPhase, onCommitPhase: (name: string) => void,
-  receivedBasis: Awaited<ReturnType<WorkspaceTransactionContext["getVerifiedReceivedHistoryBaseline"]>>,
-  evidence: Awaited<ReturnType<WorkspaceTransactionContext["loadCausalEvidence"]>>,
-  authorization: Awaited<ReturnType<typeof exportDocumentAuthorizationBundle>>) {
-  const rawBytes = evidence?.bytes ?? await loadStoredAdmissionBytes(storage, loaded.doc)
-  const records = (evidence?.authorizationEvidence ?? []) as WorkspaceChangeAuthorization[]
-  const base = evidence?.admissionCheckpoint?.incremental
-    ? await retainedWorkspaceDeltaBase(loaded.doc, transaction,
-      (await localWorkspaceAdmissionAuthority(loaded.doc, stateRuntime.currentProfile ?? undefined)).credentialFingerprint)
-    : undefined
-  const admission = await phase("admit-tail", () => recoverStoredWorkspaceAdmission(loaded.doc.id, rawBytes, authorization,
-    records, receivedBasis, evidence ?? undefined, base))
-  const sameProjection = loaded.heads.join() === [...admission.authorizedHeads].sort().join()
-  const projection = sameProjection ? loaded.doc : Automerge.load<WorkspaceDocumentV2>(admission.authorizedDocument)
-  let returnedProjection = false
-  try {
-    const migrated = await migrateOwnedWorkspace(projection, stateRuntime.currentProfile, (source, profile) =>
-      phase("migrate-workspace", () => commitVerifiedWorkspaceMigration(source, profile, storage, transaction, {
-        document: admission.authorizedDocument, heads: admission.authorizedHeads, decisions: admission.decisions,
-        records: admission.verifiedAuthorizations, authorityIdentity: admission.authorityIdentity!,
-        credentialFingerprint: admission.credentialFingerprint,
-      })))
-    if (migrated !== projection) return { doc: migrated, changed: true }
-    assertAdmissionProjection(projection, loaded.doc.ownerPersonId)
-    const result = await phase("commit", () => transaction.commitWorkspace(projection, admission.authorizedDocument,
-      admission.verifiedAuthorizations as WorkspaceChangeAuthorization[], undefined, {
-        bytes: admission.rawBytes,
-        decisions: admission.decisions,
-        authorizationEvidence: admission.authorizationEvidence,
-        admissionCheckpoint: admission.admissionCheckpoint,
-      }, onCommitPhase))
-    await rememberStartupAdmission(storage, projection, admission.decisions.some(decision => decision.status.type !== "admitted"))
-    returnedProjection = true
-    return { doc: projection, changed: !sameProjection || result.proofChanged || result.causalChanged }
-  } finally {
-    if (!sameProjection && !returnedProjection) Automerge.free(projection)
-  }
-}
-
-async function loadStoredAdmissionBytes(storage: typeof defaultStorage, doc: Automerge.Doc<WorkspaceDocumentV2>) {
-  if (storage !== defaultStorage || typeof window === "undefined") return Automerge.save(doc)
-  const { readWorkspaceBytesInWorker } = await import("./sync/workspaceDocumentWorkerClient")
-  const bytes = await readWorkspaceBytesInWorker(doc.id)
-  if (!bytes) throw new Error("Stored workspace history is unavailable")
-  return bytes
-}
-
-function assertAdmissionProjection(doc: Automerge.Doc<WorkspaceDocumentV2>, ownerPersonId: string) {
-  const validation = validateWorkspaceDoc(doc)
-  if (!validation.ok) throw new Error(`Invalid authorized workspace projection: ${validation.error.message}`)
-  if (doc.ownerPersonId !== ownerPersonId) throw new Error("Workspace ownership cannot change through reclassification.")
-}
-
-async function matchesStartupAdmission(loaded: LoadedWorkspaceDocument, capturedRevision: string | null,
-  currentAuthorityHash: () => Promise<string | undefined>): Promise<boolean> {
-  const saved = loaded.startupAdmission
-  return saved?.policy === admissionPolicy() && saved.revision === capturedRevision &&
-    typeof saved.authorityHash === "string" && saved.authorityHash === await currentAuthorityHash()
-}
-
-async function startupAuthorityHash(doc: Automerge.Doc<WorkspaceDocumentV2>, expectedFingerprint?: string): Promise<string | undefined> {
   const profile = stateRuntime.currentProfile
-  try {
-    const { fingerprint } = await localWorkspaceAdmissionAuthority(doc, profile ?? undefined)
-    if (expectedFingerprint !== undefined && !matchesWorkspaceAdmissionAuthority(expectedFingerprint, fingerprint)) return
-    const hash = await sha256Base64Url(new TextEncoder().encode(JSON.stringify(
-      [profile?.identity.personId, profile?.device.deviceId, fingerprint],
-    )))
-    if (profile === stateRuntime.currentProfile) return hash
-  } catch { return undefined }
-}
-
-async function restoreSavedFrontier(storage: typeof defaultStorage, loaded: LoadedWorkspaceDocument, transaction: WorkspaceTransactionContext) {
-  const frontier = transaction.capturedFrontier
-  if (frontier?.invalidated) await rememberStartupAdmission(storage, loaded.doc,
-    loaded.startupAdmission!.needsReview, frontier, transaction.capturedRevision)
-}
-
-async function rememberStartupAdmission(storage: typeof defaultStorage, doc: Automerge.Doc<WorkspaceDocumentV2>, needsReview: boolean,
-  frontier?: WorkspaceDeltaFrontier, capturedRevision?: string | null) {
-  const restored = frontier?.invalidated ? frontier : undefined
-  try {
-    const revision = restored ? capturedRevision : await storage.readWorkspaceRevision(doc.id)
-    const authorityHash = revision && await startupAuthorityHash(doc, restored?.authorityFingerprint)
-    if (!authorityHash || !revision) return
-    await storage.rememberStartupAdmission(doc.id, revision, {
-      policy: admissionPolicy(), authorityHash, heads: Automerge.getHeads(doc).sort(), needsReview,
-    }, restored)
-  } catch {
-    meshTrace("workspace.reclassify.startup-admission-cache-failed", { workspaceId: doc.id }, "warn")
+  if (typeof window === "undefined") {
+    const { reclassifyNativeWorkspace } = await import("./sync/workspaceStartupAdmission")
+    const result = await reclassifyNativeWorkspace(workspaceId, storage, profile, { diagnostics: true, context: diagnosticContext })
+    return { present: !!result.doc, doc: result.doc, changed: result.changed }
   }
+  const { reclassifyStoredWorkspaceInWorker } = await import("./sync/workspaceDocumentWorkerClient")
+  const ensureCurrent = () => {
+    if (stateRuntime.currentProfile !== profile) throw new Error("Identity changed during workspace reclassification")
+  }
+  const request = { workspaceId, profile: profile && captureIdentityProfile(profile),
+    editorHeads: editor && workspaceEditorHeads(editor).sort(), diagnostics: telemetryConfig().enabled }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    ensureCurrent()
+    const result = await reclassifyStoredWorkspaceInWorker(request, (writing, purpose) => {
+      ensureCurrent()
+      if (purpose) assertClientReleaseWritable(purpose)
+      if (writing) checkStorageFailureHook()
+    }, diagnosticContext)
+    if (result.present && await storage.readWorkspaceRevision(workspaceId) !== result.revision) continue
+    ensureCurrent()
+    const projection = result.projection
+    const updated = projection && (projection.snapshot || projection.delta) &&
+      (await import("./stateEditorUpdate")).applyEditorUpdate(editor, projection)
+    return { present: result.present, changed: result.changed, ...updated }
+  }
+  throw new WorkspaceRevisionConflict()
 }
 
 export function sameWorkspaceHeads(left: Automerge.Doc<WorkspaceDocumentV2>, right: Automerge.Doc<WorkspaceDocumentV2>): boolean {
-  return Automerge.getHeads(left).sort().join() === Automerge.getHeads(right).sort().join()
+  return workspaceEditorHeads(left).sort().join() === workspaceEditorHeads(right).sort().join()
 }

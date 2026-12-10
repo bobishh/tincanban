@@ -108,7 +108,7 @@ describe("automation instance wire DTOs", () => {
       servicePublicKey: storage.servicePublicKey, keyEpoch: 2, contentKey: toBase64Url(new Uint8Array(32).fill(2)),
       historicalContentKeys: { "1": toBase64Url(new Uint8Array(32).fill(1)) },
       readToken: toBase64Url(new Uint8Array(32).fill(3)), writeToken: toBase64Url(new Uint8Array(32).fill(4)),
-      policyRevision: 2, minimumWriterVersion: 2, cursor: 0, lastUploaded: "" }
+      policyRevision: 2, cursor: 0, lastUploaded: "" }
     expect(parseAutomationInstanceBody("rotate-storage", { ...body, credentials, receipt: { signed: true } })).toMatchObject({ credentials })
     expect(() => parseAutomationInstanceBody("rotate-storage", { ...body, credentials: { ...credentials, extra: true }, receipt: {} })).toThrow()
   })

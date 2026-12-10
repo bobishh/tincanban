@@ -1,122 +1,165 @@
 import * as Automerge from "@automerge/automerge/slim"
 import type { WorkspaceDocumentV2 } from "./domain/model"
-import { assertWorkspaceCapability, assertWorkspaceCommand, type WorkspaceRole } from "./domain/permissions"
+import { assertWorkspaceCapability, assertWorkspaceCommand, assertWorkspaceTransition, type WorkspaceRole } from "./domain/permissions"
 import type { LocalProfile } from "./domain/identity"
-import { executeCommand, type Command, type ExecuteResult } from "./domain/commands"
+import { executeCommand, executeReviewedWorkspaceChange, type Command, type ExecuteResult } from "./domain/commands"
 import {
-  evaluateIncomingWorkspaceAdmission,
-  exportDocumentAuthorizationBundle,
   prepareLocalChangeAuthorizations,
   localChangeAuthorityGrantHash,
   localWorkspaceAdmissionAuthority,
   workspaceRole,
 } from "./sync/changeAuthorization"
-import { mergeAuthorizationRecords, type WorkspaceChangeAuthorization } from "./sync/workspaceChangeProofStore"
-import type { WorkspaceStorage, WorkspaceTransactionContext } from "./storage"
+import type { WorkspaceTransactionContext } from "./storage"
 import { assertWorkspaceWriteAuthorityAvailable, assertWorkspaceWritesAllowed } from "./stateWorkspaceWriteGuard"
-import { causalReviewMetadata, hasUnresolvedCausalChanges } from "./stateCausalReviewMetadata"
-import { persistDeltaCommand, retainedWorkspaceDeltaBase } from "./stateDeltaAdmission"
+import { persistDeltaCommand } from "./stateDeltaAdmission"
 import { canReuseAdmittedDocument } from "./sync/localAdmissionReuse"
 import { meshTrace } from "./sync/meshTrace"
-import type { WorkspaceAdmissionBase } from "./product-replica"
+import type { LocalSnapshotCommit, VerifiedMigrationFrontier } from "./sync/workspaceLocalCommit"
+import { advanceWorkspaceEngine } from "./sync/workspaceEngineJournal"
 
-type VerifiedMigrationFrontier = WorkspaceAdmissionBase & { credentialFingerprint: string }
+export type WorkspaceWrite = { command: Command } | { reviewChangeHash: string }
+type WorkerWrite = { beforeWrite(): Promise<void>; transactionId: string }
+
+export async function commitWorkspaceWrite(doc: Automerge.Doc<WorkspaceDocumentV2>, write: WorkspaceWrite,
+  profile: LocalProfile, transaction: WorkspaceTransactionContext, workerWrite?: WorkerWrite) {
+  if ("command" in write) return commitAuthorizedCommand(doc, write.command, profile, transaction, undefined, workerWrite)
+  const requireWriteAuthority = () => workerWrite ? assertWorkspaceWriteAuthorityAvailable(doc.id, profile.identity.personId)
+    : assertWorkspaceWritesAllowed(doc.id)
+  await requireWriteAuthority()
+  const role = await workspaceRole(doc, profile)
+  ensureContentWrite(role)
+  const patch = await readReviewPatch(transaction, write.reviewChangeHash)
+  const authorityGrantHash = await localChangeAuthorityGrantHash(doc.id, profile.identity.personId)
+  const { localCommandSigningContext } = await import("./sync/localCommandSigning")
+  const signingContext = await localCommandSigningContext(doc, profile, async () => {
+    await requireWriteAuthority()
+    ensureContentWrite(await workspaceRole(doc, profile))
+  })
+  const result = await executeReviewedWorkspaceChange(doc, write.reviewChangeHash, patch, profile, authorityGrantHash, signingContext, workerWrite?.transactionId)
+  if (!result.ok) throw new Error(`Review failed: [${result.error.code}] ${result.error.message}`)
+  const created = result.value
+  let persisted: Automerge.Doc<WorkspaceDocumentV2> | undefined
+  try {
+    assertWorkspaceTransition(role, doc, created.newDoc)
+    persisted = await persistNewLocalChange(doc, created, profile, write.reviewChangeHash, undefined, transaction, undefined, workerWrite?.beforeWrite)
+    return persisted
+  } finally { if (persisted !== created.newDoc) Automerge.free(created.newDoc) }
+}
+
+async function readReviewPatch(transaction: WorkspaceTransactionContext, changeHash: string) {
+  if (typeof window === "undefined") {
+    const { projectCausalReviewPatch } = await import("./sync/workspaceReviewProjection")
+    return projectCausalReviewPatch(await transaction.loadCausalEvidence(), changeHash)
+  }
+  throw new Error("Review requires a workspace worker")
+}
 
 export function commitVerifiedWorkspaceMigration(doc: Automerge.Doc<WorkspaceDocumentV2>, profile: LocalProfile,
-  storage: WorkspaceStorage, transaction: WorkspaceTransactionContext, frontier: VerifiedMigrationFrontier) {
-  return commitAuthorizedCommand(doc, { kind: "migrateWorkspaceFormat" }, profile, storage, transaction, frontier)
+  transaction: WorkspaceTransactionContext, frontier: VerifiedMigrationFrontier) {
+  return commitAuthorizedCommand(doc, { kind: "migrateWorkspaceFormat" }, profile, transaction, frontier)
 }
 
 export async function commitAuthorizedCommand(
   doc: Automerge.Doc<WorkspaceDocumentV2>, command: Command,
-  profile: LocalProfile, storage: WorkspaceStorage,
+  profile: LocalProfile,
   transaction: WorkspaceTransactionContext,
   migrationFrontier?: VerifiedMigrationFrontier,
+  workerCommand?: WorkerWrite,
 ): Promise<Automerge.Doc<WorkspaceDocumentV2>> {
-  const requireWriteAuthority = migrationFrontier ? assertWorkspaceWriteAuthorityAvailable : assertWorkspaceWritesAllowed
-  await requireWriteAuthority(doc.id)
+  const requireWriteAuthority = migrationFrontier || workerCommand ? () => assertWorkspaceWriteAuthorityAvailable(doc.id, profile.identity.personId)
+    : () => assertWorkspaceWritesAllowed(doc.id)
+  await requireWriteAuthority()
   const role = await workspaceRole(doc, profile)
   if (command.kind !== "setMemberAvatar") ensureContentWrite(role)
   assertWorkspaceCommand(role, doc, command)
   const authorityGrantHash = await localChangeAuthorityGrantHash(doc.id, profile.identity.personId, command.kind === "setMemberAvatar")
   const { localCommandSigningContext } = await import("./sync/localCommandSigning")
   const signingContext = await localCommandSigningContext(doc, profile, async () => {
-    await requireWriteAuthority(doc.id)
+    await requireWriteAuthority()
     assertWorkspaceCommand(await workspaceRole(doc, profile), doc, command)
   })
-  const result = await executeCommand(doc, command, profile, undefined, authorityGrantHash, signingContext)
+  const result = await executeCommand(doc, command, profile, undefined, authorityGrantHash, signingContext, workerCommand?.transactionId)
   if (!result.ok) throw new Error(`Command failed: [${result.error.code}] ${result.error.message}`)
-  return persistNewLocalChange(doc, result.value, profile, storage, undefined, role, transaction, migrationFrontier)
+  const created = result.value
+  let persisted: Automerge.Doc<WorkspaceDocumentV2> | undefined
+  try {
+    persisted = await persistNewLocalChange(doc, created, profile, undefined, role, transaction, migrationFrontier, workerCommand?.beforeWrite)
+    return persisted
+  } finally { if (workerCommand && persisted !== created.newDoc) Automerge.free(created.newDoc) }
 }
 
 type CreatedLocalChange = Extract<ExecuteResult, { ok: true }>['value']
 
-export async function persistNewLocalChange(
+async function persistNewLocalChange(
   base: Automerge.Doc<WorkspaceDocumentV2>, created: CreatedLocalChange,
-  profile: LocalProfile, storage: WorkspaceStorage, reviewedChangeHash: string | undefined,
+  profile: LocalProfile, reviewedChangeHash: string | undefined,
   localRole: WorkspaceRole | undefined, transaction: WorkspaceTransactionContext, migrationFrontier?: VerifiedMigrationFrontier,
+  beforeWrite?: () => Promise<void>,
 ): Promise<Automerge.Doc<WorkspaceDocumentV2>> {
-  await (migrationFrontier ? assertWorkspaceWriteAuthorityAvailable(base.id) : assertWorkspaceWritesAllowed(base.id))
+  if (migrationFrontier || beforeWrite) await assertWorkspaceWriteAuthorityAvailable(base.id, profile.identity.personId)
+  else await assertWorkspaceWritesAllowed(base.id)
   const changeBytes = Automerge.getLastLocalChange(created.newDoc)
   if (!changeBytes) throw new Error("No change produced")
   const authorizations = await prepareLocalChangeAuthorizations(created.newDoc, profile, [created.receipt.changeHash], undefined, base)
+  const workspaceEngine = await advanceWorkspaceEngine(transaction, base, profile, changeBytes, authorizations)
+  const command = { receipt: created.receipt, changeBytes, proof: created.proof }
+  if (workspaceEngine) {
+    if (typeof window === "undefined") {
+      const { checkpoint, document } = workspaceEngine
+      const admitted = Automerge.load<WorkspaceDocumentV2>(document)
+      try {
+        const evidence = reviewedChangeHash ? await import("./sync/workspaceLocalCommit")
+          .then(async ({ appendJournalReview }) => appendJournalReview(base, command, reviewedChangeHash,
+            authorizations, await transaction.loadCausalEvidence())) : undefined
+        await transaction.commitWorkspace(admitted, document, authorizations, command, evidence, undefined, undefined, async () => {
+          if ((await localWorkspaceAdmissionAuthority(base, profile)).fingerprint !== checkpoint.authorityFingerprint) {
+            throw new Error("Workspace authority changed during validation. Retry synchronization.")
+          }
+          await beforeWrite?.()
+        }, checkpoint)
+        tracePersistedLocalChange(base.id, created, admitted, changeBytes)
+        return admitted
+      } catch (error) {
+        Automerge.free(admitted)
+        throw error
+      }
+    }
+    throw new Error("Workspace journal commits require a worker")
+  }
   const deltaDoc = migrationFrontier ? undefined : await persistDeltaCommand(base, created, changeBytes, authorizations, profile, transaction,
-    localRole, reviewedChangeHash)
+    localRole, reviewedChangeHash, beforeWrite)
   if (deltaDoc) {
     tracePersistedLocalChange(base.id, created, deltaDoc, changeBytes)
     return deltaDoc
   }
-  const { admission, previousEvidence } = await admitLocalWorkspaceSnapshot(base, created.newDoc,
-    authorizations, profile, transaction, migrationFrontier)
-  const decision = admission.decisions.find(item => item.hash === created.receipt.changeHash)
-  if (decision?.status.type !== "admitted")
-    throw new Error(decision?.status.type === "quarantined" || decision?.status.type === "pending"
-      ? `Local change failed causal admission: ${decision.status.reason}`
-      : "Local change missing from causal admission")
-  // A fully admitted plan leaves the locally created document unchanged. It is
-  // already an Automerge handle, so loading the worker's equivalent snapshot
-  // would decode the entire large workspace again on the UI thread.
-  const allChangesAdmitted = canReuseAdmittedDocument(admission, Automerge.getHeads(created.newDoc))
-  const authorizedDoc = allChangesAdmitted
-    ? created.newDoc
-    : Automerge.load<WorkspaceDocumentV2>(admission.authorizedDocument)
-  const reviewMetadata = causalReviewMetadata(previousEvidence, reviewedChangeHash, created.receipt.changeHash)
-  const evidence = {
-    bytes: admission.rawBytes, decisions: admission.decisions, authorizationEvidence: admission.authorizationEvidence,
-    admissionCheckpoint: admission.admissionCheckpoint, ...reviewMetadata,
+  const input = { command, authorizations, profile: { identity: profile.identity, certificate: profile.certificate }, reviewedChangeHash, migrationFrontier }
+  const authorizedDoc = await persistNativeLocalSnapshot(base, created.newDoc, input, transaction, beforeWrite)
+  if (authorizedDoc === created.newDoc && reviewedChangeHash === undefined) {
+    (await import("./sync/workspaceAccess")).inheritLocalMoveAccess(base, authorizedDoc)
   }
-  await transaction.commitWorkspace(authorizedDoc, Automerge.save(authorizedDoc), admission.verifiedAuthorizations, {
-    receipt: created.receipt, changeBytes, proof: created.proof,
-  }, evidence)
-  if (allChangesAdmitted) (await import("./sync/workspaceAccess")).inheritLocalMoveAccess(base, authorizedDoc)
   tracePersistedLocalChange(base.id, created, authorizedDoc, changeBytes)
   return authorizedDoc
 }
 
-async function admitLocalWorkspaceSnapshot(base: Automerge.Doc<WorkspaceDocumentV2>, next: Automerge.Doc<WorkspaceDocumentV2>,
-  authorizations: WorkspaceChangeAuthorization[], profile: LocalProfile, transaction: WorkspaceTransactionContext,
-  migrationFrontier?: VerifiedMigrationFrontier) {
-  const bundle = await exportDocumentAuthorizationBundle(base, profile)
-  const receivedBasis = await transaction.getVerifiedReceivedHistoryBaseline()
-  const previousEvidence = await transaction.loadCausalEvidence()
-  bundle.records = mergeAuthorizationRecords(bundle.records, authorizations)
-  // An all-admitted evidence snapshot is already represented by the authorized
-  // base document. Reuse it instead of synchronously loading the full raw
-  // history on every local write. Keep loading raw bytes when quarantined or
-  // pending branches must remain available for reclassification.
-  const retained = migrationFrontier ?? (previousEvidence?.admissionCheckpoint?.incremental
-    ? await retainedWorkspaceDeltaBase(base, transaction, (await localWorkspaceAdmissionAuthority(base, profile)).credentialFingerprint)
-    : undefined)
-  const preserveRawHistory = !migrationFrontier && hasUnresolvedCausalChanges(previousEvidence)
-  const rawBase = preserveRawHistory ? Automerge.load<WorkspaceDocumentV2>(previousEvidence!.bytes) : base
-  let admission: Awaited<ReturnType<typeof evaluateIncomingWorkspaceAdmission>>
-  try {
-    admission = await evaluateIncomingWorkspaceAdmission(rawBase, next, bundle,
-      (previousEvidence?.authorizationEvidence ?? []) as WorkspaceChangeAuthorization[], receivedBasis, previousEvidence ?? undefined, retained)
-  } finally {
-    if (preserveRawHistory) Automerge.free(rawBase)
+async function persistNativeLocalSnapshot(base: Automerge.Doc<WorkspaceDocumentV2>, edited: Automerge.Doc<WorkspaceDocumentV2>,
+  input: LocalSnapshotCommit, transaction: WorkspaceTransactionContext, beforeWrite?: () => Promise<void>) {
+  if (typeof window === "undefined") {
+    const { prepareLocalSnapshot } = await import("./sync/workspaceLocalCommit")
+    const { admission, evidence } = await prepareLocalSnapshot(base, edited, input, transaction,
+      await transaction.getVerifiedReceivedHistoryBaseline(), await transaction.loadCausalEvidence())
+    const reused = canReuseAdmittedDocument(admission, Automerge.getHeads(edited))
+    const doc = reused ? edited : Automerge.load<WorkspaceDocumentV2>(admission.authorizedDocument)
+    try { await transaction.commitWorkspace(doc, admission.authorizedDocument, admission.verifiedAuthorizations,
+      input.command, evidence, undefined, undefined, beforeWrite && (async () => {
+        if ((await localWorkspaceAdmissionAuthority(doc, input.profile)).credentialFingerprint !== admission.credentialFingerprint) {
+          throw new Error("Workspace authority changed during validation. Retry synchronization.")
+        }
+        await beforeWrite()
+      })) }
+    catch (error) { if (!reused) Automerge.free(doc); throw error }
+    return doc
   }
-  return { admission, previousEvidence }
+  throw new Error("Local workspace snapshot commits require a worker")
 }
 
 function tracePersistedLocalChange(workspaceId: string, created: CreatedLocalChange,

@@ -1,7 +1,7 @@
 import { canonicalizeJson, isCurrentIdentityProfile, type LocalProfile } from "../domain/identity"
 import { compareAndSwapLocal, readLocal } from "../localDb"
 import { parsePrivateReplicaConfig } from "./blindReplicaConfig"
-import type { IdentityReplicaConfig } from "./blindReplication"
+import type { IdentityReplicaConfig } from "../product-replica/config"
 import { exportPrivateReplicaState, getIdentityReplicaConfigurations, planPrivateReplicaImport } from "./privateReplicaRepository"
 import { effectiveIdentityReplicaConfigs, parsePrivateReplicaWire, type PrivateReplicaWire } from "./privateReplicaPreferences"
 import { RustyManagementRepository, type ManagementBinding, type PortableManagementRecord } from "./rustyManagementRepository"

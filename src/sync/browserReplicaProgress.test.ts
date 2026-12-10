@@ -4,7 +4,7 @@ import { encodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
 import type { BlindObject } from "@meta-uber/mesh-replication/rusty-replica"
 import { exportPrivateReplicaState, getReplicaConfigurations, getPrivateReplicaProgress,
   persistPrivateReplicaState, setReplicaPreference } from "./privateReplicaRepository"
-import type { BlindReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig } from "../product-replica/config"
 import { emptyReplicaState } from "@meta-uber/mesh-replication/replica-engine"
 
 const token = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"

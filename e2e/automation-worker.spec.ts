@@ -8,7 +8,6 @@ import { createHash } from "node:crypto"
 import { ensureJobSearchWorkspace } from "./support/workspaces"
 import { approveRustyForFixture } from "./support/identityRustyFixture"
 import { openSettingsFromSync } from "./support/settingsNavigation"
-import { decodeBlindBytes, decryptBlindObject, type BlindObject } from "@meta-uber/mesh-replication/rusty-replica"
 
 const operatorToken = "automation-e2e-provisioning-token-with-at-least-32-bytes"
 const integrationId = "e2e"
@@ -160,11 +159,13 @@ test("Given an archived owner-approved workspace, when an owner delta reaches Wo
       .toBeVisible({ timeout: 60_000 })
     await expect(maintenance.getByRole("alert")).toHaveCount(0)
     await settings.getByRole("button", { name: /^(Close|Dismiss)$/, exact: true }).click()
-    const access = activation.blind as { scopeId: string; keyEpoch: number; contentKey: string }
-    const sentObjects: BlindObject[] = []
-    page.on("request", request => {
-      if (request.method() === "PUT" && new URL(request.url()).pathname.startsWith(`/v2/scopes/${access.scopeId}/objects/`)) {
-        sentObjects.push(request.postDataJSON() as BlindObject)
+    const { scopeId } = activation.blind as { scopeId: string }
+    const uploaded = new Set<string>()
+    const readMirrorWrites = await observeWorkspaceMirrorWrites(page)
+    page.on("response", response => {
+      const request = response.request()
+      if (response.ok() && request.method() === "PUT" && new URL(request.url()).pathname.startsWith(`/v2/scopes/${scopeId}/objects/`)) {
+        uploaded.add((request.postDataJSON() as { nonce: string }).nonce)
       }
     })
     await page.getByRole("button", { name: "Add lead to Lead", exact: true }).click()
@@ -183,9 +184,14 @@ test("Given an archived owner-approved workspace, when an owner delta reaches Wo
     await editOwnerItem.getByRole("button", { name: "Save changes", exact: true }).click()
     await ownerDetail.getByRole("button", { name: "Close detail", exact: true }).click()
     await syncFromBlindRusty(page)
-    const payloads = await Promise.all(sentObjects.map(async object => JSON.parse(new TextDecoder().decode(
-      await decryptBlindObject(object, access.scopeId, access.keyEpoch, decodeBlindBytes(access.contentKey)))) as { kind?: string; document?: string; history?: unknown }))
-    expect(payloads).toContainEqual(expect.objectContaining({ kind: "document-changes" }))
+    const heads = await page.evaluate(async () => {
+      const { useTincanban } = await import("/src/test/stateFixture.ts")
+      const { workspaceEditorHeads } = await import("/src/workspaceEditorDocument.ts")
+      return workspaceEditorHeads(useTincanban().getActiveDoc()!)
+    })
+    expect(heads).toHaveLength(1)
+    await expect.poll(async () => (await readMirrorWrites()).some(write =>
+      uploaded.has(write.nonce) && write.changeHashes.length === 1 && write.changeHashes[0] === heads[0])).toBe(true)
 
     const rejected = await submitWebsite(workerOrigin, { company: "Rejected after archive", role: "Engineer" }, "wrong-answer")
     expect(rejected.status).toBe(400)
@@ -207,6 +213,34 @@ test("Given an archived owner-approved workspace, when an owner delta reaches Wo
     await expect(page.getByRole("button", { name: "Open Nacre Light Integration GmbH — Principal Systems Engineer", exact: true })).toBeVisible()
   })
 })
+
+async function observeWorkspaceMirrorWrites(page: Page) {
+  type MirrorWrite = { nonce: string; changeHashes: string[] }
+  await page.evaluate(() => {
+    const writes: MirrorWrite[] = []
+    Object.defineProperty(window, "workspaceMirrorWrites", { value: writes })
+    const send = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+      const { id, request } = message as { id?: number; request?: { kind?: string; action?: string } }
+      if (request?.kind === "workspace-engine" && request.action && JSON.parse(request.action).event?.type === "tickMirror") {
+        const receive = (reply: MessageEvent<{ id: number; result?: string }>) => {
+          if (reply.data.id !== id) return
+          this.removeEventListener("message", receive)
+          if (typeof reply.data.result !== "string") return
+          const result = JSON.parse(reply.data.result) as { effects: Array<{ type: string; object?: { nonce: string }; changeHashes?: string[] }> }
+          for (const effect of result.effects) {
+            if (effect.type === "putObject" && effect.object && effect.changeHashes) {
+              writes.push({ nonce: effect.object.nonce, changeHashes: effect.changeHashes })
+            }
+          }
+        }
+        this.addEventListener("message", receive)
+      }
+      return Reflect.apply(send, this, [message, ...args])
+    }
+  })
+  return () => page.evaluate(() => (window as Window & { workspaceMirrorWrites: MirrorWrite[] }).workspaceMirrorWrites)
+}
 
 type ApprovedWorkspace = { page: Page; context: BrowserContext; workerOrigin: string; rustyDirectory: string;
   workspace: WorkspaceSeed; activation: Record<string, unknown> }

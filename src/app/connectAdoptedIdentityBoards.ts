@@ -4,7 +4,7 @@ import { defaultStorage } from "../storage"
 import { rootIdentityProfileState } from "../domain/identityProfileRoot"
 import { getIdentityReplicaConfigurations, getReplicaConfigurations } from "../sync/privateReplicaRepository"
 import { connectWorkspaceReplica } from "../sync/replicaConnections"
-import { createBlindReplica } from "../sync/blindReplicaStore"
+import { createWorkspaceMirrorReplica } from "../sync/workspaceMirrorReplica"
 import { createIdentityReplica } from "../sync/identityReplicaStore"
 
 type App = ReturnType<typeof useTincanban>
@@ -20,7 +20,7 @@ export async function connectAdoptedIdentityBoards(app: App, guard: () => void):
   for (const reference of Object.values(root.workspaces)) {
     if (reference.forgotten) continue
     guard()
-    const ownerPersonId = await app.withWorkspaceDoc(reference.workspaceId, document => document.ownerPersonId).catch(() => null)
+    const ownerPersonId = await app.readWorkspaceSummary(reference.workspaceId).then(summary => summary.ownerPersonId, () => null)
     if (!ownerPersonId || ownerPersonId === profile.identity.personId) continue
     if (await app.getWorkspaceRole(reference.workspaceId) !== "owner") continue
     for (const pin of pins) {
@@ -29,7 +29,9 @@ export async function connectAdoptedIdentityBoards(app: App, guard: () => void):
       const config = (await getReplicaConfigurations(profile.identity.personId)).find(value =>
         value.workspaceId === reference.workspaceId && value.origin === pin.origin)
       if (!config) throw new Error("Added board connection is pending; retry sign-in")
-      await createBlindReplica(config, app, guard, async () => {}).push()
+      if (!await (await createWorkspaceMirrorReplica(app, config, guard)).sync()) {
+        throw new Error("Added-board mirror has more changes to synchronize")
+      }
       origins.add(pin.origin)
     }
   }

@@ -57,7 +57,6 @@ async function resetPlan(profile: LocalProfile, origin: string, freezeKey: strin
     const previous = entry.operations.find(operation => operation.config)?.config
     if (previous) next = changeReplicaPreference(next, previous, true)
     delete next.progress[scopeKey(entry)]
-    if (next.writerUpgrades) delete next.writerUpgrades[scopeKey(entry)]
   }
   for (const reference of retainedScopeReferences(records, owner, origin)) next = removeReplicaScopePreference(next, reference, reference.purpose)
   const encoded = JSON.stringify(next)

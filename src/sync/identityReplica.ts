@@ -1,5 +1,5 @@
 import { ReplicaEngine, emptyReplicaState, type ReplicaPorts, type ReplicaState } from "@meta-uber/mesh-replication/replica-engine"
-import type { IdentityReplicaConfig } from "./blindReplication"
+import type { IdentityReplicaConfig } from "../product-replica/config"
 import { encryptPurposeBoundObject, decryptPurposeBoundObject, decodeBlindBytes, type BlindObject } from "@meta-uber/mesh-replication/rusty-replica"
 import { blindHash, canonicalBlindJson, inventoryBlindObjects, downloadBlindObject, uploadBlindObject,
   verifyBlindReceipt, type BlindReceipt, type BlindAccess } from "./blindClient"

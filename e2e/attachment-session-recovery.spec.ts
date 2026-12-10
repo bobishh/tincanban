@@ -24,7 +24,6 @@ type AttachmentRecoveryGate = {
   release(): void
   closeConnection?: () => Promise<void>
   firstConnection?: unknown
-  responseHeld?: boolean
   reconnected?: boolean
   failures?: Array<{ name?: string; message?: string }>
 }
@@ -144,64 +143,43 @@ test("Given a multi-chunk attachment transfer loses its stream, when the recipie
   const guestContext = await newRelayContext(browser, { acceptDownloads: true })
   await guestContext.route("**/api/sync-signal**", route => route.fulfill({ status: 404 }))
   const guest = await guestContext.newPage()
-  await guest.route("**/mesh-blob/src/index.ts*", async route => {
+  await guest.route("**/mesh-workspace/src/browserRuntime.ts*", async route => {
     const response = await route.fetch()
     const source = await response.text()
-    if (!/export\s+async\s+function\s+requestBlob\s*\(/.test(source)) {
-      throw new Error("Vite mesh-blob module has no requestBlob function to instrument")
-    }
-    const instrumented = `${source}\n;(() => {
-      const originalRequestBlob = requestBlob
-      const observeRequest = async function(...args) {
-        try { return await originalRequestBlob.apply(this, args) }
-        catch (error) {
-          const gate = window.__TINCANBAN_ATTACHMENT_RECOVERY_GATE__
-          if (gate) (gate.failures ??= []).push({ message: String(error) })
-          throw error
-        }
-      }
-      requestBlob = async function(connection, secret, profile, scopeId, descriptor, options) {
+    const opening = /\bstream = await connection\.openStream\(\);?/
+    if (!opening.test(source)) throw new Error("Workspace runtime has no attachment stream to instrument")
+    const instrumented = source.replace(opening, match => `${match}
+      {
         const gate = window.__TINCANBAN_ATTACHMENT_RECOVERY_GATE__
-        if (!gate?.armed || descriptor.name !== "${attachmentName}") {
-          return observeRequest.call(this, connection, secret, profile, scopeId, descriptor, options)
-        }
-        if (gate.started) {
-          if (connection !== gate.firstConnection) gate.reconnected = true
-          return observeRequest.call(this, connection, secret, profile, scopeId, descriptor, options)
-        }
-        gate.started = true
-        gate.firstConnection = connection
-        const originalClose = connection.close.bind(connection)
-        gate.closeConnection = () => originalClose()
-        const requestConnection = {
-          openStream: async function(...streamArgs) {
-            const stream = await connection.openStream.apply(connection, streamArgs)
-            if (gate.responseHeld) return stream
-            const originalRead = stream.read
-            const originalReset = stream.reset
-            return {
-              send: (...sendArgs) => stream.send.apply(stream, sendArgs),
-              closeSend: (...closeArgs) => stream.closeSend.apply(stream, closeArgs),
-              read: async (...readArgs) => {
-                gate.responseHeld = true
-                const response = Promise.resolve().then(() => originalRead.apply(stream, readArgs))
-                response.then(() => undefined, () => undefined)
-                gate.held = true
-                await gate.releaseResponse
-                return response
+        if (gate?.armed && descriptor.name === "${attachmentName}") {
+          if (gate.started) {
+            if (connection !== gate.firstConnection) gate.reconnected = true
+          } else {
+            gate.started = true
+            gate.firstConnection = connection
+            gate.closeConnection = () => connection.close()
+            const original = stream
+            stream = {
+              ...original,
+              readSome: async (...args) => {
+                if (!gate.held) {
+                  gate.held = true
+                  await gate.releaseResponse
+                }
+                try { return await original.readSome(...args) }
+                catch (error) {
+                  (gate.failures ??= []).push({ message: String(error) })
+                  throw error
+                }
               },
-              ...(typeof originalReset === "function" ? {
-                reset: async (...resetArgs) => {
-                  try { return await originalReset.apply(stream, resetArgs) }
-                  finally { gate.resets += 1 }
-                },
-              } : {}),
+              reset: async (...args) => {
+                try { return await original.reset?.(...args) }
+                finally { gate.resets += 1 }
+              },
             }
           }
         }
-        return observeRequest.call(this, requestConnection, secret, profile, scopeId, descriptor, options)
-      }
-    })()`
+      }`)
     await route.fulfill({ response, body: instrumented })
   })
 
@@ -228,20 +206,28 @@ test("Given a multi-chunk attachment transfer loses its stream, when the recipie
     await remoteAttachment.getByRole("button", { name: "Preview" }).click()
     const preview = guest.getByRole("dialog", { name: "Document preview" })
     await expect.poll(() => guest.evaluate(() => window.__TINCANBAN_ATTACHMENT_RECOVERY_GATE__?.held)).toBe(true)
-    await expect.poll(async () => guest.evaluate(async descriptorInput => {
-      const { readStoredAttachment } = await import("/src/attachments.ts")
-      return (await readStoredAttachment(descriptorInput)) !== undefined
-    }, descriptor)).toBe(false)
+    const publishedBytes = await guest.evaluate(async blobId => {
+      const root = await navigator.storage.getDirectory()
+      try {
+        const cache = await root.getDirectoryHandle("mesh-blob-cache")
+        const file = await cache.getFileHandle(`mesh-blob-${blobId.slice(7)}`)
+        return (await file.getFile()).size
+      } catch (error) {
+        if (error instanceof DOMException && error.name === "NotFoundError") return 0
+        throw error
+      }
+    }, descriptor.blobId)
+    expect(publishedBytes).toBe(0)
 
     await guest.evaluate(async () => {
       const gate = window.__TINCANBAN_ATTACHMENT_RECOVERY_GATE__
       if (!gate.closeConnection) throw new Error("The real stream connection was not captured")
       await gate.closeConnection()
+      gate.release()
     })
     await expect.poll(() => guest.evaluate(() => window.__TINCANBAN_ATTACHMENT_RECOVERY_GATE__?.resets)).toBeGreaterThan(0)
     await expect.poll(() => guest.evaluate(() => window.__TINCANBAN_ATTACHMENT_RECOVERY_GATE__?.reconnected)).toBe(true)
     await expect(guest.getByLabel("Mesh connected")).toBeVisible({ timeout: 30_000 })
-    await guest.evaluate(() => window.__TINCANBAN_ATTACHMENT_RECOVERY_GATE__?.release())
 
     try {
       await expect.poll(async () => {
@@ -439,11 +425,22 @@ test("Given an owner with two archived history generations, when adding my phone
 })
 
 
-test("Given a private board archived without a storage connection, when a new editor joins, then it receives the signed basis and can restore earlier history", async ({ page, browser }) => {
+test("Given a private board archived without a storage connection, when a new editor joins, then it receives the signed basis and can restore earlier history", async ({ page, browser }, testInfo) => {
   test.setTimeout(120_000)
   const editorContext = await newRelayContext(browser)
   try {
     const editor = await editorContext.newPage()
+    await editor.addInitScript(() => {
+      const post = Worker.prototype.postMessage
+      Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+        if ((message as { kind?: string }).kind === "archived-history-list" && !sessionStorage.getItem("archive-reader-worker-interrupted")) {
+          sessionStorage.setItem("archive-reader-worker-interrupted", "yes")
+          throw new Error("Archive reader worker interrupted")
+        }
+        Reflect.apply(post, this, [message, ...args])
+      }
+    })
+    const attachBackupProgress = await captureHistoryBackupProgress(editor, testInfo)
     await page.goto("/")
     await addLead(page, "Peer archive")
     await page.getByRole("button", { name: "Open Peer archive — Engineer", exact: true }).click()
@@ -453,25 +450,89 @@ test("Given a private board archived without a storage connection, when a new ed
     await edit.getByLabel("Role *").fill("After archive")
     await edit.getByRole("button", { name: "Save changes", exact: true }).click()
     await detail.getByRole("button", { name: "Close detail", exact: true }).click()
-
     const settings = await openSettingsFromSync(page, "Workspace")
     const maintenance = settings.getByRole("region", { name: "Workspace history" })
+    await page.evaluate(() => {
+      const post = Worker.prototype.postMessage
+      Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+        const job = message as { kind?: string; storage?: MessagePort }
+        if (job?.kind === "archive" && job.storage instanceof MessagePort) {
+          const attempts = Number(sessionStorage.getItem("history-archive-worker-attempts") ?? 0) + 1
+          sessionStorage.setItem("history-archive-worker-attempts", String(attempts))
+          Worker.prototype.postMessage = post
+          throw new Error("Cannot start archive activation worker")
+        }
+        Reflect.apply(post, this, [message, ...args])
+      }
+    })
+    await maintenance.getByRole("button", { name: "Archive older history", exact: true }).click()
+    await expect(maintenance.getByRole("alert")).toContainText("Cannot start archive activation worker")
+    expect(await page.evaluate(async () => {
+      const { defaultStorage } = await import("/src/storage.ts")
+      const { useTincanban } = await import("/src/test/stateFixture.ts")
+      return defaultStorage.readWorkspaceBaselineId(useTincanban().activeWorkspace.id)
+    })).toBeNull()
+    expect(await page.evaluate(() => sessionStorage.getItem("history-archive-worker-attempts"))).toBe("1")
     await maintenance.getByRole("button", { name: "Archive older history", exact: true }).click()
     const success = maintenance.getByRole("status").filter({ hasText: "Older history archived" })
     await expect(success.or(maintenance.getByRole("alert"))).toBeVisible({ timeout: 45_000 })
     await expect(success).toBeVisible()
+    await test.step("Reopen the compact document without rechecking the native proof in the window", async () => {
+      const restored = await page.evaluate(async () => {
+        const { useTincanban } = await import("/src/test/stateFixture.ts")
+        const { defaultStorage } = await import("/src/storage.ts")
+        const id = useTincanban().activeWorkspace.id
+        const baseline = await defaultStorage.readWorkspaceBaselineId(id)
+        defaultStorage.invalidateWorkspaceCache(id)
+        const storage = defaultStorage as unknown as { ensureReceivedHistory(): Promise<void> }
+        const original = storage.ensureReceivedHistory
+        storage.ensureReceivedHistory = async () => { throw new Error("Window opened the native received basis") }
+        try {
+          const { readFixtureWorkspace } = await import("/e2e/support/nativeDocument.ts")
+          const loaded = await readFixtureWorkspace(id)
+          if (!loaded) throw new Error("Missing compact workspace")
+          return { sameBaseline: await defaultStorage.readWorkspaceBaselineId(loaded.doc.id) === baseline && !!baseline, sameBoard: loaded.doc.id === id }
+        } finally { storage.ensureReceivedHistory = original }
+      })
+      expect(restored).toEqual({ sameBaseline: true, sameBoard: true })
+    })
     await settings.getByRole("button", { name: /^(Dismiss|Close)$/, exact: true }).first().click()
 
+    const activeBaseline = (tab: Page) => tab.evaluate(async () => {
+      const { useTincanban } = await import("/src/test/stateFixture.ts")
+      const { defaultStorage } = await import("/src/storage.ts")
+      return defaultStorage.readWorkspaceBaselineId(useTincanban().activeWorkspace.id)
+    })
+    const baseline = await activeBaseline(page)
+    expect(baseline).toBeTruthy()
     await pairWorkspace(page, editor)
+    await expect.poll(() => activeBaseline(editor)).toBe(baseline)
     await editor.getByRole("button", { name: "Open Peer archive — After archive", exact: true }).click()
     const editorDetail = editor.getByRole("dialog", { name: "Item overview" })
     await editorDetail.getByRole("tab", { name: "History", exact: true }).click()
     const history = editorDetail.getByRole("region", { name: "Item history", exact: true })
     await history.getByRole("button", { name: "Load earlier history", exact: true }).click()
     const earlier = history.locator(".item-history-entry").filter({ hasText: "Create item" })
+    await expect(history.getByRole("alert").filter({ hasText: "Archive reader worker interrupted" })).toBeVisible()
+    await expect(earlier).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "Open Peer archive — After archive", exact: true })).toBeVisible()
+    await history.getByRole("button", { name: "Retry earlier history", exact: true }).click()
     await earlier.getByRole("button", { name: "Restore this version", exact: true }).click({ timeout: 30_000 })
     await expect(history.getByText("Version restored", { exact: true })).toBeVisible({ timeout: 30_000 })
     await expect(page.getByRole("button", { name: "Open Peer archive — Engineer", exact: true })).toBeVisible()
+
+    await test.step("Export and verify an editor backup containing the retained peer history", async () => {
+      const backupSettings = await openSettingsFromSync(editor, "Identity")
+      const backups = backupSettings.getByRole("region", { name: "Private workspace recovery" })
+      const backup = await downloadPrivateWorkspaceRecovery(editor, backups)
+        .catch(async error => { await attachBackupProgress(); throw error })
+      const file = (await backup.path())!
+      const words = await backups.getByLabel("Recovery words", { exact: true }).inputValue()
+      await backups.locator('input[type="file"]').setInputFiles(file)
+      await backups.getByLabel("Recovery words to inspect").fill(words)
+      await backups.getByRole("button", { name: "Inspect recovery file", exact: true }).click()
+      await expect(backups.getByText("Coverage: Complete backup", { exact: true })).toBeVisible({ timeout: 30_000 })
+    })
   } finally { await editorContext.close() }
 })
 
@@ -555,11 +616,11 @@ test("Given a compacted shared board, when its editor removes it offline, then d
     await editorContext.setOffline(false)
     await editor.reload()
     await expect(editor.getByRole("button", { name: "Open workspaces", exact: true })).toBeEnabled()
-    expect(await editor.evaluate(async id => Boolean(await (await import("/src/storage.ts")).defaultStorage.loadWorkspaceDoc(id)), workspaceId)).toBe(true)
+    expect(await editor.evaluate(async id => Boolean(await (await import("/e2e/support/nativeDocument.ts")).readFixtureWorkspace(id)), workspaceId)).toBe(true)
     await ownerContext.setOffline(false)
     await owner.reload()
     await expect(owner.getByRole("button", { name: "Open Final archived editor change — Engineer", exact: true })).toBeVisible({ timeout: 30_000 })
-    await expect.poll(() => editor.evaluate(async id => Boolean(await (await import("/src/storage.ts")).defaultStorage.loadWorkspaceDoc(id)),
+    await expect.poll(() => editor.evaluate(async id => Boolean(await (await import("/e2e/support/nativeDocument.ts")).readFixtureWorkspace(id)),
       workspaceId), { timeout: 30_000 }).toBe(false)
   } catch (error) {
     {

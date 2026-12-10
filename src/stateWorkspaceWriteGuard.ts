@@ -29,8 +29,8 @@ export async function assertWorkspaceWritesAllowed(workspaceId?: string): Promis
   await assertWorkspaceWriteAuthorityAvailable(workspaceId)
 }
 
-export async function assertWorkspaceWriteAuthorityAvailable(workspaceId: string): Promise<void> {
-  await assertWorkspaceNotDeparting(workspaceId, stateRuntime.currentProfile?.identity.personId)
+export async function assertWorkspaceWriteAuthorityAvailable(workspaceId: string, personId = stateRuntime.currentProfile?.identity.personId): Promise<void> {
+  await assertWorkspaceNotDeparting(workspaceId, personId)
   if (typeof indexedDB !== "undefined" && await peerStore.getPendingOwnershipTransfer(workspaceId))
     throw new Error("Ownership transfer is awaiting confirmation. Reconnect and retry the same recipient.")
   if (await workspaceWritesBlocked(workspaceId)) throw new Error("Workspace writes paused: conflicting ownership records")

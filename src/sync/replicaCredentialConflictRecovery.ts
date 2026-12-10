@@ -1,5 +1,5 @@
 import { canonicalizeJson } from '../domain/identity'
-import type { PrivateReplicaConfig } from './blindReplication'
+import type { PrivateReplicaConfig } from '../product-replica/config'
 import { parsePrivateReplicaConfig } from './blindReplicaConfig'
 import { decodeBlindBytes, encodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
 import { rustyOrigin as blindOrigin } from "@meta-uber/mesh-replication/rusty-replica"
@@ -58,7 +58,7 @@ export function buildReplicaCredentialConflictRecovery(input: unknown,
   const keys = mergeReplicaContentKeyVariants(retained, contentKey)
   const subject = previousVariants[0]!
   const binding = subject.purpose === 'identity' ? { purpose: 'identity' as const, personId: subject.personId }
-    : { purpose: 'workspace' as const, workspaceId: subject.workspaceId, minimumWriterVersion: 2 as const }
+    : { purpose: 'workspace' as const, workspaceId: subject.workspaceId }
   const next = parsePrivateReplicaConfig(JSON.stringify({ ...binding, origin, scopeId: request.scopeId,
     servicePublicKey: request.servicePublicKey, ...keys, readToken, writeToken,
     policyRevision: request.expectedPolicyRevision + 1, cursor: 0, lastUploaded: '' }), sourceWire.personId)

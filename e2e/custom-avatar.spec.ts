@@ -54,7 +54,17 @@ test("Given photo settings, when the crop window cannot load, then reload recove
 })
 
 test("Given identity photo settings, when one crop is saved and another workspace opens, then the same photo appears immediately and survives reload", async ({ page }) => {
+  await page.addInitScript(() => {
+    const send = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+      const request = (message as { request?: { kind?: string; workspaceId?: string } })?.request
+      if (request?.kind === "stored-member-profile") sessionStorage.setItem(`member-profile-worker:${request.workspaceId}`, "used")
+      Reflect.apply(send, this, [message, ...args])
+    }
+  })
   await openAvatarSettings(page)
+  const firstWorkspaceId = await page.evaluate(async () =>
+    (await import("/src/test/stateFixture.ts")).useTincanban().activeWorkspace.id)
   await page.getByLabel("Choose photo").setInputFiles({
     name: "portrait.png", mimeType: "image/png", buffer: await portraitFixture(page),
   })
@@ -95,6 +105,7 @@ test("Given identity photo settings, when one crop is saved and another workspac
   await otherSettings.getByRole("tab", { name: "Identity", exact: true }).click()
   await expect(otherSettings.getByRole("region", { name: "Identity photo" })).toBeVisible()
   await expect(otherSettings.locator(".identity-avatar-preview")).toHaveAttribute("src", source!)
+  await expect.poll(() => page.evaluate(id => sessionStorage.getItem(`member-profile-worker:${id}`), firstWorkspaceId)).toBe("used")
   await otherSettings.getByRole("button", { name: "Dismiss" }).click()
   await page.getByRole("button", { name: "Open workspaces" }).click()
   await page.locator(".workspace-switch").filter({ hasText: originalTitle }).click()
@@ -122,9 +133,16 @@ test("Given a photo draft, when workspace projection fails, then profile stays s
 
   await input.setInputFiles({ name: "portrait.png", mimeType: "image/png", buffer: await portraitFixture(page) })
   const crop = page.getByRole("dialog", { name: "Crop profile photo" })
-  await page.evaluate(async () => {
-    const { defaultStorage } = await import("/src/storage.ts")
-    defaultStorage.withWorkspaceTransaction = async () => { throw new Error("Workspace projection failure injected") }
+  await page.evaluate(() => {
+    const send = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+      const { request } = message as { request?: { kind?: string; command?: { kind?: string } } }
+      if (request?.kind === "stored-workspace-command" && request.command?.kind === "setMemberAvatar") {
+        this.dispatchEvent(new ErrorEvent("error", { message: "Workspace projection failure injected" }))
+        return
+      }
+      Reflect.apply(send, this, [message, ...args])
+    }
   })
   await crop.getByRole("button", { name: "Use photo" }).first().click()
   await page.getByRole("button", { name: "Save profile", exact: true }).click()

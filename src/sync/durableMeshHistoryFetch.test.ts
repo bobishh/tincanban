@@ -15,7 +15,7 @@ function fixture() {
   host.sessions = new Map([["session", entry]])
   host.peerKey = () => "session"
   const authority = vi.mocked(readDurableMeshTransferAuthority).mockReset()
-  authority.mockResolvedValue({ identity: "identity", credential: "authority", transportSecret: "secret", profile: {} as never })
+  authority.mockResolvedValue({ identity: "identity", credential: "authority", transportSecret: "secret" })
   return { host, entry, workspaceId, baselineId, objectId, binding, authority }
 }
 
@@ -27,7 +27,7 @@ it("Given a reconnected durable mesh session after reload, when requesting archi
 
 it("Given archive access changed during a durable peer read, when bytes arrive, then reject them rather than return or cache stale data", async () => {
   const f = fixture()
-  f.authority.mockResolvedValueOnce({ identity: "identity", credential: "old", transportSecret: "secret", profile: {} as never })
+  f.authority.mockResolvedValueOnce({ identity: "identity", credential: "old", transportSecret: "secret" })
   await expect(f.host.fetchHistoryObject(f.workspaceId, f.baselineId, f.objectId, f.binding)).rejects.toThrow(/authority|access/i)
 })
 
@@ -77,7 +77,7 @@ it("Given a disconnected history peer and changed authority, when another peer i
   f.host.sessions = new Map([[f.entry.deviceId, f.entry], [other.deviceId, other]])
   f.entry.session.readHistoryObject.mockImplementation(async () => {
     f.host.sessions.delete(f.entry.deviceId)
-    f.authority.mockResolvedValue({ identity: "identity", credential: "revoked", transportSecret: "secret", profile: {} as never })
+    f.authority.mockResolvedValue({ identity: "identity", credential: "revoked", transportSecret: "secret" })
     throw new MeshNetworkError("connection lost")
   })
   await expect(f.host.fetchHistoryObject(f.workspaceId, f.baselineId, f.objectId, f.binding)).rejects.toThrow(/authority|access/i)

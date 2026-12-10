@@ -1,5 +1,5 @@
 import type { LocalProfile } from "../domain/identity"
-import { fromBase64Url, toBase64Url } from "../domain/identity"
+import { BLOB_CHUNK_BYTES } from "@meta-uber/mesh-blob"
 import type { WorkspaceGrant } from "../domain/model"
 import { defaultProofStore } from "../domain/proofs"
 import { defaultStorage } from "../storage"
@@ -10,17 +10,16 @@ import type { PeerStore, WorkspaceMeshCredential } from "./peerStore"
 import { createWorkspaceDeparture, type WorkspaceDeparture } from "./meshRecords"
 import { meshRecordSigning } from "./meshRecordSigning"
 import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
-import { workspaceSet, type WorkspaceSetStore } from "./workspaceSet"
-import { publishConfirmedToSessions } from "./durableMeshOwnershipScope"
-import { prepareDepartureSnapshot, departureDeliveryRequirements } from "./workspaceDepartureSnapshot"
+import { publishConfirmedWorkspace } from "./workspaceSet"
+import { localDepartureFiles } from "./workspaceDepartureFiles"
 
 type Ports = {
   profile(): Promise<LocalProfile>
   store: PeerStore
-  workspaceStore: WorkspaceSetStore
+  read(workspaceId: string): Promise<Uint8Array>
   heads(workspaceId: string): Promise<string[]>
   sessions(): SessionEntry[]
-  requestWebRtc(workspaceId: string): Promise<void>
+  flushPeer(workspaceId: string, endpoint: string): Promise<void>
   notify(): Promise<void>
   commit(credential: WorkspaceMeshCredential, departure: WorkspaceDeparture): Promise<void>
   publish(): Promise<void>
@@ -46,10 +45,9 @@ export class WorkspaceDepartureDelivery {
         (credential.localGrant as WorkspaceGrant | undefined)?.payload.accessEpoch ?? 1, await this.ports.heads(workspaceId),
         uniqueCertificates(profile, await defaultProofStore.listCertificates()),
         await meshRecordSigning(profile, credential, { kind: "departure" }, this.ports.store))
-      const snapshot = await workspaceSet({ ...this.ports.workspaceStore, readHistoryBaseline: undefined }, [workspaceId]).snapshot()
-      const progress = await defaultStorage.historyProgressForRead(workspaceId)
+      const blobs = await localDepartureFiles(await this.ports.read(workspaceId), departure)
       await savePendingWorkspaceDeparture({ workspaceId, personId: profile.identity.personId, departure,
-        snapshot: toBase64Url(snapshot), baselineId: progress.baselineId ?? undefined, delivered: false, removeCopy: false })
+        blobs, delivered: false, removeCopy: false })
     })
     await this.ports.notify()
     this.nextScanAt = 0
@@ -76,21 +74,14 @@ export class WorkspaceDepartureDelivery {
     const credential = await this.ports.store.getWorkspaceCredential(pending.workspaceId)
     if (!credential || (await this.ports.profile()).identity.personId !== pending.personId) return
     if (!pending.delivered) {
-      const entries = meshRustRuntime().state.decodeWorkspaceSet(fromBase64Url(pending.snapshot), [pending.workspaceId])
-      if (pending.baselineId) {
-        const baseline = await this.ports.workspaceStore.readHistoryBaseline?.(pending.workspaceId, pending.baselineId)
-        if (!baseline) throw new Error("Retained departure history is unavailable")
-        entries[0]!.historyBaseline = baseline
-      }
-      const snapshot = await prepareDepartureSnapshot(meshRustRuntime().state.encodeWorkspaceSet(entries), pending.departure,
-        this.ports.workspaceStore.blob)
-      const { needsFileTransfer, timeoutMs } = departureDeliveryRequirements(snapshot, pending.workspaceId)
-      const targets = needsFileTransfer ? sessions.filter(entry => entry.connection.transport === "webrtc") : sessions
-      if (targets.length === 0) {
-        await this.ports.requestWebRtc(pending.workspaceId)
-        return
-      }
-      if (!await publishConfirmedToSessions(targets, credential.transportSecret, snapshot, "departure delivery unconfirmed", timeoutMs)) return
+      const { workspaceId, departure, blobs } = pending
+      const control = meshRustRuntime().state.encodeWorkspaceSet([{ id: workspaceId, bytes: "",
+        mesh: { departureDelivery: { departure, blobs } } }])
+      const chunks = blobs.reduce((count, descriptor) => count + Math.ceil(descriptor.size / BLOB_CHUNK_BYTES), 0)
+      await Promise.any(sessions.map(async session => {
+        await this.ports.flushPeer(workspaceId, session.endpoint)
+        await publishConfirmedWorkspace(session.connection, credential.transportSecret, control, 12_000 + 2_000 * chunks)
+      })).catch((error: AggregateError) => { throw error.errors[0] ?? error })
       await updatePendingWorkspaceDeparture(pending.workspaceId, pending.personId, { delivered: true })
     }
     const current = await this.ports.store.getWorkspaceCredential(pending.workspaceId)

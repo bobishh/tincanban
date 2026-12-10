@@ -11,8 +11,11 @@ use meta_mesh_core::{
 };
 use serde_json::{Value, json};
 
+mod app;
+mod board_projection;
 pub mod causal_policy;
 pub mod public_projection;
+pub use app::{TincanbanAuthority, TincanbanCommand};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TincanbanCandidateAdmission {

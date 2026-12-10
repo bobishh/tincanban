@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { initializeAutomerge } from "../crdt"
 import type { WorkspaceDocumentV2 } from "../domain/model"
 import type { LocalProfile } from "../domain/identity"
-import type { BlindReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig } from "../product-replica/config"
 import { bootstrapIdentity, resetIdentityStorageForTest } from "../domain/identity"
 import { createAutomationWorkspaceGrant, defaultProofStore } from "../domain/proofs"
 import { createWorkspaceRevocation } from "./meshRecords"
@@ -27,6 +27,7 @@ vi.mock("./changeAuthorization", () => ({ readWorkspaceSigningAuthority: mocks.r
 
 import { discoverWorkspaceReplicaWorkers, refreshWorkspaceReplicaWorkers, type ReplicaWriterWorker } from "./workspaceReplicaWorkers"
 import { AutomationWriterDependencyError } from "./replicaDependencyError"
+import * as documentWorker from "./workspaceDocumentWorkerClient"
 
 const workspaceId = "workspace-1"
 const rusty = { origin: "https://rusty.example.test", scopeId: "scope-current", keyEpoch: 2,
@@ -37,7 +38,7 @@ const profile = { identity: { personId: "owner-person" } } as LocalProfile
 const receipt = { signerKeyId: "A".repeat(43), signature: "signed-receipt",
   payload: { kind: "rusty-scope-policy-receipt", version: 1, serviceId: "A".repeat(43), scopeId: rusty.scopeId,
     personId: "owner-person", revision: 3, revoked: false, challengeId: "challenge-1",
-    authorizationHash: "B".repeat(43), minimumWriterVersion: 2 } } as never
+    authorizationHash: "B".repeat(43) } } as never
 
 beforeEach(() => {
   mocks.readAuthority.mockReset().mockResolvedValue({ authority: null, invalid: false })
@@ -61,7 +62,7 @@ beforeEach(() => {
     definitionId: input.definitionId, integrationId: input.integrationId, executorPersonId: input.executorPersonId,
     description: { workspaceId, definitionId: input.definitionId, executorPersonId: input.executorPersonId,
       grantId: `grant-${input.definitionId}`, expiresAt: 42, state: "paused", adoptionRequired: false,
-      storage: { ...input.storage, policyRevision: 3, minimumWriterVersion: 2 } },
+      storage: { ...input.storage, policyRevision: 3 } },
   } }))
 })
 
@@ -107,6 +108,23 @@ function worker(id: string, integrationId = `route-${id}`): ReplicaWriterWorker 
 }
 
 describe("workspace Rusty writer refresh cohort helper", () => {
+  it("Given a browser Rusty upgrade, when discovering automation routes, then read the saved scope in a worker and stop if inspection fails", async () => {
+    const readBoard = vi.fn(() => document())
+    const app = { readWorkspaceDoc: readBoard, getCurrentProfile: () => profile }
+    const inspect = vi.spyOn(documentWorker, "readStoredReplicaAutomationRoutes").mockRejectedValueOnce(new Error("Route inspection stopped"))
+      .mockResolvedValue([{ origin: "https://automation.example.test", definitionId: "browser-route",
+        executorPersonId: "executor-browser-route", grantId: "grant-browser-route" }])
+    descriptions["browser-route"] = { storage: { ...rusty } }
+    vi.stubGlobal("window", {})
+    try {
+      await expect(discoverWorkspaceReplicaWorkers(app, config, async () => {})).rejects.toThrow("Route inspection stopped")
+      expect(mocks.inspect).not.toHaveBeenCalled()
+      await expect(discoverWorkspaceReplicaWorkers(app, config, async () => {})).resolves.toEqual([worker("browser-route")])
+      expect(inspect).toHaveBeenCalledWith(workspaceId)
+      expect(readBoard).not.toHaveBeenCalled()
+    } finally { vi.stubGlobal("window", undefined); inspect.mockRestore() }
+  })
+
   it("Given paused and deleted typed workers, When discovering one Rusty scope, Then include each matching route and skip other scopes", async () => {
     descriptions["matching-paused"] = { storage: { ...rusty } }
     descriptions["matching-deleted"] = { storage: { ...rusty } }
@@ -238,14 +256,14 @@ describe("workspace Rusty writer refresh cohort helper", () => {
     const targets = [worker("first"), worker("second")]
     mocks.refresh.mockResolvedValueOnce({ identity: { origin: targets[0]!.origin, workspaceId, definitionId: "first",
       integrationId: targets[0]!.integrationId, executorPersonId: targets[0]!.executorPersonId, description: {
-        grantId: "changed-grant", expiresAt: 42, state: "paused", storage: { ...rusty, policyRevision: 3, minimumWriterVersion: 2 } } } })
+        grantId: "changed-grant", expiresAt: 42, state: "paused", storage: { ...rusty, policyRevision: 3 } } } })
     await expect(refreshWorkspaceReplicaWorkers(profile, config, receipt, targets, async () => {})).rejects.toThrow(/grant|unchanged|state/i)
     expect(mocks.refresh).toHaveBeenCalledTimes(1)
 
     mocks.refresh.mockReset().mockImplementation(async (_profile, input) => ({ identity: { origin: input.origin,
       workspaceId, definitionId: input.definitionId, integrationId: input.integrationId,
       executorPersonId: input.executorPersonId, description: { grantId: `grant-${input.definitionId}`, expiresAt: 42,
-        state: "paused", storage: { ...input.storage, policyRevision: 3, minimumWriterVersion: 2 } } } }))
+        state: "paused", storage: { ...input.storage, policyRevision: 3 } } } }))
     let checks = 0
     await expect(refreshWorkspaceReplicaWorkers(profile, config, receipt, targets, () => {
       checks++

@@ -109,7 +109,7 @@ type MeshTestHooks = {
   publishWorkspace: (workspaceId: string, follow?: boolean) => Promise<void>
   broadcastWorkspaceGossip: (workspaceId: string) => Promise<void>
   installSession: (...args: [string, string, string, string, number | undefined, "incoming" | "outgoing", Partial<SyncConnection>,
-    boolean?, string?, boolean?, string?, boolean?, ("mesh-owner-workspace-offer" | "mesh-owner-workspace-offer-page-v1")?, boolean?, string?]) => Promise<boolean>
+    boolean?, string?, boolean?, string?, boolean?, ("mesh-owner-workspace-offer" | "mesh-owner-workspace-offer-page-v1")?, string?]) => Promise<boolean>
   dialLoop: (signal: AbortSignal) => Promise<void>
   scheduleDials: (localDeviceId: string, signal: AbortSignal) => Promise<void>
   mergeOwnershipTransfers: (credential: TestCredential, transfers: WorkspaceOwnershipTransfer[]) => Promise<TestCredential>
@@ -1059,7 +1059,7 @@ describe("DurableMesh peer catalog gossip", () => {
     const mesh = new DurableMesh({
       transport: {} as never,
       workspace: {} as never,
-      workspaceStore: { read: () => snapshot } as never,
+      workspaceStore: { readMesh: () => snapshot } as never,
       getProfile: async () => ({ identity: { personId: "local-person" }, device: { deviceId: "local-device" } } as never),
       store: {
         getWorkspaceCredential: async () => credential,
@@ -1082,9 +1082,10 @@ describe("DurableMesh peer catalog gossip", () => {
     const internal = meshHooks(mesh)
     await internal.installSession("workspace-1", "remote-device", "instance-1",
       "2026-09-16T09:00:00.000Z", 1, "incoming", oldConnection,
-      false, "incoming-test", false, "", false, undefined, false, "remote-endpoint")
+      false, "incoming-test", false, "", false, undefined, "remote-endpoint")
     expect(internal.sessions.size).toBe(1)
     const publish = internal.publishAll()
+    void snapshot.catch(() => undefined)
     rejectSnapshot(new Error("publish failed"))
     await publish
     await vi.waitFor(() => expect(internal.sessions.size).toBe(0))
@@ -1093,7 +1094,7 @@ describe("DurableMesh peer catalog gossip", () => {
     snapshot = Promise.resolve(new Uint8Array([1]))
     await internal.installSession("workspace-1", "remote-device", "instance-1",
       "2026-09-16T09:00:00.000Z", 1, "incoming", replacementConnection,
-      false, "incoming-replacement", false, "", false, undefined, false, "remote-endpoint")
+      false, "incoming-replacement", false, "", false, undefined, "remote-endpoint")
     const replacement = internal.sessions.get("workspace-1:remote-device:instance-1")?.session
     resolveOldAccept(undefined as never)
     await Promise.resolve()

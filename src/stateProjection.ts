@@ -1,5 +1,7 @@
+import { attachmentName } from "./domain/filePresentation";
 import { hasEntityKind } from "./domain/model"
 import type * as Automerge from "@automerge/automerge/slim";
+import type { Preset } from "./domain/seeds"
 import { isEntityVisible } from "./domain/ancestry";
 import { archivedItemsForBoard, isArchiveColumn } from "./domain/archive";
 import {
@@ -23,7 +25,7 @@ import type {
 function localFileName(
   reference: AttachedDocument["file"] | PdfArtifact["pdf"],
 ): string | undefined {
-  return reference?.type === "local-file" ? reference.fileName : undefined;
+  return reference && "type" in reference && reference.type === "local-file" ? reference.fileName : undefined;
 }
 
 function projectDocuments(doc: Automerge.Doc<WorkspaceDocumentV2>): Document[] {
@@ -79,16 +81,16 @@ function projectArtifacts(doc: Automerge.Doc<WorkspaceDocumentV2>): Artifact[] {
       kind: artifact.artifactKind,
       title: artifact.title,
       templateId: artifact.templateId,
-      pdfPath: localFileName(artifact.pdf) ?? artifact.pdf.fileName,
+      pdfPath: localFileName(artifact.pdf) ?? attachmentName(artifact.pdf),
       sourceMarkdownPath: localFileName(artifact.sourceMarkdown),
       createdAt: artifact.createdAt,
       updatedAt: artifact.updatedAt,
     }));
 }
 
-export function projectWorkspace(
-  doc: Automerge.Doc<WorkspaceDocumentV2>,
-): Workspace {
+export type WorkspaceView = { meta: { id: string; title: string; presetKey: Preset }; workspace: Workspace }
+
+export function projectWorkspaceView(doc: Automerge.Doc<WorkspaceDocumentV2>): WorkspaceView {
   const board = Object.values(doc.entities).find(
     (entity): entity is Board => hasEntityKind(entity, "board"),
   );
@@ -102,10 +104,10 @@ export function projectWorkspace(
         isItem(entity) && (isEntityVisible(doc.entities, entity.id) || archivedIds.has(entity.id)),
     )
     .map(item => projectItemPriority(board, item, board?.cardPresentation?.narrativeFieldId));
-  return {
+  return { meta: { id: doc.id, title: doc.title, presetKey: board?.preset?.key ?? "blank" }, workspace: {
     items,
     documents: projectDocuments(doc),
     templates: projectTemplates(doc),
     artifacts: projectArtifacts(doc),
-  };
+  } };
 }

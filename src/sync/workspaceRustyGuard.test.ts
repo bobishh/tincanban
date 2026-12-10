@@ -3,7 +3,7 @@ import { assertParticipantStorageAccess } from "./workspaceRustyGuard"
 import { peerStore } from "./peerStore"
 import * as storageAccess from "./workspaceRustyAccess"
 import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
-import type { BlindReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig } from "../product-replica/config"
 import { WorkspaceUnavailableError } from "../workspaceAvailability"
 import * as workspaceDocuments from "./workspaceDocumentWorkerClient"
 

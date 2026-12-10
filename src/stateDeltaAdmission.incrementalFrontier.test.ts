@@ -9,13 +9,14 @@ import * as authorityFingerprint from "./sync/authorityFingerprint"
 import { durableAdmittedFrontierCredential, importIncomingWorkspaceHistory, exportDocumentAuthorizationBundle,
   localWorkspaceAdmissionAuthority, prepareLocalChangeAuthorizations, recordGenesisAuthority,
 } from "./sync/changeAuthorization"
-import { reusableDeltaAdmission } from "./stateDeltaAdmission"
-import { recognizeAdmittedIncrementalFrontier } from "./stateIncomingWorkspace"
+import { retainedWorkspaceDeltaBase, reusableDeltaAdmission } from "./stateDeltaAdmission"
+import { recognizeAdmittedIncrementalFrontier } from "./sync/workspaceIncomingAdmission"
 import { WorkspaceStorage } from "./storage"
 import { createSyncActions } from "./stateSyncActions"
 import { readWorkspaceBasisSnapshot } from "./storageJournal"
 import type { WorkspaceAuthorityRecord } from "./sync/peerStore"
 import * as admissionClient from "./sync/workspaceAdmissionClient"
+import * as documentWorker from "./sync/workspaceDocumentWorkerClient"
 import type { StoredCausalEvidence } from "./storageJournalRecords"
 import type { WorkspaceDocumentV2 } from "./domain/model"
 
@@ -139,6 +140,31 @@ it("Given a matching incremental packet, when authority changes after that check
     expect(await readWorkspaceBasisSnapshot(admitted.id)).toEqual(admitted.basis)
     expect((await admitted.storage.readDeltaFrontier(admitted.id))?.revision).toBeGreaterThan(0)
   } finally { authority.mockRestore(); release(admitted) }
+})
+
+it("Given a retained delta frontier, when browser recovery needs its full basis, then request worker assembly for the exact journal without serializing the active document", async () => {
+  const admitted = await admittedDelta()
+  const { storage, id, local, profile } = admitted
+  const before = await storage.readDeltaFrontier(id)
+  const { credentialFingerprint } = await localWorkspaceAdmissionAuthority(local, profile)
+  const save = vi.mocked(Automerge.save)
+  const bytes = Automerge.save(local)
+  const retained = await storage.withWorkspaceTransaction(id, transaction => retainedWorkspaceDeltaBase(local, transaction, credentialFingerprint))
+  const work = vi.spyOn(documentWorker, "readRetainedDeltaBaseInWorker").mockResolvedValue(retained && { ...retained, document: bytes })
+  const baseline = vi.spyOn(documentWorker, "readHistoryBaselineIdInWorker").mockResolvedValue(null)
+  vi.stubGlobal("window", {})
+  try {
+    save.mockClear()
+    const recover = () => storage.withWorkspaceTransaction(id, transaction => retainedWorkspaceDeltaBase(local, transaction, credentialFingerprint))
+    await expect(recover()).resolves.toMatchObject({ heads: before?.heads, document: bytes })
+    expect(work).toHaveBeenCalledWith({ workspaceId: id, frontier: before, heads: before?.heads,
+      revision: await storage.readWorkspaceRevision(id), credentialFingerprint })
+    expect(save).not.toHaveBeenCalled()
+    work.mockRejectedValueOnce(new Error("Delta worker stopped"))
+    await expect(recover()).rejects.toThrow("Delta worker stopped")
+    expect(await storage.readDeltaFrontier(id)).toEqual(before)
+    await expect(recover()).resolves.toMatchObject({ heads: before?.heads, document: bytes })
+  } finally { vi.stubGlobal("window", undefined); work.mockRestore(); baseline.mockRestore(); release(admitted) }
 })
 
 async function recognize(admitted: AdmittedDelta, authorization: unknown = admitted.authorization,

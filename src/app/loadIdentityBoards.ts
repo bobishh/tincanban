@@ -5,11 +5,10 @@ import { isCurrentIdentityProfile } from "../domain/identity"
 import { defaultStorage } from "../storage"
 import { refreshAvailableWorkspaces } from "../statePersistence"
 import { createIdentityReplica } from "../sync/identityReplicaStore"
-import { createBlindReplica } from "../sync/blindReplicaStore"
-import type { BlindReplicaConfig } from "../sync/blindReplication"
+import { createWorkspaceMirrorReplica } from "../sync/workspaceMirrorReplica"
+import type { BlindReplicaConfig } from "../product-replica/config"
 import { getIdentityReplicaConfigurations, getReplicaConfigurations } from "../sync/privateReplicaRepository"
 import { recordIdentityBrowserSignIn } from "./identityBrowserSignIn"
-import { hasEntityKind } from "../domain/model"
 import { parseBoardRouteUrl, resolveEligibleBoardRoute, type EligibleBoardRoute } from "./boardRoute"
 import { peerStore } from "../sync/peerStore"
 import type { IdentityPeerRecoveryOptions } from "../sync/identityPeerRecovery"
@@ -97,7 +96,7 @@ export async function loadIdentityBoards(app: App, returnPath = "/", recoverPeer
             await peerRecovery.routeReady(config.workspaceId)
           }
           guard()
-          if (!await createBlindReplica(config, app, guard, async () => {}).pull()) {
+          if (!await (await createWorkspaceMirrorReplica(app, config, guard)).pull()) {
             throw new IdentityBoardLoadPending("Your boards are still loading.")
           }
           await showAvailable()
@@ -179,7 +178,8 @@ async function missingWorkspaceIds(app: App, ids: string[], guard: () => void): 
   const absent: string[] = []
   for (const id of ids) {
     guard()
-    try { await app.withWorkspaceDoc(id, () => undefined) } catch { absent.push(id) }
+    try { if ((await app.readWorkspaceSummary(id)).id !== id) absent.push(id) }
+    catch { absent.push(id) }
   }
   return absent
 }
@@ -228,12 +228,8 @@ async function readLoadedWorkspaceRoutes(app: App,
   for (const workspace of available) {
     guard()
     try {
-      const route = await app.withWorkspaceDoc(workspace.id, document => {
-        if (document.id !== workspace.id) return null
-        const board = Object.values(document.entities).find(entity => hasEntityKind(entity, "board"))
-        return board ? { boardId: board.id, workspaceId: workspace.id, emptyDefault: isEmptyDefaultBoard(document) } : null
-      })
-      if (route) eligible.push(route)
+      const { id, boardId, emptyDefault } = await app.readWorkspaceSummary(workspace.id, { classifyDefault: true })
+      if (id === workspace.id && boardId && emptyDefault !== undefined) eligible.push({ boardId, workspaceId: id, emptyDefault })
     } catch { /* Unreadable workspaces cannot be route targets. */ }
   }
   guard()

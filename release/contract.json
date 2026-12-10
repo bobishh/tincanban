@@ -6,12 +6,14 @@
       "identityDevice": 1,
       "privateReplicas": 5,
       "workspaceSnapshot": 3,
+      "workspaceAttachmentDescriptor": 1,
       "instanceManagementActions": 3,
       "workspaceDeparture": 1
     },
     "automation": {
       "automationState": 5,
       "workspaceSnapshot": 3,
+      "workspaceAttachmentDescriptor": 1,
       "instanceManagementActions": 3
     }
   },
@@ -38,6 +40,7 @@
     "automation-state@5",
     "automation-instance-actions@3",
     "workspace-history-snapshot@2",
-    "workspace-document-changes@3"
+    "workspace-document-changes@3",
+    "workspace-attachment-descriptor@1"
   ]
 }

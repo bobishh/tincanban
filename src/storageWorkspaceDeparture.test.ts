@@ -11,7 +11,7 @@ beforeEach(async () => {
 
 it("Given an offline leave intent, when delivery resumes after reload, then retain the same signed departure and removal request until delivery completes", async () => {
   const departure = { record: { payload: { personId: "person", workspaceId: "board", accessEpoch: 1 }, signature: "signature" } } as never
-  await savePendingWorkspaceDeparture({ workspaceId: "board", personId: "person", departure, snapshot: "frozen-snapshot", delivered: false, removeCopy: false })
+  await savePendingWorkspaceDeparture({ workspaceId: "board", personId: "person", departure, blobs: [], delivered: false, removeCopy: false })
   expect(await readPendingWorkspaceDeparture("board", "person")).toMatchObject({ departure, delivered: false })
   await expect(completeWorkspaceDeparture("board", "person")).rejects.toThrow("not confirmed")
   await expect(assertWorkspaceNotDeparting("board", "person")).rejects.toThrow("queued for delivery")
@@ -25,8 +25,8 @@ it("Given an offline leave intent, when delivery resumes after reload, then reta
 
 it("Given two identities leave the same board, when one delivery completes, then retain the other identity's exact pending work without enumerating unrelated data", async () => {
   vi.spyOn(localDb, "listLocalKeys").mockRejectedValue(new Error("Unexpected full-store enumeration"))
-  const first = { workspaceId: "board", personId: "first", departure: {} as never, snapshot: "first-snapshot", delivered: false, removeCopy: true }
-  const second = { ...first, personId: "second", snapshot: "second-snapshot" }
+  const first = { workspaceId: "board", personId: "first", departure: {} as never, blobs: [], delivered: false, removeCopy: true }
+  const second = { ...first, personId: "second" }
   await Promise.all([savePendingWorkspaceDeparture(first), savePendingWorkspaceDeparture(second)])
   expect(await readPendingWorkspaceDeparture("board", "first")).toEqual(first)
   expect(await readPendingWorkspaceDeparture("board", "second")).toEqual(second)
@@ -37,8 +37,8 @@ it("Given two identities leave the same board, when one delivery completes, then
   expect(await readPendingWorkspaceDeparture("board", "second")).toEqual(second)
 })
 
-it("Given storage fails at the atomic departure commit, when retrying after reload, then never lose the discovery index or leave an orphaned hidden snapshot", async () => {
-  const entry = { workspaceId: "board", personId: "person", departure: {} as never, snapshot: "frozen", delivered: false, removeCopy: true }
+it("Given storage fails at the atomic departure commit, when retrying after reload, then preserve the discovery index and pending record together", async () => {
+  const entry = { workspaceId: "board", personId: "person", departure: {} as never, blobs: [], delivered: false, removeCopy: true }
   const commit = vi.spyOn(localDb, "compareAndSwapLocal").mockRejectedValueOnce(new Error("Storage unavailable"))
   await expect(savePendingWorkspaceDeparture(entry)).rejects.toThrow("Storage unavailable")
   expect(await readPendingWorkspaceDeparture("board", "person")).toBeNull()
@@ -48,7 +48,7 @@ it("Given storage fails at the atomic departure commit, when retrying after relo
   commit.mockRejectedValueOnce(new Error("Storage unavailable"))
   await expect(completeWorkspaceDeparture("board", "person")).rejects.toThrow("Storage unavailable")
   expect(await listPendingWorkspaceDepartures()).toEqual([{ workspaceId: "board", personId: "person", delivered: true }])
-  expect((await readPendingWorkspaceDeparture("board", "person"))?.snapshot).toBe("frozen")
+  expect(await readPendingWorkspaceDeparture("board", "person")).toEqual({ ...entry, delivered: true })
   await completeWorkspaceDeparture("board", "person")
   expect(await listPendingWorkspaceDepartures()).toEqual([])
 })

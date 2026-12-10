@@ -1,4 +1,4 @@
-import { privateReplicaConflictSourceDifference } from "./privateReplicaConflictSource"
+import { privateReplicaConflictSourceDifference, requireReplicaConflictSource } from "./privateReplicaConflictSource"
 import type { useTincanban } from '../state'
 import { canonicalizeJson, sha256Base64Url, type LocalProfile } from '../domain/identity'
 import { assertSigningContextCurrent } from '../domain/signingContext'
@@ -12,9 +12,8 @@ import { blindObjectId, blindProducerHeaders, discoverBlindKeeper, verifyBlindRe
 import { readBlindJson } from './rustyHttp'
 import { createRustyIdentityProfileScopeFetcher } from "./rustyIdentityTransport"
 import { rustyOrigin as blindOrigin } from "@meta-uber/mesh-replication/rusty-replica"
-import type { PrivateReplicaConfig } from './blindReplication'
+import type { PrivateReplicaConfig } from '../product-replica/config'
 import { assertRetainsReplicaContentKeys, contentKeysForEpoch } from "./replicaContentKeys"
-import { createWorkspaceAttachmentIndex } from "./attachmentIndexScope"
 import { privateReplicaBinding } from './privateReplicaBinding'
 import { buildReplicaCredentialConflictRecovery } from './replicaCredentialConflictRecovery'
 import { parseReplicaCredentialConflictFreeze, type ReplicaCredentialConflictFreeze } from './replicaCredentialConflictFreeze'
@@ -76,7 +75,7 @@ async function enrollmentBinding(freeze: ReplicaCredentialConflictFreeze): Promi
     readTokenHash: await sha256Base64Url(new TextEncoder().encode(next.readToken)),
     writeTokenHash: await sha256Base64Url(new TextEncoder().encode(next.writeToken)),
     scopePurpose: next.purpose === 'identity' ? 'person-identity' : 'workspace',
-    ...(next.purpose === 'identity' ? {} : { minimumWriterVersion: 2 as const }) }
+    }
 }
 async function workerDescription(worker: Worker, proof: AutomationInstanceIdentityProof) {
   const issuedAt = proof?.signed?.payload?.issuedAt
@@ -152,6 +151,7 @@ async function validateJournal(input: unknown, profile: LocalProfile): Promise<J
     Object.keys(journal).some(key => !['kind', 'version', 'freeze', 'capture', 'workers', 'policy', 'drained', 'activated'].includes(key))) throw new Error('Invalid conflict recovery journal')
   const freeze = parseReplicaCredentialConflictFreeze(journal.freeze, profile.identity.personId, journal.freeze.origin)
   if (freeze.signerDeviceId !== profile.device.deviceId || !same(journal.capture.sourceWire, freeze.proposal.sourceWire)) throw new Error('Conflict recovery signer or source evidence changed')
+  requireReplicaConflictSource(journal.capture)
   assertConflictKeysRetained(journal)
   // Retain and verify earlier automation evidence without making device recovery depend on its host.
   if (journal.capture.progress) {
@@ -200,7 +200,7 @@ function conflictRecoverySteps(state: ConflictExecution) {
         await traceRecoveryPhase(trace, 'approveReplacementPolicy', () => approveRustyScope(next, profile, false, {
           scopePurpose: next.purpose === 'identity' ? 'person-identity' : 'workspace',
           expectedPolicyRevision: freeze.proposal.expectedPolicyRevision, requireExactRetry: true,
-          ...(next.purpose === 'identity' ? {} : { minimumWriterVersion: 2 }), ensureCurrent: live, confirmed: async receipt => {
+          ensureCurrent: live, confirmed: async receipt => {
             const binding = await traceRecoveryPhase(trace, 'readPolicyIntentBinding', () => enrollmentBinding(freeze))
             const request = await traceRecoveryPhase(trace, 'readPolicyIntent', () => readScopeEnrollmentIntent(binding))
             if (!request) throw new Error('Original replacement policy request is unavailable')
@@ -213,7 +213,7 @@ function conflictRecoverySteps(state: ConflictExecution) {
         if (!pending) { await save({ ...state.journal(), drained: { progress: capture.progress } }); return }
         await live()
         const objectId = await traceRecoveryPhase(trace, 'identifyOriginalOutboxObject', () => blindObjectId(pending.object))
-        const response = await traceRecoveryPhase(trace, 'uploadOriginalOutbox', () => scopeFetch(`${origin}/v2/scopes/${scopeId}/objects/${objectId}?writerVersion=2&observedSequence=${pending.observedSequence ?? 0}`, {
+        const response = await traceRecoveryPhase(trace, 'uploadOriginalOutbox', () => scopeFetch(`${origin}/v2/scopes/${scopeId}/objects/${objectId}?observedSequence=${pending.observedSequence ?? 0}`, {
           method: 'PUT', signal: AbortSignal.timeout(30000), headers: { ...blindProducerHeaders(next), Authorization: `Bearer ${next.writeToken}`, 'Content-Type': 'application/json', 'X-Rusty-Request-Id': pending.requestId }, body: JSON.stringify(pending.object) }))
         const receipt = await traceRecoveryPhase(trace, 'verifyOriginalOutboxReceipt', () => readBlindJson<BlindReceipt>(response, 16384))
         const progress = { ...capture.progress!, generation: capture.progress!.generation + 1, lastUploaded: pending.hash, ...(pending.revision === undefined ? {} : { uploadedRevision: pending.revision }), ...(pending.identity === undefined ? {} : { contentIdentity: pending.identity }) }
@@ -249,16 +249,16 @@ async function prepareConflictAuthority(app: ReturnType<typeof useTincanban>, pr
     const ownerWorkspaceIds = [...new Set([workspaceId, ...capture.previousVariants.flatMap(config => config.purpose === 'identity' ? [] : [config.workspaceId])])]
     const contexts: Array<Awaited<ReturnType<typeof workspaceOwnerSigningContext>>> = []
     for (const id of ownerWorkspaceIds) {
-      const document = await app.readWorkspaceDoc(id)
+      const workspace = await app.readWorkspaceSummary(id)
       guardIdentity()
-      if (!document || document.id !== id || document.ownerPersonId !== personId) throw new Error('Only the current Owner can recover this connection')
+      if (!workspace || workspace.id !== id || workspace.ownerPersonId !== personId) throw new Error('Only the current Owner can recover this connection')
       contexts.push(await workspaceOwnerSigningContext(profile, id, 'rusty-credential-conflict-recovery', { origin, scopeId }))
     }
     const guard = async () => { guardIdentity(); for (const context of contexts) await assertSigningContextCurrent(context); guardIdentity() }
     await guard()
     const service = await discoverBlindKeeper(origin)
     await guard()
-    if (service.scopeManagement !== 1 || service.scopeEnrollmentRetry !== 1 || service.writerPolicy?.maximumWriterVersion !== 2) throw new Error('Update Rusty before connection recovery')
+    if (service.scopeManagement !== 1 || service.scopeEnrollmentRetry !== 1) throw new Error('Update Rusty before connection recovery')
     return { guard, service, profileRaw }
 }
 
@@ -283,10 +283,6 @@ export async function recoverRustyCredentialConflict(app: ReturnType<typeof useT
     const { guard, service } = prepared
     const profileRaw = prepared.profileRaw
     if (!journal) {
-      // Additively expose legacy locators under stable encryption bindings before credentials move.
-      for (const config of [...capture.previousVariants, ...(capture.progressConfig ? [capture.progressConfig] : [])]) {
-        if (config.purpose !== 'identity') await createWorkspaceAttachmentIndex(personId, config, guardIdentity).read()
-      }
       await guard()
       const expectedPolicyRevision = await traceRecoveryPhase(trace, 'readPolicyRevision',
         () => readRustyScopePolicyRevision({ origin, scopeId, servicePublicKey: service.servicePublicKey }, profile, guard))
@@ -309,7 +305,6 @@ export async function recoverRustyCredentialConflict(app: ReturnType<typeof useT
     }
     if (journal.freeze.proposal.next.servicePublicKey !== service.servicePublicKey) throw new Error('Rusty service pin changed during saved recovery')
     const freeze = journal.freeze, frozenRaw = JSON.stringify(freeze)
-    let reportedRetiredDependencies = false
     const live = async () => {
       await traceRecoveryPhase(trace, 'checkLiveOwnerAuthority', guard)
       const currentFreeze = await traceRecoveryPhase(trace, 'readLiveFreeze', () => readLocal(freezeKey))
@@ -318,11 +313,6 @@ export async function recoverRustyCredentialConflict(app: ReturnType<typeof useT
         const difference = await traceRecoveryPhase(trace, 'compareLiveSourceAndOutbox', async () =>
           privateReplicaConflictSourceDifference(await capturePrivateReplicaConflict(personId, origin, scopeId, freeze), journal!.capture))
         if (difference) throw new Error(`Exact conflict source or original outbox changed during recovery (${difference})`)
-        if (!reportedRetiredDependencies && journal!.capture.sourceConditions.length > 1) {
-          reportedRetiredDependencies = true
-          recordRecoveryPhase("completed", { phase: "reconcileRetiredDependencies", "workspace.id": trace.workspaceId,
-            "server.address": trace.serverHost, "recovery.transition_id": trace.transitionId })
-        }
       }
       await traceRecoveryPhase(trace, 'recheckLiveOwnerAuthority', guard)
     }
@@ -350,13 +340,16 @@ export async function recoverRustyCredentialConflict(app: ReturnType<typeof useT
         const pushed = await traceRecoveryPhase(trace, 'publishFreshIdentitySnapshot', () => createIdentityReplica(config, profile, guardIdentity).push())
         if (!pushed) throw new Error('Profile still changing; resume fresh-key confirmation')
       } else {
-        const { createBlindReplica } = await traceRecoveryPhase(trace, 'loadBlindReplicaStore', () => import('./blindReplicaStore'))
-        await traceRecoveryPhase(trace, 'publishFreshWorkspaceSnapshot', () => createBlindReplica(config, app, guardIdentity, async () => {}).flushCurrentSnapshot())
+        const { createWorkspaceMirrorReplica } = await traceRecoveryPhase(trace, 'loadWorkspaceMirror', () => import('./workspaceMirrorReplica'))
+        await traceRecoveryPhase(trace, 'publishFreshWorkspaceSnapshot', async () =>
+          (await createWorkspaceMirrorReplica(app, config, guardIdentity)).flushCurrentSnapshot())
       }
       await live()
       const stateKey = privateReplicaStateStorageKey(personId), stateRaw = await traceRecoveryPhase(trace, 'readSnapshotStateForCompletion', () => readLocal(stateKey))
-      const progress = await traceRecoveryPhase(trace, 'verifyFreshSnapshotReceipt', () => getPrivateReplicaProgress(personId, config))
-      if (progress.pending || !progress.lastUploaded) throw new Error('Fresh-key snapshot receipt is still pending')
+      if (config.purpose === 'identity') {
+        const progress = await traceRecoveryPhase(trace, 'verifyFreshSnapshotReceipt', () => getPrivateReplicaProgress(personId, config))
+        if (progress.pending || !progress.lastUploaded) throw new Error('Fresh-key snapshot receipt is still pending')
+      }
       const archiveKey = `${journalKey}.completed.${freeze.id}`, archived = await traceRecoveryPhase(trace, 'readRecoveryArchive', () => readLocal(archiveKey))
       if (archived !== null && archived !== raw) throw new Error('Recovery audit archive differs')
       await traceRecoveryPhase(trace, 'completeRecoveryCAS', async () => {

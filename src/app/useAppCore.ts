@@ -1,5 +1,5 @@
 import { computed, onScopeDispose, ref, watch } from "vue"
-import { workspaceRole, effectiveWorkspaceOwner, exportAuthorizationBundle, exportDocumentAuthorizationBundle } from "../sync/changeAuthorization"
+import { exportAuthorizationBundle, exportDocumentAuthorizationBundle } from "../sync/changeAuthorization"
 import { canWorkspace, type WorkspaceRole } from "../domain/permissions"
 import { bootstrapIdentity } from "../domain/identity"
 import { useTincanban } from "../state"
@@ -15,12 +15,13 @@ import { useDeviceSync } from "../sync/useDeviceSync"
 import { createPeerBoardChecks } from "../sync/peerBoardFreshness"
 import { meshTrace } from "../sync/meshTrace"
 import { useAppMesh } from "./useAppMesh"
-import { configureAttachmentFetcher, readStoredAttachment, writeStoredAttachment } from "../attachments"
-import { workspaceBlobDescriptor } from "./workspaceMetadata"
+import { configureAttachmentFetcher } from "../attachments"
 import { workspaceChatRoomId } from "../domain/workspaceChatRoom"
 import { useIdentityProfileRecovery } from "./useIdentityProfileRecovery"
 import { createLazyWorkspacePeerHistorySource } from "../sync/workspacePeerHistorySourceLoader"
 import { deliverIndependent, startSharedBoardDelivery } from "./boardDelivery"
+import { WorkspaceUnavailableError } from "../workspaceAvailability"
+import { PeerHistoryReceiveTicket } from "../sync/peerHistoryReceiveTicket"
 
 type ArchiveUndo = { workspaceId: string; itemId: string; title: string }
 
@@ -86,8 +87,8 @@ function useAppCollaboration(tincanban: ReturnType<typeof useTincanban>, ui: Ret
   const peerHistorySource = createLazyWorkspacePeerHistorySource({ getProfile: () => tincanban.getCurrentProfile(),
     withWorkspaceDoc: tincanban.withWorkspaceDoc })
   configureChat(
-    id => tincanban.withWorkspaceDoc(id, doc => doc.ownerPersonId),
-    id => tincanban.withWorkspaceDoc(id, workspaceChatRoomId),
+    async id => (await tincanban.readWorkspaceSummary(id)).ownerPersonId,
+    async id => workspaceChatRoomId(await tincanban.readWorkspaceSummary(id)),
   )
   const profileRecovery = useIdentityProfileRecovery(tincanban)
   const chatWorkspaceId = computed(() => tincanban.ready.value ? tincanban.activeWorkspace.id : "")
@@ -118,52 +119,36 @@ function useAppCollaboration(tincanban: ReturnType<typeof useTincanban>, ui: Ret
       }),
       merge: (id, bytes, authorization, receivedBasis, ensureCurrent) => timedWorkspaceStoreStage("merge", id, () =>
         tincanban.mergeAuthorizedWorkspace(id, bytes, authorization, undefined, receivedBasis, ensureCurrent)),
-      commitReceivedWorkspace: (id, bytes, authorization, receivedBasis, ensureCurrent) => timedWorkspaceStoreStage("commit-received", id, () =>
-        tincanban.commitReceivedWorkspace(id, bytes, authorization, undefined, receivedBasis, ensureCurrent)),
-      receiveHistoryBaseline: async (id, workspaceBytes, authorization, descriptor, reader, baselineDocument) => {
+      receiveHistoryBaseline: async (id, _workspaceBytes, _authorization, descriptor, reader, baselineDocument) => {
         const profile = tincanban.getCurrentProfile()
         if (!profile) throw new Error("Identity unavailable during peer history receive")
-        return (await import("../sync/browserPeerHistoryBaselineReceive")).receivePeerBrowserHistoryBaseline({
-          workspaceId: id, workspaceBytes, authorization, descriptor, baselineDocument, reader, tincanban,
-          ensureCurrent: () => {
-            if (tincanban.getCurrentProfile()?.identity.personId !== profile.identity.personId ||
-                tincanban.getCurrentProfile()?.device.deviceId !== profile.device.deviceId) throw new Error("Identity changed during peer history receive")
-          },
+        return (await import("../sync/workspaceDocumentWorkerClient")).receivePeerHistoryInWorker({
+          workspaceId: id, personId: profile.identity.personId, descriptor, baselineDocument,
+        }, reader, () => {
+          if (tincanban.getCurrentProfile()?.identity.personId !== profile.identity.personId ||
+              tincanban.getCurrentProfile()?.device.deviceId !== profile.device.deviceId) throw new Error("Identity changed during peer history receive")
         })
       },
-      activateHistoryBaseline: async (id, candidate) => {
-        const profile = tincanban.getCurrentProfile()
-        if (!profile) throw new Error("Identity unavailable during peer history activation")
-        return (await import("../sync/browserPeerHistoryBaselineReceive")).activatePeerBrowserHistoryBaseline({
-          workspaceId: id, candidate, tincanban,
-          ensureCurrent: () => {
-            if (tincanban.getCurrentProfile()?.identity.personId !== profile.identity.personId ||
-                tincanban.getCurrentProfile()?.device.deviceId !== profile.device.deviceId) throw new Error("Identity changed during peer history activation")
-          },
-        })
+      activateHistoryBaseline: async (id, ticket) => {
+        if (!(ticket instanceof PeerHistoryReceiveTicket)) throw new Error("Peer history activation requires a worker ticket")
+        await ticket.activate(id)
       },
       recordVerifiedOwnerWorkspace: id => tincanban.recordVerifiedOwnerWorkspace(id),
       readAuthorization: (bytes, id) => timedWorkspaceStoreStage("read-authorization", id ?? "unknown", () =>
-        id ? tincanban.withWorkspaceDoc(id, doc => {
-          if (doc.id !== id) throw new Error("Workspace authorization scope changed")
-          // Root metadata selects fresh authority; the exporter still includes raw/quarantined proofs.
-          return exportDocumentAuthorizationBundle({ id: doc.id, ownerPersonId: doc.ownerPersonId })
-        }) : exportAuthorizationBundle(bytes)),
+        readPeerWorkspaceAuthorization(tincanban, bytes, id)),
       ...peerHistorySource,
       activate: tincanban.switchWorkspace,
       readChat: exportChat,
       mergeChat: receiveChat,
       blob: {
-        resolve: (workspaceId, blobId) => tincanban.withWorkspaceDoc(workspaceId, doc => workspaceBlobDescriptor(doc, blobId)),
-        read: readStoredAttachment,
-        write: writeStoredAttachment,
+        resolve: async (workspaceId, blobId) =>
+          (await import("../sync/workspaceDocumentWorkerClient")).readStoredWorkspaceAttachment(workspaceId, blobId),
       },
     },
     origin: () => window.location.origin,
     availableWorkspaces: tincanban.availableWorkspaces,
     activeWorkspaceId: () => tincanban.activeWorkspace.id || "default",
-    workspaceOwner: id => timedWorkspaceStoreStage("owner-check", id, () =>
-      resolveWorkspaceOwner(tincanban.withWorkspaceDoc, id)),
+    workspaceOwner: id => timedWorkspaceStoreStage("owner-check", id, () => resolveWorkspaceOwner(id)),
   })
   const policy = useWorkspacePolicy(tincanban, ui, sync)
   const blindReplication = useBlindReplication(tincanban)
@@ -220,11 +205,18 @@ async function timedWorkspaceStoreStage<T>(stage: string, workspaceId: string, o
   }
 }
 
-async function resolveWorkspaceOwner(withWorkspaceDoc: ReturnType<typeof useTincanban>["withWorkspaceDoc"], id: string) {
-  return withWorkspaceDoc(id, async doc => {
-    await workspaceRole(doc, await bootstrapIdentity("My Device"))
-    return effectiveWorkspaceOwner(id, doc.ownerPersonId)
-  })
+async function resolveWorkspaceOwner(id: string) {
+  const { readStoredWorkspaceAccess } = await import("../sync/workspaceDocumentWorkerClient")
+  const access = await readStoredWorkspaceAccess(id, await bootstrapIdentity("My Device"))
+  if (!access) throw new WorkspaceUnavailableError()
+  return access.ownerPersonId
+}
+
+async function readPeerWorkspaceAuthorization(app: ReturnType<typeof useTincanban>, bytes: Uint8Array, id?: string) {
+  if (!id) return exportAuthorizationBundle(bytes)
+  const workspace = await app.readWorkspaceSummary(id)
+  if (workspace.id !== id) throw new Error("Workspace authorization scope changed")
+  return exportDocumentAuthorizationBundle(workspace)
 }
 
 function useWorkspacePolicy(tincanban: ReturnType<typeof useTincanban>, ui: ReturnType<typeof useAppUiState>, sync: ReturnType<typeof useDeviceSync>) {

@@ -1,5 +1,5 @@
 import type { useTincanban } from "../state"
-import type { BlindReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig } from "../product-replica/config"
 import { peerStore } from "./peerStore"
 import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
 import { workspaceRole } from "./changeAuthorization"

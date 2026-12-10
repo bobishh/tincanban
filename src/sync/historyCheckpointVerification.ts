@@ -1,9 +1,12 @@
 import { free, getChangesMetaSince, getHeads, load, save, stats } from "@automerge/automerge/slim"
 import { defaultStorage } from "../storage"
 import type { HistoryCheckpointRequest, HistoryCheckpointResult, HistoryPressureRequest, HistoryPressureResult } from "./peerHistoryArchiveWorkerContract"
+import { readWorkspaceEngineArchiveSource, readWorkspaceEngineCheckpoint } from "./workspaceEngineCheckpoint"
 
 export async function checkStoredHistoryCheckpoint({ workspaceId, ownerPersonId, checkStoredOwner, bytes }:
   HistoryCheckpointRequest): Promise<HistoryCheckpointResult> {
+  const checkpoint = await readWorkspaceEngineCheckpoint(workspaceId)
+  if (checkpoint) return checkJournalArchiveSource(workspaceId, ownerPersonId, bytes, readWorkspaceEngineArchiveSource(checkpoint))
   const evidence = await defaultStorage.loadCausalEvidence(workspaceId)
   if (!evidence?.decisions.length || evidence.decisions.some(decision => decision.status.type !== "admitted")) return "incomplete"
   if (checkStoredOwner) {
@@ -26,7 +29,20 @@ export async function checkStoredHistoryCheckpoint({ workspaceId, ownerPersonId,
   } finally { free(raw); if (snapshot) free(snapshot) }
 }
 
+function checkJournalArchiveSource(workspaceId: string, ownerPersonId: string, bytes: Uint8Array | undefined,
+  source: ReturnType<typeof readWorkspaceEngineArchiveSource>): HistoryCheckpointResult {
+  if (!source.fullyAdmitted) return "incomplete"
+  const admitted = load<{ id: string; ownerPersonId: string }>(source.document)
+  let requested: ReturnType<typeof load> | undefined
+  try {
+    if (admitted.id !== workspaceId || admitted.ownerPersonId !== ownerPersonId) return "mismatch"
+    requested = bytes ? load(bytes) : undefined
+    return !requested || getHeads(requested).sort().join() === getHeads(admitted).sort().join() ? "covered" : "mismatch"
+  } finally { free(admitted); if (requested) free(requested) }
+}
+
 export async function readStoredWorkspaceBytes(workspaceId: string): Promise<Uint8Array | null> {
+  if (await readWorkspaceEngineCheckpoint(workspaceId)) return readStoredAdmittedWorkspaceBytes(workspaceId)
   const bytes = await defaultStorage.loadCausalBytes(workspaceId)
   return bytes ? bytes.slice() : readStoredAdmittedWorkspaceBytes(workspaceId)
 }

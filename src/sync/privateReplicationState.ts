@@ -1,5 +1,6 @@
 import { ref } from "vue"
-import type { BlindReplicaConfig,IdentityReplicaConfig,PrivateReplicaConflictSummary } from "./blindReplication"
+import type { BlindReplicaConfig, IdentityReplicaConfig } from "../product-replica"
+import type { PrivateReplicaConflictSummary } from "./privateReplicaRepository"
 import type { ReplicaHealth } from "./replicationHealth"
 import type { RegisteredDevice } from "../domain/model"
 import type { AttachmentCoverageStatus } from "./attachmentReplicationTypes"

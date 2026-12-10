@@ -97,6 +97,13 @@ for (const exit of ["Dismiss", "Close", "Escape"]) {
 
 test("Given paired browser profiles, when either peer changes a card, then the other board updates without another QR", async ({ browser, page }) => {
   test.setTimeout(90_000)
+  await page.addInitScript(() => {
+    const send = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+      if ((message as { kind?: string })?.kind === "authorization-export") sessionStorage.setItem("proof-export-worker", "yes")
+      Reflect.apply(send, this, [message, ...args])
+    }
+  })
   const peerContext = await browser.newContext()
   const peer = await peerContext.newPage()
 
@@ -126,6 +133,7 @@ test("Given paired browser profiles, when either peer changes a card, then the o
     await hostDialog.getByRole("button", { name: "Approve device" }).click()
     await expect(peerDialog.getByText("Device enrolled", { exact: true })).toBeVisible({ timeout: 25_000 })
     await expect(hostDialog.getByText("Device enrolled", { exact: true })).toBeVisible({ timeout: 25_000 })
+    expect(await page.evaluate(() => sessionStorage.getItem("proof-export-worker"))).toBe("yes")
     await expect(peer.getByText("1 card · 0 docs")).toBeVisible()
     await peerDialog.getByRole("button", { name: "Close", exact: true }).first().click()
     await hostDialog.getByRole("button", { name: "Close", exact: true }).first().click()
@@ -137,6 +145,7 @@ test("Given paired browser profiles, when either peer changes a card, then the o
     await peer.getByLabel("Company *").fill("Intercom")
     await peer.getByLabel("Role *").fill("Software Engineer")
     await peer.getByRole("button", { name: "Create item" }).click()
+    await expect(peer.getByRole("button", { name: "Open Intercom — Software Engineer" })).toBeVisible()
 
     // Then no second QR or import is needed for the host board to converge.
     await expect(page.getByText("2 cards · 0 docs")).toBeVisible({ timeout: 20_000 })
@@ -167,18 +176,21 @@ test("Given a shared board and no Rusty, when an Identity photo arrives on anoth
     }
     await participant.evaluate(async () => {
       const { useTincanban } = await import("/src/test/stateFixture.ts")
-      const { defaultStorage } = await import("/src/storage.ts")
       const app = useTincanban()
       const sharedId = app.activeWorkspace.id
       await app.createWorkspaceAsync("Other board", "blank")
-      const original = defaultStorage.withWorkspaceTransaction.bind(defaultStorage)
-      let failNext = true
-      defaultStorage.withWorkspaceTransaction = async (id, operation) => {
-        if (id === sharedId && failNext) {
-          failNext = false
-          throw new Error("Temporary shared profile write failure")
+      const post = Worker.prototype.postMessage
+      let attempts = 0
+      Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+        const request = (message as { request?: { kind?: string; workspaceId?: string; command?: { kind?: string } } })?.request
+        if (request?.kind === "stored-workspace-command" && request.workspaceId === sharedId && request.command?.kind === "setMemberAvatar") {
+          sessionStorage.setItem("shared-avatar-write-attempts", String(++attempts))
+          if (attempts === 1) {
+            this.dispatchEvent(new ErrorEvent("error", { message: "Temporary shared profile write failure" }))
+            return
+          }
         }
-        return original(id, operation)
+        Reflect.apply(post, this, [message, ...args])
       }
     })
     await expect(participant.getByRole("region", { name: "Other board", exact: true })).toBeVisible()
@@ -198,6 +210,7 @@ test("Given a shared board and no Rusty, when an Identity photo arrives on anoth
     await expect(page.getByRole("region", { name: "Rusty", exact: true })).toContainText("P2P only")
     await expect(page.locator(".mesh-member .participant-avatar-photo")).toHaveCount(0)
     await expect(page.locator(".mesh-member .participant-avatar-photo")).toHaveAttribute("src", source, { timeout: 30_000 })
+    expect(await participant.evaluate(() => Number(sessionStorage.getItem("shared-avatar-write-attempts")))).toBeGreaterThanOrEqual(2)
     await expect(participant.getByRole("region", { name: "Other board", exact: true })).toBeVisible()
   } finally { await participantContext.close() }
 })

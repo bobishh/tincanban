@@ -1,6 +1,6 @@
 import { expect, test } from "./support/coverage"
 import { createJobSearchWorkspace, ensureJobSearchWorkspace } from "./support/workspaces"
-import type { WorkspaceTransactionContext } from "../src/storageTransactionAccess"
+import { holdWorkspaceWorkerRequest } from "./support/workspaceWorkerGate"
 
 test("Given boards with identical names, when choosing an invitation scope, then the current board is distinct and an empty selection cannot generate a link", async ({ page }) => {
   await page.goto("/")
@@ -124,42 +124,18 @@ test.describe("Workspaces and Generic Board UI (Outer Scenarios)", () => {
     await page.getByRole("button", { name: "Open workspaces" }).click()
     const workspace = dialog.locator(".workspace-item", { hasText: "Archive pending board" })
     await workspace.getByRole("button", { name: "Archive", exact: true }).click()
-    await page.evaluate(async () => {
-      type ArchiveGateWindow = Window & { __TINCANBAN_ARCHIVE_GATE__?: { started: boolean; reject: () => void; restore: () => void } }
-      const storage = (await import("/src/storage.ts")).defaultStorage
-      const original = storage.withWorkspaceTransaction.bind(storage)
-      let pending = true
-      let rejectCommit: ((reason: Error) => void) | undefined
-      const gateWindow = window as ArchiveGateWindow
-      gateWindow.__TINCANBAN_ARCHIVE_GATE__ = {
-        started: false,
-        reject: () => {
-          pending = false
-          rejectCommit?.(new Error("Storage failure injected"))
-        },
-        restore: () => { storage.withWorkspaceTransaction = original },
-      }
-      storage.withWorkspaceTransaction = function <T>(workspaceId: string,
-        operation: (transaction: WorkspaceTransactionContext) => Promise<T>) {
-        if (!pending) return original(workspaceId, operation)
-        return new Promise<T>((_resolve, reject) => {
-          rejectCommit = reject
-          gateWindow.__TINCANBAN_ARCHIVE_GATE__!.started = true
-        })
-      }
-    })
+    const gate = await holdWorkspaceWorkerRequest(page, "stored-workspace-command")
     await workspace.getByRole("button", { name: "Archive workspace" }).click()
-    await expect.poll(() => page.evaluate(() => (window as Window & { __TINCANBAN_ARCHIVE_GATE__?: { started: boolean } }).__TINCANBAN_ARCHIVE_GATE__?.started)).toBe(true)
+    await gate.wait()
     await expect.poll(() => dialog.getByRole("button", { name: "Archive", exact: true }).evaluateAll(buttons => buttons.every(button => (button as HTMLButtonElement).disabled))).toBe(true)
     await expect(workspace.getByRole("button", { name: "Cancel" })).toBeDisabled()
     await expect(workspace.getByRole("button", { name: "Archiving…" })).toBeDisabled()
-    await page.evaluate(() => (window as Window & { __TINCANBAN_ARCHIVE_GATE__?: { reject: () => void } }).__TINCANBAN_ARCHIVE_GATE__?.reject())
+    await gate.fail("Storage failure injected")
     await expect(workspace.getByRole("alert")).toContainText("Storage failure injected")
     await expect(workspace.getByRole("button", { name: "Archive workspace" })).toBeEnabled()
     await expect(workspace.getByRole("button", { name: "Archive", exact: true })).toBeEnabled()
     await expect(workspace.getByRole("button", { name: "Cancel" })).toBeEnabled()
     await expect(workspace.locator(".workspace-switch").filter({ hasText: "Archive pending board" })).toBeVisible()
-    await page.evaluate(() => (window as Window & { __TINCANBAN_ARCHIVE_GATE__?: { restore: () => void } }).__TINCANBAN_ARCHIVE_GATE__?.restore())
     await workspace.getByRole("button", { name: "Archive workspace" }).click()
     await expect(dialog.locator(".workspace-switch").filter({ hasText: "Archive pending board" })).toHaveCount(0)
     await expect(dialog.locator(".workspace-switch").filter({ hasText: "Untitled" })).toBeVisible()

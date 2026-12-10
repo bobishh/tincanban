@@ -3,7 +3,7 @@ import { bootstrapIdentity, resetIdentityStorageForTest, sha256Base64Url, signEn
 import * as local from "../localDb"
 import { exportPrivateReplicaState, receivePrivateReplicaState, getPrivateReplicaProgress, getIdentityReplicaConfigurations, privateReplicaStateStorageKey, setReplicaPreference } from "./privateReplicaRepository"
 import { RustyManagementRepository, type ManagementBinding, type PortableManagementRecord } from "./rustyManagementRepository"
-import type { IdentityReplicaConfig } from "./blindReplication"
+import type { IdentityReplicaConfig } from "../product-replica/config"
 import type { RustyManagementCapability } from "./rustyManagementCapability"
 import { captureIdentityCatalogAccess, installIdentityCatalogAccess, readIdentityCatalogAccess } from "./identityCatalogAccess"
 

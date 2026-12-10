@@ -263,7 +263,7 @@ async function prepareRustyExchangeConnection(input: RustyExchangeInput,
 function attestationKey(config: Awaited<ReturnType<typeof getReplicaConfigurations>>[number],
   recipient: VerifiedRustyRecipient, current: CurrentWorkspaceAuthority): string {
   const grant = recipient.grant
-  return canonicalizeJson([config.origin, config.scopeId, config.policyRevision, config.keyEpoch, config.minimumWriterVersion,
+  return canonicalizeJson([config.origin, config.scopeId, config.policyRevision, config.keyEpoch,
     config.readToken, config.writeToken, config.contentKey, config.historicalContentKeys, config.historicalContentKeyVariants,
     grant.payload.grantId, grant.payload.accessEpoch ?? 1, recipient.publicKey, current.scopeAuthoritySnapshot,
     config.boardAccess ?? null])

@@ -8,7 +8,7 @@ This image contains `/reaction/engine.mjs`, a portable domain module. It has no
 HTTP listener, database driver, writable state volume, scheduler, or standalone
 service. Reflux supplies the readonly source, secrets and Node host, serializes
 participant operations, and persists identity, replica, command receipts and
-unconfirmed uploads in the reaction's PostgreSQL state. The same encrypted
+the workspace checkpoint and unconfirmed uploads in the reaction's PostgreSQL state. The same encrypted
 identity and exact pending commands survive process exit and deployment.
 
 The **Job search automation** reflex has its own workflow, rules and run history
@@ -25,7 +25,7 @@ classification uses the same durable CLEF journal as other reactions; queued
 commands retain the original event and raw MIME. Input and command envelopes are
 bounded at 2 MiB to carry the maximum 1 MiB raw message in base64url, while source,
 AI, result and output JSON remain bounded at 1 MiB. A command is completed only
-after its signed change and Rusty receipt are confirmed. Retries retain the
+after a peer durably acknowledges its signed change or Rusty confirms storage. Retries retain the
 original classification evidence, command ID and bytes.
 
 A confidently relevant email that uniquely matches an existing card can append to

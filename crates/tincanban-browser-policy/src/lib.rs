@@ -7,8 +7,10 @@ use meta_mesh_policy::state::{
     strict_causal_input, strict_protocol_value, to_value,
 };
 pub use meta_mesh_policy::*;
-use tincanban_authority::causal_policy;
+use tincanban_authority::{TincanbanAuthority, causal_policy};
 use wasm_bindgen::prelude::*;
+
+meta_mesh_workspace::export_workspace_policy!(TincanbanAuthority::default);
 
 #[wasm_bindgen]
 pub struct WasmTincanbanAdmission;

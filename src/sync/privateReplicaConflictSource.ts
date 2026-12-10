@@ -1,19 +1,13 @@
 import { canonicalizeJson } from "../domain/identity"
 import type { PrivateReplicaConflictCapture } from "./privateReplicaRepository"
-import { parseState, retiredReplicaStateKeys, scopeKey, stateKey } from "./privateReplicaRepositoryState"
+import { parseState, scopeKey, stateKey } from "./privateReplicaRepositoryState"
 
-function authoritativeSourceCondition(capture: PrivateReplicaConflictCapture) {
-  const key = stateKey(capture.sourceWire.personId), retired = new Set(retiredReplicaStateKeys(capture.sourceWire.personId))
-  const seen = new Set<string>()
-  for (const condition of capture.sourceConditions) {
-    if (seen.has(condition.key) || (condition.key !== key && !retired.has(condition.key))) {
-      throw new Error("Invalid credential recovery source dependency")
-    }
-    seen.add(condition.key)
-  }
-  const condition = capture.sourceConditions.find(condition => condition.key === key)
-  if (!condition || typeof condition.value !== "string") throw new Error("Authoritative credential recovery source condition is missing")
-  return { key: condition.key, value: condition.value }
+export function requireReplicaConflictSource(capture: PrivateReplicaConflictCapture) {
+  const key = stateKey(capture.sourceWire.personId)
+  const conditions = capture.sourceConditions
+  if (!Array.isArray(conditions) || conditions.length !== 1 || conditions[0]?.key !== key ||
+      typeof conditions[0].value !== "string") throw new Error("Invalid credential recovery source dependency")
+  return { key, value: conditions[0].value }
 }
 
 function sourceEvidence(capture: PrivateReplicaConflictCapture) {
@@ -21,11 +15,10 @@ function sourceEvidence(capture: PrivateReplicaConflictCapture) {
   void sourceConditions
   const owner = capture.sourceWire.personId, origin = capture.previousVariants[0]?.origin
   if (!origin) throw new Error("Credential conflict source origin is missing")
-  const condition = authoritativeSourceCondition(capture), state = parseState(condition.value, owner)
+  const condition = requireReplicaConflictSource(capture), state = parseState(condition.value, owner)
   const frozenScopes = new Set(state.entries.filter(entry => entry.origin === origin).map(scopeKey))
   // Other origins keep replicating while this origin's credentials are frozen.
   const progress = Object.fromEntries(Object.entries(state.progress).filter(([key]) => frozenScopes.has(key)))
-  // Old journals retain obsolete dependency names; only the authoritative record remains a live dependency.
   return { ...evidence, sourceConditions: [{ key: condition.key, value: canonicalizeJson({ ...state, progress }) }] }
 }
 
@@ -34,10 +27,7 @@ function repositoryDifference(left: PrivateReplicaConflictCapture, right: Privat
   const rightState = right.sourceConditions.find(condition => condition.key === stateKey(right.sourceWire.personId))
   if (!leftState?.value || !rightState?.value) return "repositoryState"
   const a = parseState(leftState.value, left.sourceWire.personId), b = parseState(rightState.value, right.sourceWire.personId)
-  for (const part of ["actorId", "writerUpgrades"] as const) {
-    if (canonicalizeJson({ value: a[part] }) !== canonicalizeJson({ value: b[part] })) return `repositoryState.${part}`
-  }
-  return "repositoryState"
+  return a.actorId === b.actorId ? "repositoryState" : "repositoryState.actorId"
 }
 
 /** Compare frozen evidence, not unrelated progress; activation still CASes the latest complete record. */

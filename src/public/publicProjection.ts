@@ -1,3 +1,4 @@
+import { attachmentMediaType, attachmentName, isBlobReference } from "../domain/filePresentation"
 import { compareRanks } from "../domain/ancestry"
 import { columnColors } from "../domain/columnColors"
 import { itemNarrative } from "../domain/narrative"
@@ -267,12 +268,12 @@ function attachedReferences(entity: Entity): PublicFileReference[] {
 }
 async function readPublicFile(entity: Entity, file: PublicFileReference, readFile?: PublicProjectionPorts["readFile"]): Promise<{ bytes: Uint8Array; fileName: string; mediaType: string }> {
   if (file.reference) {
-    if (file.reference.type !== "blob") throw new Error(`Attachment ${file.reference.fileName} is local to one device and cannot be published`)
+    if (!isBlobReference(file.reference)) throw new Error(`Attachment ${attachmentName(file.reference)} is local to one device and cannot be published`)
     let bytes: Uint8Array | undefined
     try { bytes = await readFile?.(file.reference) }
-    catch (cause) { throw new Error(`Attachment ${file.reference.fileName} is unavailable; reconnect a source device before publishing`, { cause }) }
-    if (!bytes) throw new Error(`Attachment ${file.reference.fileName} is unavailable; reconnect a source device before publishing`)
-    return { bytes, fileName: file.reference.fileName, mediaType: file.reference.mimeType }
+    catch (cause) { throw new Error(`Attachment ${attachmentName(file.reference)} is unavailable; reconnect a source device before publishing`, { cause }) }
+    if (!bytes) throw new Error(`Attachment ${attachmentName(file.reference)} is unavailable; reconnect a source device before publishing`)
+    return { bytes, fileName: attachmentName(file.reference), mediaType: attachmentMediaType(file.reference) }
   }
   const bytes = new TextEncoder().encode(file.text ?? "")
   return { bytes, fileName: `${safeFileName(entity.title)}.${file.suffix ?? "txt"}`, mediaType: file.mediaType ?? "text/plain;charset=utf-8" }

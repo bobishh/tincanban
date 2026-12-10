@@ -6,7 +6,6 @@ import { BrowserMeshDialScheduler, BrowserMeshOutgoingHandshake, BrowserMeshSess
 import { adaptVerifiedWorkspaceAdvertisement, connectToDevice, type DeviceRoute } from "@meta-uber/mesh-replication/protocol"
 import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
 import { defaultProofStore } from "../domain/proofs"
-import type { BlobDescriptor } from "@meta-uber/mesh-blob"
 import { verifyWorkspaceMemberBundle, type WorkspaceMemberBundle } from "./meshRecords"
 import { type WorkspaceMeshCredential, type WorkspacePeerRecord } from "./peerStore"
 import { workspaceAuthorityFingerprint } from "./authorityFingerprint"
@@ -17,10 +16,9 @@ import { DurableMeshBase, MeshDialCancelled, MeshNodeRestart, CAUSAL_WRITE_ADMIS
 import { DurableMeshHandshake } from "./durableMeshHandshake"
 import { participantWorkspaceSession } from "./participantWorkspaceStore"
 import type { ArchiveObjectReadBinding } from "@meta-uber/mesh-replication/history-archive"
-import { fetchBlobFromCurrentSessions, persistDepartureFiles, respondToCurrentBlobRequest } from "./durableMeshBlobFetch"
-import { createDurablePeerHistoryGuard } from "./durablePeerHistoryGuard"
 import { readDurableMeshTransferAuthority } from "./durableMeshTransferAuthority"
 import { fetchDurableMeshHistoryObject, fetchDurableMeshHistoryBaseline, fetchDurableMeshHistoryDocument } from "./durableMeshHistoryFetch"
+import { isWorkspaceKeeperRoute } from "./nativeKeeperRoute"
 import { MeshDialRouteSelector, routeLeaseFields, routedOwnerWorkspaceIds } from "./durableMeshDialRoutes"
 
 function isCleanConnectionClose(error: unknown): boolean {
@@ -48,7 +46,7 @@ export class DurableMeshSessions extends DurableMeshHandshake {
     this.options.onDiagnostic?.("")
   }
   private readonly dialScheduler = new BrowserMeshDialScheduler<WorkspacePeerRecord>({
-    peers: async () => this.dialRoutes.select(await this.peerInstances()),
+    peers: async () => this.dialRoutes.select((await this.peerInstances()).filter(peer => !isWorkspaceKeeperRoute(peer))),
     hasSession: (workspaceId, deviceId, instanceId) => this.hasPeerSession(workspaceId, deviceId, instanceId),
     peerKey: (workspaceId, deviceId, instanceId) => this.peerKey(workspaceId, deviceId, instanceId),
     routeFailures: key => this.routeFailures(key),
@@ -70,15 +68,6 @@ export class DurableMeshSessions extends DurableMeshHandshake {
     putVerifiedBundle: (credential, bundle) => this.putVerifiedBundle(credential, bundle),
     trace: (event, detail, level) => this.trace(event, detail, level),
   }, this.handshakeCodec)
-
-  protected async requestWorkspaceWebRtc(workspaceId: string): Promise<void> {
-    if (!this.node?.dialWebRtc || this.stopped || this.options.networkOnline?.() === false) return
-    const peers = await this.peerInstances(workspaceId)
-    const targets = peers.filter(peer => this.sessions.get(this.peerKey(workspaceId, peer.deviceId, peer.instanceId))
-      ?.connection.transport === "irohRelay")
-    const signal = AbortSignal.timeout(8_000)
-    await Promise.allSettled(targets.map(peer => this.dialDevice([peer], signal, true)))
-  }
 
   protected async dialLoop(signal: AbortSignal) {
     let nextRouteRefreshAt = Date.now() + DurableMeshBase.ROUTE_RENEW_MS
@@ -105,6 +94,7 @@ export class DurableMeshSessions extends DurableMeshHandshake {
     const certificates = uniqueCertificates(profile, await defaultProofStore.listCertificates())
     for (const credential of await this.activeCredentialsForProfile(await this.store.listWorkspaceCredentials(), profile)) {
       await this.refreshOwnBundle(credential, profile, this.node!.endpointId, certificates)
+      await this.announceWorkspaceRoute(credential, profile)
     }
     await this.publishAll()
     return Date.now() + DurableMeshBase.ROUTE_RENEW_MS
@@ -149,7 +139,7 @@ export class DurableMeshSessions extends DurableMeshHandshake {
       const installed = await this.installSession(peer.workspaceId, peer.deviceId, value.instanceId,
         value.issuedAt, value.routeSequence, "outgoing", value.connection,
         value.heartbeatSupported, value.connectionId, value.ownershipReceiptSupported,
-        value.personId, value.ownerWorkspaceSupported, value.ownerWorkspaceOfferFrame, value.blobTransferSupported, value.endpoint)
+        value.personId, value.ownerWorkspaceSupported, value.ownerWorkspaceOfferFrame, value.endpoint)
       if (installed) await this.refreshWorkspaceGossip(peer.workspaceId)
       if (installed && value.ownerWorkspaceOfferFrame) {
         const credential = await this.store.getWorkspaceCredential(peer.workspaceId)
@@ -195,7 +185,6 @@ export class DurableMeshSessions extends DurableMeshHandshake {
       this.throwIfDialCancelled(signal, routeSignal, node)
       connection = await this.openPeerConnection(peer, route, key, connectionId, node, webRtcOnly)
       const handshake = await this.exchangeOutgoingHandshake(connection, peer, credential, connectionId)
-      if (handshake.response.capabilities.includes("departure-delivery-v1")) this.departureDeliveryConnections.add(connection)
       if (handshake.response.capabilities?.includes("identity-device-preferences-v1")) this.identityPreferenceConnections.add(connection)
       credential = handshake.credential
       if (Array.isArray(handshake.response.revocations)) await this.mergeRevocations(credential, handshake.response.revocations)
@@ -246,7 +235,7 @@ export class DurableMeshSessions extends DurableMeshHandshake {
       ownershipTransfers: ownershipTransfers(credential), successionPolicy: successionPolicy(credential),
       successionVotes: successionVotes(credential), successionClaims: successionClaims(credential),
       revocations: revocations(credential), deviceRevocations: deviceRevocations(credential), departures: departures(credential),
-      ownerWorkspaceIds, capabilities: [...this.handshakeCodec.capabilities(), CAUSAL_WRITE_ADMISSION_CAPABILITY, "identity-device-preferences-v1", "departure-delivery-v1"] }, peer.workspaceId)
+      ownerWorkspaceIds, capabilities: [...this.handshakeCodec.capabilities(), CAUSAL_WRITE_ADMISSION_CAPABILITY, "identity-device-preferences-v1"] }, peer.workspaceId)
   }
 
   protected async verifyOutgoingHandshakePeer(credential: WorkspaceMeshCredential, bundle: WorkspaceMemberBundle) {
@@ -298,7 +287,6 @@ export class DurableMeshSessions extends DurableMeshHandshake {
             throw new MeshNetworkError("Direct peer session is no longer current")
           }
         } }
-      const guard = createDurablePeerHistoryGuard(context)
       const created = participantWorkspaceSession(this.options.workspaceStore, context,
         this.identityPreferenceConnections.has(input.connection), input.connection, error => {
           if (error) {
@@ -310,19 +298,14 @@ export class DurableMeshSessions extends DurableMeshHandshake {
             this.options.onDiagnostic?.("")
           }
         }, {
+          onOwnershipTransfer: (catalog, guard) => this.receiveOwnershipTransfer(input.workspaceId, input.remotePersonId, catalog, guard),
+          onDepartureDelivery: (delivery, guard) => this.receiveDepartureDelivery(input.workspaceId, input.remotePersonId, delivery, guard),
           ownerWorkspaceOfferFrame: input.ownerWorkspaceOfferFrame,
           onOwnerWorkspaceOffer: input.ownerWorkspaceOfferFrame && input.remotePersonId === input.profile.identity.personId
             ? bytes => this.receiveOwnerWorkspaceOffer(bytes, input.remotePersonId,
               input.connection, credential.transportSecret) : undefined,
           onGossipPacket: input.remoteEndpoint
             ? packet => this.receiveWorkspaceGossipPacket(input.workspaceId, input.remoteEndpoint, packet) : undefined,
-          beforeDurableAcknowledgement: bytes => persistDepartureFiles(bytes, { workspaceId: input.workspaceId,
-            profile: input.profile, remotePersonId: input.remotePersonId, connection: input.connection, connectionId: input.connectionId,
-            secret: credential.transportSecret, blob: this.options.workspaceStore.blob, ensureCurrent: guard }),
-          onBlobRequest: input.blobTransferSupported
-            ? (stream, frame) => respondToCurrentBlobRequest({ workspaceId: input.workspaceId, deviceId: input.deviceId, transport: input.connection.transport,
-              secret: credential.transportSecret, blob: this.options.workspaceStore.blob, store: this.store, ensureCurrent: guard }, stream, frame)
-            : undefined,
         })
       this.rustyAccessMaintenance.set(input.connection, created.maintenance)
       return created
@@ -361,30 +344,15 @@ export class DurableMeshSessions extends DurableMeshHandshake {
     connectionId = this.connectionId(direction), ownershipReceiptSupported = false,
     remotePersonId = "", ownerWorkspaceSupported = false,
     ownerWorkspaceOfferFrame: "mesh-owner-workspace-offer" | "mesh-owner-workspace-offer-page-v1" | undefined = undefined,
-    blobTransferSupported = false, remoteEndpoint = "") {
+    remoteEndpoint = "") {
     try {
       return await this.browserSessions.install({ workspaceId, deviceId, instanceId, remoteIssuedAt, remoteRouteSequence,
         direction, connection, heartbeatSupported, connectionId, ownershipReceiptSupported,
-        remotePersonId, ownerWorkspaceSupported, ownerWorkspaceOfferFrame, blobTransferSupported, remoteEndpoint })
+        remotePersonId, ownerWorkspaceSupported, ownerWorkspaceOfferFrame, remoteEndpoint })
     } finally {
       const current = this.sessions.get(this.peerKey(workspaceId, deviceId, instanceId))
       if (current?.connection === connection) this.rustyAccessMaintenance.get(connection)?.start()
     }
-  }
-
-  async fetchBlob(workspaceId: string, descriptor: BlobDescriptor): Promise<Uint8Array | undefined> {
-    descriptor = structuredClone(descriptor)
-    const blob = this.options.workspaceStore.blob
-    if (!blob) return undefined
-    return fetchBlobFromCurrentSessions({
-      workspaceId, descriptor, blob,
-      readAuthority: () => readDurableMeshTransferAuthority({ workspaceId, descriptor, getProfile: () => this.options.getProfile(),
-        store: this.store, blob: this.options.workspaceStore.blob, revokedWorkspaceIds: (credentials, profile) => this.revokedWorkspaceIds(credentials, profile) }),
-      sessions: () => [...this.sessions.values()].filter(entry => entry.workspaceId === workspaceId && entry.blobTransferSupported),
-      isCurrent: (entry, runId) => this.currentRunId === runId && this.sessions.get(this.peerKey(workspaceId, entry.deviceId, entry.instanceId)) === entry,
-      currentRunId: () => this.currentRunId, isRunning: () => !this.stopped,
-      requestWebRtc: () => this.requestWorkspaceWebRtc(workspaceId),
-    })
   }
 
   async fetchHistoryObject(workspaceId: string, baselineId: string, objectId: string,

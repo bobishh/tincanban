@@ -130,7 +130,7 @@ async function signedRustyWriterPolicyReceipt(blind: AutomationActivationPacket[
   const signer = await receiptSigner();
   const payload = { kind: "rusty-scope-policy-receipt" as const, version: 1 as const, serviceId: signer.serviceId,
     scopeId: blind.scopeId, personId, revision: blind.policyRevision, revoked: false,
-    challengeId: `rotation-${crypto.randomUUID()}`, authorizationHash: "A".repeat(43), minimumWriterVersion: 2 as const };
+    challengeId: `rotation-${crypto.randomUUID()}`, authorizationHash: "A".repeat(43) };
   const signature = new Uint8Array(await crypto.subtle.sign("Ed25519", signer.pair.privateKey,
     new TextEncoder().encode(`RUSTY/2/${payload.kind}\0${canonicalBlindJson(payload)}`)));
   return { payload, signerKeyId: signer.serviceId, signature: encodeBlindBytes(signature) };
@@ -222,7 +222,7 @@ it("Given a live Worker with a pending signed action, When its Owner refreshes c
   const signer = await receiptSigner();
   const policy = { kind: "rusty-scope-policy-receipt" as const, version: 1 as const, serviceId: signer.serviceId,
     scopeId: before.blind.scopeId, personId: data.owner.identity.personId, revision: 2, revoked: false,
-    challengeId: "floor-confirmed", authorizationHash: "A".repeat(43), minimumWriterVersion: 2 as const };
+    challengeId: "policy-confirmed", authorizationHash: "A".repeat(43) };
   const receipt = { payload: policy, signerKeyId: signer.serviceId, signature: encodeBlindBytes(new Uint8Array(
     await crypto.subtle.sign("Ed25519", signer.pair.privateKey,
       new TextEncoder().encode(`RUSTY/2/${policy.kind}\0${canonicalBlindJson(policy)}`)))) };
@@ -239,7 +239,7 @@ it("Given a live Worker with a pending signed action, When its Owner refreshes c
   const publicProof = await response.json();
   const observed = await verifyAutomationInstanceIdentity(publicProof, { origin: reviewOrigin, workspaceId: body.workspaceId,
     definitionId: body.definitionId, integrationId, executorPersonId: body.executorPersonId, requestNonce: proof.signed.payload.nonce });
-  expect(observed.description.storage).toEqual({ ...body.storage, policyRevision: 2, minimumWriterVersion: 2 });
+  expect(observed.description.storage).toEqual({ ...body.storage, policyRevision: 2 });
   expect(JSON.stringify(publicProof)).not.toContain("contentKey");
   const after = JSON.parse((await stub.loadReplicaState(reviewStorageSecret))!);
   expect(after.pending).toEqual(before.pending);
@@ -247,7 +247,7 @@ it("Given a live Worker with a pending signed action, When its Owner refreshes c
   expect(after.grant).toEqual(before.grant);
   expect(after.definition).toEqual(before.definition);
   expect(after.rawDocument).toBe(before.rawDocument);
-  expect(after.blind).toEqual({ ...before.blind, policyRevision: 2, minimumWriterVersion: 2 });
+  expect(after.blind).toEqual({ ...before.blind, policyRevision: 2 });
   const repeated = await postAutomationInstance("refresh-access", proof, body, testEnv);
   expect(repeated.status).toBe(200);
   expect(await repeated.json()).toEqual(publicProof);
@@ -267,7 +267,17 @@ it("Given a live Worker with a pending signed action, When its Owner refreshes c
 it.each([false, true])("Given an existing executor with legacy=%s, When Owner confirms its new approval over HTTP, Then preserve routing and atomically update the same instance", async legacy => {
   const integrationId = `managed-${crypto.randomUUID().replace(/-/g, "")}`;
   const data = legacy ? await fixture() : await typedFixture();
+  type Upload = { object: BlindObject; requestId: string | undefined; observedSequence: number | undefined };
+  const beforeRenewal: Upload[] = [];
+  data.packet.transport = { ...capturedRuntimeTransport(), upload: async (_access, object, requestId, observedSequence) => {
+    beforeRenewal.push({ object, requestId, observedSequence });
+    throw new Error("Approval fixture receipt lost");
+  } };
   const oldReplica = await AutomationReplica.activate(data.packet, data.automation);
+  const queued = await oldReplica.createLead("queued-before-renewal", { company: "Queued lead", role: "Engineer" }, {});
+  await expect(oldReplica.sync()).rejects.toThrow("Approval fixture receipt lost");
+  expect(beforeRenewal).toHaveLength(1);
+  const unsent = await oldReplica.createLead("saved-before-renewal", { company: "Saved lead", role: "Designer" }, {});
   const initial = oldReplica.serialize();
   const oldExpiry = data.packet.grant.payload.automation!.expiresAt;
   const grant = await createAutomationWorkspaceGrant(data.owner, data.packet.workspaceId, data.automation.identity.personId,
@@ -285,13 +295,21 @@ it.each([false, true])("Given an existing executor with legacy=%s, When Owner co
   const packet = { ...data.packet, version: 2, definition, grant,
     initial: await ownerSnapshot(configured.value.newDoc, data.owner, data.packet) };
   Reflect.deleteProperty(packet, "persist");
+  Reflect.deleteProperty(packet, "transport");
   Automerge.free(document); Automerge.free(configured.value.newDoc);
   const testEnv = { ...reviewEnvironment(integrationId, data.packet.workspaceId, data.packet.bindings), AUTOMATION_OWNER_IDS: "" };
   const routing = JSON.parse(testEnv.INTEGRATIONS_JSON)[0];
   let syncCalls = 0;
+  const renewedUploads: Upload[] = [];
+  const deliveredEvents = new Set<string>();
   const transport: ReplicaTransport = { inventory: async (_access, after) => { syncCalls++; return { objects: [], cursor: after, hasMore: false }; },
     download: async () => { throw new Error("No management download expected"); },
-    upload: async (access, object, requestId) => signedReceipt(access, object, requestId) };
+    upload: async (access, object, requestId, observedSequence) => {
+      renewedUploads.push({ object, requestId, observedSequence });
+      return signedReceipt(access, object, requestId);
+    }, receiptVerified: async (_receipt, _object, _requestId, events) => {
+      for (const id of Object.keys(events)) deliveredEvents.add(id);
+    } };
   const stub = testEnv.AUTOMATION.getByName(integrationId);
   await runInDurableObject(stub, async (instance, ctx) => {
     setExecutionFixture(instance, "env", testEnv);
@@ -310,16 +328,28 @@ it.each([false, true])("Given an existing executor with legacy=%s, When Owner co
       const unconfirmed = { ...body, adoptLegacy: false };
       const denied = await postAutomationInstance("activate", await signedInstanceRequest(data.owner, "activate", unconfirmed, integrationId), unconfirmed, testEnv);
       expect(denied.status).toBe(422);
-      await runInDurableObject(stub, async instance => { expect(await instance.loadReplicaState(reviewStorageSecret)).toBeNull(); });
+      await runInDurableObject(stub, async instance => {
+        const state = JSON.parse(await instance.loadReplicaState(reviewStorageSecret) ?? initial);
+        expect(state.grant.payload).toEqual(data.packet.grant.payload);
+        expect(state.applied).toEqual(JSON.parse(initial).applied);
+      });
     }
     const proof = await signedInstanceRequest(data.owner, "activate", body, integrationId);
     const response = await postAutomationInstance("activate", proof, body, testEnv);
     expect(response.status, JSON.stringify(await response.clone().json())).toBe(200);
     expect(await response.json()).toEqual({ status: "active", synced: true });
+    expect(renewedUploads[0]).toEqual(beforeRenewal[0]);
+    expect(renewedUploads.filter(upload => upload.requestId === beforeRenewal[0]!.requestId)).toHaveLength(1);
+    expect(deliveredEvents.has("saved-before-renewal")).toBe(true);
     await runInDurableObject(stub, async (instance, ctx) => {
       const stored = JSON.parse((await instance.loadReplicaState(reviewStorageSecret))!);
       expect(stored.definition.payload.id).toBe("typed-intake");
       expect(stored.grant.payload.grantId).toBe(grant.payload.grantId);
+      const saved = Automerge.load<WorkspaceDocumentV2>(decodeBlindBytes(stored.rawDocument));
+      try {
+        expect(saved.entities[queued.cardId]).toBeDefined();
+        expect(saved.entities[unsent.cardId]).toBeDefined();
+      } finally { Automerge.free(saved); }
       expect(await instance.getRegisteredIntegration()).toMatchObject({ id: integrationId, emailAddress: routing.emailAddress,
         allowedForwarders: routing.allowedForwarders, scope: { expiresAt: new Date(grant.payload.automation!.expiresAt).toISOString() } });
       expect(ctx.storage.sql.exec<{ owner_id: string }>("SELECT owner_id FROM automation_registration WHERE singleton = 1").one().owner_id)
@@ -947,7 +977,7 @@ it("reads exactly one matching CV from admitted workspace templates", async () =
   } finally { Automerge.free(document); }
 });
 
-it.each(["paused", "deleted"] as const)("Given a %s expired automation with a durable pending object, When its storage floor is refreshed, Then change only the Rusty revision and retain exact executor progress", async state => {
+it.each(["paused", "deleted"] as const)("Given a %s expired automation with a durable pending object, When its storage policy is refreshed, Then change only the Rusty revision and retain exact executor progress", async state => {
   const data = await typedFixture();
   const replica = await AutomationReplica.activate(data.packet, data.automation);
   const stored = JSON.parse(replica.serialize());
@@ -984,7 +1014,6 @@ it.each(["paused", "deleted"] as const)("Given a %s expired automation with a du
     const refreshed = JSON.parse(saves[0]!);
     const expected = structuredClone(stored);
     expected.blind.policyRevision = 2;
-    expected.blind.minimumWriterVersion = 2;
     expected.replication.binding = canonicalBlindJson([expected.workspaceId, expected.blind.origin, expected.blind.scopeId,
       expected.blind.keyEpoch, expected.blind.policyRevision, expected.blind.servicePublicKey,
       expected.blind.readToken, expected.blind.writeToken, expected.blind.contentKey]);
@@ -994,7 +1023,7 @@ it.each(["paused", "deleted"] as const)("Given a %s expired automation with a du
     expect(description.state).toBe(state);
     expect(description.storage).toEqual({ origin: data.packet.blind.origin, scopeId: data.packet.blind.scopeId,
       keyEpoch: data.packet.blind.keyEpoch, servicePublicKey: data.packet.blind.servicePublicKey,
-      policyRevision: 2, minimumWriterVersion: 2 });
+      policyRevision: 2 });
     expect(JSON.stringify(description)).not.toContain(data.packet.blind.contentKey);
     expect(JSON.stringify(description)).not.toContain(data.packet.blind.readToken);
     expect(JSON.stringify(description)).not.toContain(data.packet.blind.writeToken);
@@ -1037,7 +1066,7 @@ it("Given a stale or failed storage revision refresh, When publication is attemp
 function rotatedStorageCredentials(blind: AutomationActivationPacket["blind"]) {
   const key = () => encodeBlindBytes(crypto.getRandomValues(new Uint8Array(32)));
   return { ...blind, ...rotateReplicaContentKeys(blind, key()), readToken: key(), writeToken: key(),
-    policyRevision: blind.policyRevision + 1, minimumWriterVersion: 2 as const, lastUploaded: "" };
+    policyRevision: blind.policyRevision + 1, lastUploaded: "" };
 }
 
 it.each(["paused", "deleted"] as const)("Given an expired %s Worker, when the owner authorizes storage credential rotation, then only credentials, storage binding and fresh acknowledgment state change", async state => {
@@ -1150,7 +1179,6 @@ it("Given a malformed or non-monotonic storage target, when rotation is attempte
     { ...valid, servicePublicKey: encodeBlindBytes(new Uint8Array(32).fill(44)) },
     { ...valid, keyEpoch: prior.keyEpoch },
     { ...valid, policyRevision: prior.policyRevision },
-    { ...valid, minimumWriterVersion: undefined },
     { ...valid, historicalContentKeys: undefined },
   ]
   const persist = vi.fn(async () => {})
@@ -1241,7 +1269,7 @@ it("Given a queued Worker on an older conflicting epoch, when owner prepares joi
   expect((await verifyAutomationInstanceIdentity(identity, { origin: reviewOrigin, workspaceId: rotateBody.workspaceId,
     definitionId: rotateBody.definitionId, integrationId, executorPersonId: rotateBody.executorPersonId,
     requestNonce: rotationProof.signed.payload.nonce })).description.storage).toEqual({ ...storage,
-      keyEpoch: nextBlind.keyEpoch, policyRevision: nextBlind.policyRevision, minimumWriterVersion: 2 });
+      keyEpoch: nextBlind.keyEpoch, policyRevision: nextBlind.policyRevision });
   expect(JSON.stringify(identity)).not.toContain("contentKey");
   expect(reads.slice(readsBeforeRotate).length).toBeGreaterThan(0);
   expect(reads.slice(readsBeforeRotate).every(token => token === nextBlind.readToken)).toBe(true);
@@ -1260,7 +1288,7 @@ it("Given a queued Worker on an older conflicting epoch, when owner prepares joi
     workspaceId: stored.blind.workspaceId, servicePublicKey: stored.blind.servicePublicKey, keyEpoch: nextBlind.keyEpoch,
     cursor: 17, lastUploaded: "", readToken: nextBlind.readToken, writeToken: nextBlind.writeToken,
     contentKey: nextBlind.contentKey, historicalContentKeys: nextBlind.historicalContentKeys, historicalContentKeyVariants: nextBlind.historicalContentKeyVariants,
-    policyRevision: nextBlind.policyRevision, minimumWriterVersion: 2 });
+    policyRevision: nextBlind.policyRevision });
   expect(after.replication.generation).toBe(JSON.parse(preparedBytes).replication.generation + 1);
   expect(after.replication.uploadedRevision).toBeUndefined();
   await runInDurableObject(stub, async (instance, ctx) => {
@@ -1631,7 +1659,7 @@ it("Given an expired participant, when its owner applies Mesh membership, then m
     expect(input.grant).toEqual(grant);
     const authority = useOlderOwnerEvidence ? { ...input.authority, currentOwner: olderOwner } : input.authority;
     return action({ authority, async publish() {
-      sent.push(await blindHash(await store.read(input.workspaceId)));
+      sent.push(await blindHash(await store.read()));
       return { kind: "mesh-workspace-delivery", peerDeviceId: data.owner.device.deviceId, snapshotHash: sent.at(-1)! };
     } });
   };
@@ -2542,6 +2570,7 @@ async function fixture(subjectPersonId?: string, applied = false) {
     version: 1, workspaceId: document.id, blind, grant, bindings,
     initial: { document: encodeBlindBytes(Automerge.save(document)), authorization, chat: null },
     persist: async value => { persisted.push(value); },
+    transport: capturedRuntimeTransport(),
   };
   Automerge.free(document);
   return { owner, automation, packet, key, persisted };
@@ -3327,7 +3356,7 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
       await replica.sync();
       const storageRequests = requests.filter(request => !new URL(request.url).pathname.startsWith("/v1/public/boards/"));
       expect(storageRequests.map(request => request.method)).toEqual(["GET", "GET", "GET", "PUT"]);
-      expect(new URL(storageRequests.at(-1)!.url).searchParams.get("writerVersion")).toBe("2");
+      expect(new URL(storageRequests.at(-1)!.url).searchParams.has("writerVersion")).toBe(false);
       for (const request of requests) {
         expect(request.headers.get("X-Rusty-Client")).toBe("automation");
         expect(request.headers.get("X-Rusty-Build")).toBeNull();
@@ -3598,7 +3627,7 @@ it('Given a Worker on an older conflicting branch, when recovery advances beyond
   const sibling = { ...stored.blind, contentKey: fresh() }
   const newer = { ...stored.blind, ...rotateReplicaContentKeys(stored.blind, fresh()) }
   const target = { ...stored.blind, ...mergeReplicaContentKeyVariants([stored.blind, sibling, newer], fresh()),
-    policyRevision: stored.blind.policyRevision + 1, readToken: fresh(), writeToken: fresh(), minimumWriterVersion: 2 as const }
+    policyRevision: stored.blind.policyRevision + 1, readToken: fresh(), writeToken: fresh() }
   const saves: string[] = []
   await AutomationReplica.rotateStorageCredentials(before, data.automation, target, async value => { saves.push(value) }, () => {})
   const after = JSON.parse(saves[0]!)

@@ -89,10 +89,15 @@ function appCollaboration(core: ReturnType<typeof useAppCore>) {
 function useAppLifecycle(core: ReturnType<typeof useAppCore>, board: ReturnType<typeof useAppBoard>, actions: ReturnType<typeof useAppActions>) {
   let unmounted = false
   let stopAdmissionPriority: (() => void) | undefined
+  let releaseDocumentWorker: (() => void) | undefined
   async function prepareAdmission() {
-    const { prioritizeWorkspaceAdmission, warmWorkspaceAdmissionWorker } = await import("../sync/workspaceAdmissionClient")
+    const [{ prioritizeWorkspaceAdmission, warmWorkspaceAdmissionWorker }, { keepWorkspaceDocumentWorkerReady }] = await Promise.all([
+      import("../sync/workspaceAdmissionClient"), import("../sync/workspaceDocumentWorkerClient"),
+    ])
     if (unmounted) return
-    stopAdmissionPriority = prioritizeWorkspaceAdmission(() => core.tincanban.activeWorkspace.id)
+    const selected = () => core.tincanban.activeWorkspace.id
+    stopAdmissionPriority = prioritizeWorkspaceAdmission(selected)
+    releaseDocumentWorker = keepWorkspaceDocumentWorkerReady(selected)
     if (navigator.onLine) await warmWorkspaceAdmissionWorker()
   }
   onMounted(async () => {
@@ -135,6 +140,7 @@ function useAppLifecycle(core: ReturnType<typeof useAppCore>, board: ReturnType<
   onBeforeUnmount(() => {
     unmounted = true
     stopAdmissionPriority?.()
+    releaseDocumentWorker?.()
     void core.sync.shutdown()
     board.destroyBoardDrag()
     board.clearHighlightTimer()

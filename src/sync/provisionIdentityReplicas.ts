@@ -1,5 +1,5 @@
 import type { useTincanban } from "../state"
-import type { BlindReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig } from "../product-replica/config"
 import { provisionIdentityReplica } from "./provisionIdentityReplica"
 import { requiresRustyPermissionMigration } from "./rustyPermissionMigration"
 

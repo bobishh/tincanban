@@ -62,11 +62,6 @@ beforeEach(() => {
 
 afterEach(() => { resetIdentityStorageForTest(); vi.unstubAllGlobals() })
 
-function stubWindow(origin: string): void {
-  vi.stubGlobal("window", { location: { origin, search: "", hostname: "localhost", href: `${origin}/` },
-    addEventListener: vi.fn(), removeEventListener: vi.fn() })
-}
-
 async function unusedLoopbackPort(): Promise<number> {
   const listener = createServer()
   await new Promise<void>((resolveListen, reject) => {
@@ -134,7 +129,6 @@ async function stopRusty(child: ChildProcess): Promise<void> {
 
 test("Given a saved owner authority and an interrupted public update without a Mesh credential, when status confirms the old revision, then retry current content and reject the delayed old CAS request", async () => {
   await initializeNativeAutomerge()
-  stubWindow("http://localhost")
   const owner = await bootstrapIdentity("Recovering publisher")
   const workspaceId = crypto.randomUUID()
   const seed = createWorkspaceDoc(workspaceId, "Recover publication", owner.identity.personId, "job-search")
@@ -153,7 +147,6 @@ test("Given a saved owner authority and an interrupted public update without a M
   const service = await startRusty()
   const scope = effectScope()
   try {
-    stubWindow(service.origin)
     await publishBoardSnapshot({ origin: service.origin, boardId: board.id, workspaceId, document: workspace, profile: owner,
       action: "publish", expectedRevision: 0 })
     const originalFetch = globalThis.fetch.bind(globalThis)
@@ -201,7 +194,6 @@ test("Given a saved owner authority and an interrupted public update without a M
 
 test.each([false, true])("Given an owner-published board and durable editor authority without connection credentials (ownership transferred: %s), when a card is admitted locally, then browser delivery updates the same public board", async transferred => {
   await initializeNativeAutomerge()
-  stubWindow("http://localhost")
   const owner = await bootstrapIdentity("Publication owner")
   const ownerRaw = (await readLocal("tincanban.local_profile.v1"))!
   resetIdentityStorageForTest()
@@ -226,7 +218,6 @@ test.each([false, true])("Given an owner-published board and durable editor auth
     await defaultProofStore.putGrant(grant.payload.grantId, grant)
     const deliveryPolicy = await buildPublicBoardDeliveryPolicy(owner, workspaceId, board.id, 1)
     expect(deliveryPolicy.policy.payload.acceptedGrants).toContainEqual(grant)
-    stubWindow(service.origin)
     await publishBoardSnapshot({ origin: service.origin, boardId: board.id, workspaceId, document: workspace, profile: owner,
       action: "publish", expectedRevision: 0, deliveryPolicy })
 
@@ -246,8 +237,6 @@ test.each([false, true])("Given an owner-published board and durable editor auth
     expect(await peerStore.getWorkspaceCredential(workspaceId)).toBeNull()
     await writeLocal("tincanban.local_profile.v1", editorRaw)
     clearInMemoryProfileForReloadTest()
-    // Run the real policy directly in this Node host instead of a browser worker.
-    vi.stubGlobal("window", undefined)
     const cardId = crypto.randomUUID()
     const now = new Date().toISOString()
     workspace = Automerge.change(workspace, "Admitted email receipt", draft => {
@@ -275,14 +264,12 @@ test.each([false, true])("Given an owner-published board and durable editor auth
 
 test("Given a published board owned by another identity, when imported under the current identity, then management status uses the copied board resource ID", async () => {
   await initializeNativeAutomerge()
-  stubWindow("http://localhost")
   const sourceOwner = await bootstrapIdentity("Published board owner")
   const service = await startRusty()
   try {
     const workspaceId = crypto.randomUUID()
     const workspace = Automerge.from<WorkspaceDocumentV2>(createWorkspaceDoc(workspaceId, "Published fixture", sourceOwner.identity.personId, "blank"))
     const board = Object.values(workspace.entities).find(entity => entity.kind === "board")!
-    stubWindow(service.origin)
     await publishBoardSnapshot({ origin: service.origin, boardId: board.id, workspaceId, document: workspace, profile: sourceOwner,
       action: "publish", expectedRevision: 0 })
 
@@ -310,7 +297,6 @@ test("Given owner-approved editor and automation grants, when delivery runs with
   await initializeNativeAutomerge()
   vi.stubGlobal("indexedDB", new IDBFactory())
   vi.stubGlobal("IDBKeyRange", IDBKeyRange)
-  stubWindow("http://localhost")
   const owner = await bootstrapIdentity("Public board owner")
   const editor = await profileFromIdentitySeedForDevice(crypto.getRandomValues(new Uint8Array(32)), "Board editor")
   const automation = await profileFromIdentitySeedForDevice(crypto.getRandomValues(new Uint8Array(32)), "Board automation")
@@ -344,8 +330,6 @@ test("Given owner-approved editor and automation grants, when delivery runs with
       policy: await signEnvelope(owner.privateKeys.devicePrivateKey, policyPayload, owner.device.deviceId),
       ownerCertificates: [owner.certificate],
     }
-    const originForWindow = service.origin
-    stubWindow(originForWindow)
     await publishBoardSnapshot({ origin: service.origin, boardId: board.id, workspaceId, document: workspace, profile: owner,
       action: "publish", expectedRevision: 0, deliveryPolicy: policy })
     const writerInput = (profile: LocalProfile, grant: typeof editorGrant, buildProjection: Parameters<typeof deliverPublicBoard>[0]["buildProjection"],

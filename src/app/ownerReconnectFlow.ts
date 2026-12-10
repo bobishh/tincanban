@@ -185,7 +185,6 @@ async function readParticipantStorage(input: Parameters<typeof readOwnerReconnec
     workspaceId: input.workspaceId, keyEpoch: config.keyEpoch, contentKey: access.connection.contentKey,
     ...(config.historicalContentKeys ? { historicalContentKeys: config.historicalContentKeys } : {}),
     ...(config.historicalContentKeyVariants ? { historicalContentKeyVariants: config.historicalContentKeyVariants } : {}),
-    ...(config.minimumWriterVersion === 2 ? { minimumWriterVersion: 2 } : {}),
     ...(access.connection.client ? { client: access.connection.client } : {}),
     ...(access.connection.clientBuild ? { clientBuild: access.connection.clientBuild } : {}),
     cursor: 0, lastUploaded: "",

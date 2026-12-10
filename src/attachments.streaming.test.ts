@@ -1,3 +1,5 @@
+import { blake3HashFor } from "@meta-uber/mesh-blob"
+import { fileReferenceSchema } from "./domain/entitySchemas"
 import { IDBFactory } from "fake-indexeddb"
 import { afterEach, expect, it, vi } from "vitest"
 
@@ -12,7 +14,8 @@ it("Given a selected file, when attached, then hash and persist bounded slices w
   const whole = vi.spyOn(file, "arrayBuffer").mockRejectedValue(new Error("Whole file read forbidden"))
   const slices = vi.spyOn(file, "slice")
   const reference = await storeAttachment(file)
-  expect(reference).toMatchObject({ type: "blob", fileName: "streamed.txt", byteLength: bytes.length })
+  expect(reference).toEqual({ blobId: `blake3:${blake3HashFor(bytes)}`, name: "streamed.txt", mediaType: "text/plain", size: bytes.length })
+  expect(fileReferenceSchema.parse(reference)).toEqual(reference)
   expect(whole).not.toHaveBeenCalled()
   expect(slices).toHaveBeenCalledTimes(4)
   expect(slices.mock.calls.every(([start, end]) => (end ?? 0) - (start ?? 0) <= 256 * 1024)).toBe(true)

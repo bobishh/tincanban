@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest"
 import { IDBFactory } from "fake-indexeddb"
-import type { BlindReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig } from "../product-replica/config"
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
@@ -16,7 +16,7 @@ async function fixture() {
   const key = (byte: number) => identity.toBase64Url(new Uint8Array(32).fill(byte))
   const config: BlindReplicaConfig = { purpose: "workspace", workspaceId: "board", scopeId: "scope", origin: "https://rusty.example",
     servicePublicKey: key(1), contentKey: key(2), readToken: key(3), writeToken: key(4), keyEpoch: 1, policyRevision: 1,
-    cursor: 0, lastUploaded: "", minimumWriterVersion: 2 }
+    cursor: 0, lastUploaded: "" }
   await repository.setReplicaPreference(profile.identity.personId, config)
   const selected = (await repository.getReplicaConfigurations(profile.identity.personId))[0]!
   return { local, profile, repository, freeze, config: selected }

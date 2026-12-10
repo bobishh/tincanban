@@ -2,7 +2,7 @@ import { expect, test, vi } from "vitest"
 import { participantWorkspaceSession } from "./participantWorkspaceStore"
 import { clearMeshTrace, meshTraceSnapshot } from "./meshTrace"
 
-vi.mock("./workspaceSet", () => ({ liveAutomergeWorkspaceSync: () => ({
+vi.mock("./workspaceSet", () => ({ liveWorkspaceControl: () => ({
   done: new Promise(() => {}), close: async () => {}, publish: async () => {},
 }) }))
 vi.mock("./durablePeerHistoryGuard", () => ({ createDurablePeerHistoryGuard: () => async () => {} }))

@@ -225,7 +225,7 @@ export class WasmMeshScopeRuntime {
     continueProofReceive(): any;
     finishPublish(control_snapshot: Uint8Array, all_frames_sent: boolean): void;
     constructor(workspace_id: string, secret: string);
-    preparePublish(document: Uint8Array, proof: any, authorization: any, chat: any, mesh: any): any;
+    preparePublish(document: Uint8Array, proof: any, authorization: any, chat: any, mesh: any, control_only?: boolean | null): any;
     provideCachedProofPage(payload: Uint8Array): Uint8Array | undefined;
     provideDocument(document: Uint8Array, response_proof: any): any;
     provideProofPage(payload: Uint8Array, document: Uint8Array, authorization: any): Uint8Array;
@@ -550,7 +550,25 @@ export class WasmWorkspaceJoinHandshake {
     sendRequest(payload: Uint8Array): Uint8Array;
 }
 
+/**
+ * Check a Bao response against a blob's descriptor and return verified bytes.
+ */
+export function decodeBlobChunkProof(descriptor: any, index: bigint, proof: Uint8Array): Uint8Array;
+
+export function decodeWorkspaceBlobProof(descriptor: string, index: number, proof: Uint8Array): Uint8Array;
+
+export function encodeWorkspaceBlobProof(descriptor: string, index: number, plaintext: Uint8Array, outboard: Uint8Array): Uint8Array;
+
+export function evaluateWorkspace(config: string, initial_snapshot: string, checkpoint: string | null | undefined, request: string, now_ms: number): string;
+
 export function mesh_version(): string;
+
+export function prepareWorkspaceBlobOutboard(descriptor: string, read: any): Promise<Uint8Array>;
+
+/**
+ * Check a decrypted Rusty chunk against the descriptor and Bao outboard.
+ */
+export function verifyBlobOutboardChunk(descriptor: any, index: bigint, plaintext: Uint8Array, outboard: Uint8Array): void;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
@@ -578,7 +596,9 @@ export interface InitOutput {
     readonly __wbg_wasmverifiedreceivedhistorybaseline_free: (a: number, b: number) => void;
     readonly __wbg_wasmworkspacejoinhandoff_free: (a: number, b: number) => void;
     readonly __wbg_wasmworkspacejoinhandshake_free: (a: number, b: number) => void;
+    readonly decodeBlobChunkProof: (a: any, b: bigint, c: number, d: number) => [number, number, number, number];
     readonly mesh_version: () => [number, number];
+    readonly verifyBlobOutboardChunk: (a: any, b: bigint, c: number, d: number, e: number, f: number) => [number, number];
     readonly wasmautomergedevicesyncflow_completeRound: (a: number, b: number, c: number, d: any) => [number, number, number];
     readonly wasmautomergedevicesyncflow_decodeIncomingRequest: (a: any, b: number, c: number) => [number, number, number];
     readonly wasmautomergedevicesyncflow_encodeResponse: (a: number, b: number, c: any, d: any) => [number, number, number];
@@ -729,7 +749,7 @@ export interface InitOutput {
     readonly wasmmeshscoperuntime_continueProofReceive: (a: number) => [number, number, number];
     readonly wasmmeshscoperuntime_finishPublish: (a: number, b: number, c: number, d: number) => void;
     readonly wasmmeshscoperuntime_new: (a: number, b: number, c: number, d: number) => [number, number, number];
-    readonly wasmmeshscoperuntime_preparePublish: (a: number, b: number, c: number, d: any, e: any, f: any, g: any) => [number, number, number];
+    readonly wasmmeshscoperuntime_preparePublish: (a: number, b: number, c: number, d: any, e: any, f: any, g: any, h: number) => [number, number, number];
     readonly wasmmeshscoperuntime_provideCachedProofPage: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmmeshscoperuntime_provideDocument: (a: number, b: number, c: number, d: any) => [number, number, number];
     readonly wasmmeshscoperuntime_provideProofPage: (a: number, b: number, c: number, d: number, e: number, f: any) => [number, number, number, number];
@@ -916,6 +936,10 @@ export interface InitOutput {
     readonly __wbg_wasmstatecore_free: (a: number, b: number) => void;
     readonly wasmpairingcodec_new: () => number;
     readonly __wbg_wasmtincanbanadmission_free: (a: number, b: number) => void;
+    readonly decodeWorkspaceBlobProof: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+    readonly encodeWorkspaceBlobProof: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
+    readonly evaluateWorkspace: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
+    readonly prepareWorkspaceBlobOutboard: (a: number, b: number, c: any) => any;
     readonly wasmtincanbanadmission_admitTail: (a: number, b: any) => [number, number, number];
     readonly wasmtincanbanadmission_causalAdmissionPolicyId: () => [number, number];
     readonly wasmtincanbanadmission_evaluateCausalAdmission: (a: any) => [number, number, number];
@@ -923,13 +947,16 @@ export interface InitOutput {
     readonly wasmtincanbanadmission_prepareWorkspaceHistory: (a: any, b: any) => [number, number, number];
     readonly wasmtincanbanadmission_prepareWorkspaceHistoryFromBasis: (a: any, b: any, c: number) => [number, number, number];
     readonly wasmtincanbanadmission_validateAuthoredAutomationChange: (a: number, b: number, c: any) => [number, number, number];
+    readonly wasm_bindgen_325c24253e7e894___convert__closures_____invoke___wasm_bindgen_325c24253e7e894___JsValue__core_f0fd674eaa06beef___result__Result_____wasm_bindgen_325c24253e7e894___JsError___true_: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen_325c24253e7e894___convert__closures_____invoke___js_sys_3f260d15925ad5cb___Function_fn_wasm_bindgen_325c24253e7e894___JsValue_____wasm_bindgen_325c24253e7e894___sys__Undefined___js_sys_3f260d15925ad5cb___Function_fn_wasm_bindgen_325c24253e7e894___JsValue_____wasm_bindgen_325c24253e7e894___sys__Undefined_______true_: (a: number, b: number, c: any, d: any) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_exn_store: (a: number) => void;
     readonly __externref_table_alloc: () => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;
-    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
+    readonly __wbindgen_destroy_closure: (a: number, b: number) => void;
     readonly __externref_table_dealloc: (a: number) => void;
+    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __externref_drop_slice: (a: number, b: number) => void;
     readonly __wbindgen_start: () => void;
 }

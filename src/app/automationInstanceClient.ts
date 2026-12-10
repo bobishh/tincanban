@@ -12,7 +12,7 @@ import { verifyAutomationInstanceIdentity,
 import { createAutomationInstanceRequest, type AutomationInstanceAction } from "../domain/automationInstanceProtocol"
 import { resolveLocalSigningContext } from "../domain/localSigningContext"
 import type { LocalProfile } from "../domain/identity"
-import { verifyRustyWriterPolicyReceipt } from "../product-replica"
+import { verifyRustyScopePolicyReceipt } from "../product-replica"
 
 const maxResponseBytes = 384 * 1024
 const actionSchema = z.enum(["discover", "identity", "activate", "refresh-access", "prepare-storage-rotation", "rotate-storage", "prepare-history-baseline", "activate-history-baseline"])
@@ -134,7 +134,7 @@ export async function rotateAutomationStorageCredentials(profile: LocalProfile, 
   const options = guards ? { ...guards } : undefined
   assertOrigin(input.origin)
   if (input.credentials.historicalContentKeyVariants) await assertAutomationKeyHistorySupported(input.origin)
-  const receipt = await verifyRustyWriterPolicyReceipt(input.receipt, input.credentials, profileSnapshot.identity.personId,
+  const receipt = await verifyRustyScopePolicyReceipt(input.receipt, input.credentials, profileSnapshot.identity.personId,
     input.credentials.policyRevision)
   if (receipt.payload.revision !== input.credentials.policyRevision) throw new Error("Rusty rotation receipt differs from target policy")
   const body = parseAutomationInstanceBody("rotate-storage", { ...scopeBody(input), integrationId: input.integrationId,
@@ -145,7 +145,7 @@ export async function rotateAutomationStorageCredentials(profile: LocalProfile, 
     definitionId: input.definitionId, integrationId: input.integrationId, executorPersonId: input.executorPersonId,
     requestNonce: request.signed.payload.nonce })
   const expected = { origin: input.credentials.origin, scopeId: input.credentials.scopeId, keyEpoch: input.credentials.keyEpoch,
-    servicePublicKey: input.credentials.servicePublicKey, policyRevision: input.credentials.policyRevision, minimumWriterVersion: 2 }
+    servicePublicKey: input.credentials.servicePublicKey, policyRevision: input.credentials.policyRevision }
   if (identity.description.storageTransition || canonicalizeJson(identity.description.storage) !== canonicalizeJson(expected)) {
     throw new Error("Worker did not confirm the exact activated Rusty credentials")
   }
@@ -161,7 +161,7 @@ export async function refreshAutomationStorageAccess(profile: LocalProfile, inpu
   const options = guards ? { ...guards } : undefined
   assertOrigin(input.origin)
   await options?.ensureCurrent?.()
-  const receipt = await verifyRustyWriterPolicyReceipt(input.receipt, input.storage,
+  const receipt = await verifyRustyScopePolicyReceipt(input.receipt, input.storage,
     profileSnapshot.identity.personId, 1)
   await options?.ensureCurrent?.()
   const body = parseAutomationInstanceBody("refresh-access", { ...scopeBody(input), integrationId: input.integrationId,
@@ -172,10 +172,10 @@ export async function refreshAutomationStorageAccess(profile: LocalProfile, inpu
     definitionId: input.definitionId, integrationId: input.integrationId, executorPersonId: input.executorPersonId,
     requestNonce: request.signed.payload.nonce })
   if (receipt.payload.scopeId !== input.storage.scopeId || receipt.payload.personId !== profileSnapshot.identity.personId ||
-    receipt.payload.revoked || receipt.payload.minimumWriterVersion !== 2) {
+    receipt.payload.revoked) {
     throw new Error("Rusty policy receipt does not confirm this Worker storage refresh")
   }
-  const expectedStorage = { ...input.storage, policyRevision: receipt.payload.revision, minimumWriterVersion: 2 }
+  const expectedStorage = { ...input.storage, policyRevision: receipt.payload.revision }
   if (!identity.description.storage || canonicalizeJson(identity.description.storage) !== canonicalizeJson(expectedStorage)) {
     throw new Error("Worker identity does not confirm the exact Rusty policy revision")
   }

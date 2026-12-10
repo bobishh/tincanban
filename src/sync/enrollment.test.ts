@@ -77,7 +77,7 @@ describe("device enrollment boundary", () => {
     vi.spyOn(rustyCatalog, "readIdentityRustyServicePin").mockResolvedValue({ origin, serviceId, servicePublicKey })
     const storage = parseReplicaConfig(JSON.stringify({ origin, scopeId: "s".repeat(43), workspaceId: "ws",
       servicePublicKey, contentKey: "c".repeat(43), readToken: "r".repeat(43), writeToken: "w".repeat(43),
-      keyEpoch: 1, policyRevision: 1, minimumWriterVersion: 2, cursor: 9, lastUploaded: "l".repeat(43) }))
+      keyEpoch: 1, policyRevision: 1, cursor: 9, lastUploaded: "l".repeat(43) }))
     const parsedIdentityStorage = parsePrivateReplicaConfig(JSON.stringify({ purpose: "identity", personId: owner.identity.personId,
       origin, scopeId: "i".repeat(43), servicePublicKey, contentKey: "c".repeat(43), readToken: "r".repeat(43),
       writeToken: "w".repeat(43), keyEpoch: 1, policyRevision: 1, cursor: 8, lastUploaded: "l".repeat(43) }), owner.identity.personId)
@@ -118,7 +118,7 @@ describe("device enrollment boundary", () => {
     const randomKey = () => toBase64Url(crypto.getRandomValues(new Uint8Array(32)))
     const storage = parseReplicaConfig(JSON.stringify({ origin, scopeId: "s".repeat(43), workspaceId: "ws",
       servicePublicKey, contentKey: "c".repeat(43), readToken: "r".repeat(43), writeToken: "w".repeat(43),
-      keyEpoch: 1, policyRevision: 1, minimumWriterVersion: 2, cursor: 0, lastUploaded: "" }))
+      keyEpoch: 1, policyRevision: 1, cursor: 0, lastUploaded: "" }))
     const identityStorage = parsePrivateReplicaConfig(JSON.stringify({ purpose: "identity", personId: owner.identity.personId,
       origin, scopeId: "i".repeat(43), servicePublicKey, contentKey: randomKey(), readToken: randomKey(),
       writeToken: randomKey(), keyEpoch: 1, policyRevision: 1, cursor: 0, lastUploaded: "" }), owner.identity.personId)

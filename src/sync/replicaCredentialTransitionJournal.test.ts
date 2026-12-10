@@ -20,7 +20,7 @@ async function fixture() {
   const serviceId = await identity.sha256Base64Url(rawServiceKey)
   const config = { purpose: "workspace" as const, workspaceId: "board", scopeId: "scope", origin: "https://rusty.example",
     servicePublicKey, contentKey: key(2), readToken: key(3), writeToken: key(4), keyEpoch: 1, policyRevision: 1,
-    cursor: 0, lastUploaded: "", minimumWriterVersion: 2 as const }
+    cursor: 0, lastUploaded: "" }
   await repository.setReplicaPreference(profile.identity.personId, config)
   const stored = (await repository.getReplicaConfigurations(profile.identity.personId))[0]!
   const pending = await freezeModule.prepareReplicaCredentialFreeze(profile, stored.origin, stored.servicePublicKey,
@@ -74,18 +74,16 @@ async function enrollmentEvidence(f: Awaited<ReturnType<typeof fixture>>) {
   const managementCapability = await f.identity.signEnvelope(f.service.privateKey, managementPayload, serviceId, "RUSTY/2")
   const readTokenHash = await f.identity.sha256Base64Url(new TextEncoder().encode(access.readToken))
   const writeTokenHash = await f.identity.sha256Base64Url(new TextEncoder().encode(access.writeToken))
-  const minimumWriterVersion = config.purpose === "identity" ? undefined : 2 as const
   const authorizationContext = await signing.resolveLocalSigningContext(f.profile, "rusty-scope-enrollment", {
     scopeId: access.scopeId, publicOrigin: access.origin, serviceId, personId: f.profile.identity.personId,
     deviceId: f.profile.device.deviceId, challengeId: challenge.payload.challengeId, nonce: challenge.payload.nonce,
-    ...(minimumWriterVersion === undefined ? {} : { minimumWriterVersion }),
   }, { expiresAt: challenge.payload.expiresAt })
   const authorization = await signingContext.signWithContext(authorizationContext, {
     kind: "rusty-scope-enrollment", version: 1, challengeId: challenge.payload.challengeId, nonce: challenge.payload.nonce,
     serviceId, publicOrigin: access.origin, scopeId: access.scopeId, personId: f.profile.identity.personId,
     deviceId: f.profile.device.deviceId, deviceKeyId: f.profile.device.deviceId,
     expectedRevision: challenge.payload.expectedRevision, readTokenHash, writeTokenHash, revoked: false,
-    expiresAt: challenge.payload.expiresAt, ...(minimumWriterVersion === undefined ? {} : { minimumWriterVersion }),
+    expiresAt: challenge.payload.expiresAt,
     managementRevision: managementCapability.payload.revision, scopePurpose,
   })
   const certificates = signingContext.signingEvidence(authorizationContext).certificates
@@ -93,13 +91,13 @@ async function enrollmentEvidence(f: Awaited<ReturnType<typeof fixture>>) {
     managementCapability, readToken: access.readToken, writeToken: access.writeToken, revoked: false, authorization })
   const binding = { origin: access.origin, scopeId: access.scopeId, servicePublicKey: access.servicePublicKey,
     personId: f.profile.identity.personId, deviceId: f.profile.device.deviceId, readTokenHash, writeTokenHash,
-    revoked: false, scopePurpose, ...(minimumWriterVersion === undefined ? {} : { minimumWriterVersion }) }
+    revoked: false, scopePurpose }
   await enrollmentJournal.prepareScopeEnrollmentIntent(binding, body, async () => {})
   const authorizationHash = await f.identity.sha256Base64Url(new TextEncoder().encode(f.identity.canonicalizeJson(authorization)))
   const receipt = await f.identity.signEnvelope(f.service.privateKey, {
     kind: "rusty-scope-policy-receipt" as const, version: 1 as const, serviceId, scopeId: access.scopeId,
     personId: f.profile.identity.personId, revision: challenge.payload.expectedRevision + 1, revoked: false,
-    challengeId: challenge.payload.challengeId, authorizationHash, minimumWriterVersion, scopePurpose,
+    challengeId: challenge.payload.challengeId, authorizationHash, scopePurpose,
   }, serviceId, "RUSTY/2")
   return { access, binding, body, receipt }
 }

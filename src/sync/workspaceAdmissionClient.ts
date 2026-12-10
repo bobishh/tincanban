@@ -4,11 +4,13 @@ import { receivedHistoryBasisIdentity } from "../product-replica/receivedHistory
 import type { WorkspaceAccessInput } from "./workspaceAccessInput"
 import type { WorkspaceRole } from "../domain/permissions"
 import { WorkspaceBoundaryPendingError } from "../workspaceAvailability"
+import { telemetryConfig, watchWorkerTelemetryConsent } from "./telemetryConfig"
 
 type PolicyResult = WorkspaceAdmissionResult | WorkspaceRole
 type PolicyJob = { request: WorkspaceAdmissionRequest; resolve(result: PolicyResult): void; reject(error: Error): void;
   timer: ReturnType<typeof setTimeout> }
 let worker: Worker | undefined
+let unwatchTelemetry: (() => void) | undefined
 let workerReady: Promise<void> | undefined
 let resolveWorkerReady: (() => void) | undefined
 let rejectReady: ((error: Error) => void) | undefined
@@ -31,6 +33,8 @@ function releaseWorker(target: Worker) {
   workerIdleTimer = undefined
   rejectReady = undefined
   target.terminate()
+  unwatchTelemetry?.()
+  unwatchTelemetry = undefined
   worker = undefined
   workerReady = undefined
   resolveWorkerReady = undefined
@@ -49,9 +53,10 @@ function scheduleIdleRelease(target: Worker) {
   clearTimeout(workerIdleTimer)
   workerIdleTimer = undefined
   if (active || waiting.length) return
-  // The worker has no durable state. Retiring it also releases its WASM memory after heavy admissions.
+  // An open board needs the ready runtime even if the network disappears.
+  // Unused workers can release their WASM memory.
   workerIdleTimer = setTimeout(() => {
-    if (worker === target && !active && !waiting.length) releaseWorker(target)
+    if (worker === target && !active && !waiting.length && !readForegroundWorkspace?.()) releaseWorker(target)
   }, workerIdleMs)
 }
 
@@ -60,6 +65,7 @@ function admissionWorker(): Worker {
   // Browser failures must reject admission, never fall back to blocking UI.
   const target = new Worker(new URL("./workspaceAdmissionWorker.ts", import.meta.url), { type: "module", name: "workspace-admission" })
   worker = target
+  unwatchTelemetry = watchWorkerTelemetryConsent(target)
   target.onmessage = (event: MessageEvent<WorkspaceAdmissionResponse>) => {
     if (worker !== target) return
     const response = event.data
@@ -98,7 +104,11 @@ function admissionWorker(): Worker {
 /** Prioritize the selected board when the shared worker can take another job. */
 export function prioritizeWorkspaceAdmission(readWorkspaceId: () => string) {
   readForegroundWorkspace = readWorkspaceId
-  return () => { if (readForegroundWorkspace === readWorkspaceId) readForegroundWorkspace = undefined }
+  return () => {
+    if (readForegroundWorkspace !== readWorkspaceId) return
+    readForegroundWorkspace = undefined
+    if (worker) scheduleIdleRelease(worker)
+  }
 }
 
 function nextJob(): PolicyJob {
@@ -127,13 +137,14 @@ function dispatchNext(target: Worker) {
 }
 
 function postPolicyRequest(target: Worker, request: WorkspaceAdmissionRequest): void {
-  if (request.kind === "access") { target.postMessage(request, []); return }
+  const telemetryEnabled = telemetryConfig().enabled
+  if (request.kind === "access") { target.postMessage({ ...request, telemetryEnabled }, []); return }
   // Transfer private copies. The caller still owns the exact bytes committed
   // with its evidence hash, including after a failed job or a retry.
   const remote = request.input.remote.slice()
   const local = request.input.local?.slice()
   const buffers = [remote.buffer, ...(local ? [local.buffer] : [])]
-  target.postMessage({ ...request, input: { ...request.input, remote, local } }, buffers as ArrayBuffer[])
+  target.postMessage({ ...request, telemetryEnabled, input: { ...request.input, remote, local } }, buffers as ArrayBuffer[])
 }
 
 function rejectJob(job: PolicyJob, error: Error) {
@@ -190,8 +201,8 @@ export async function runWorkspaceInitialImport(input: WorkspaceAdmissionSource)
 
 async function runAdmissionFromStoredBasis(source: Omit<WorkspaceAdmissionSource, "receivedBasis">,
   basis: NonNullable<WorkspaceAdmissionSource["receivedBasis"]>, mode: "admission" | "import") {
-  const [{ stateRuntime }, { readPendingPeerEvidence }, { runBasisAdmissionInWorker }] = await Promise.all([
-    import("../stateContext"), import("./receivedHistoryCandidate"), import("./workspaceDocumentWorkerClient"),
+  const [{ stateRuntime }, { runBasisAdmissionInWorker }] = await Promise.all([
+    import("../stateContext"), import("./workspaceDocumentWorkerClient"),
   ])
   const profile = stateRuntime.currentProfile
   const coordinates = receivedHistoryBasisIdentity(basis)
@@ -202,7 +213,7 @@ async function runAdmissionFromStoredBasis(source: Omit<WorkspaceAdmissionSource
   const { deviceId, publicKey: deviceKey } = profile.device
   const certificate = profile.certificate.signature
   const result = await runBasisAdmissionInWorker(source, { baselineId: coordinates.baselineId,
-    genesisHash: coordinates.genesisHash, personId, pending: readPendingPeerEvidence(basis) }, mode)
+    genesisHash: coordinates.genesisHash, personId }, mode)
   const current = stateRuntime.currentProfile
   if (current?.identity.personId !== personId || current.identity.publicKey !== identityKey ||
     current.device.deviceId !== deviceId || current.device.publicKey !== deviceKey ||

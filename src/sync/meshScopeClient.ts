@@ -1,7 +1,6 @@
 import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
 import type { MeshScopeExecutor } from "@meta-uber/mesh-runtime"
 import { scopeMethods, type ScopeMethod, type ScopeRequestBody, type ScopeResponse } from "./meshScopeProtocol"
-import { assertScopeDocument } from "./meshScopeDocument"
 
 type Job = { resolve(result: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }
 let shared: ScopeWorkerChannel | undefined
@@ -48,10 +47,10 @@ class ScopeWorkerChannel {
   }
 }
 
-export async function validateBackgroundScopeDocument(workspaceId: string, document: Uint8Array): Promise<void> {
-  if (typeof window === "undefined") return assertScopeDocument(workspaceId, document)
+export async function exportBackgroundWorkspaceProofs(document: Uint8Array, authorization: unknown): Promise<unknown> {
+  if (typeof window === "undefined") return meshRustRuntime().state.authorizationExport(document, authorization)
   shared ??= new ScopeWorkerChannel()
-  await shared.request({ kind: "validate", scopeId: 0, workspaceId, document })
+  return shared.request({ kind: "authorization-export", scopeId: 0, document, authorization })
 }
 
 /** One worker owns scope state; browser failures never fall back onto UI. */

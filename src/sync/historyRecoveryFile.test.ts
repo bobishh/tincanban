@@ -106,13 +106,13 @@ it("Given an incomplete archive transcript, when finishing the file, then requir
 it("Given attachment bytes absent from the recovery source, when authenticating the manifest, then require canonical missing IDs and incomplete coverage", async () => {
   const f = await fixture()
   const manifest = structuredClone(f.manifest) as typeof f.manifest & { missingAttachmentIds?: string[] }
-  manifest.missingAttachmentIds = ["sha256:" + "A".repeat(43)]
+  manifest.missingAttachmentIds = [`blake3:${"a".repeat(64)}`]
   const writer = await createHistoryRecoveryFileWriter({ workspaceId: f.workspaceId,
     identityRecovery: f.identityRecovery, seed: new Uint8Array(f.seed) })
   for (const record of f.archiveRecords.slice(0, -1)) await writer.write(record)
   await expect(writer.write(manifest)).rejects.toThrow(/manifest|coverage/i)
   manifest.coverage = "incomplete"
-  manifest.missingAttachmentIds = ["blake3:" + "b".repeat(64), "sha256:" + "A".repeat(43)]
+  manifest.missingAttachmentIds = [`blake3:${"a".repeat(64)}`, `blake3:${"b".repeat(64)}`]
   const accepted = await createHistoryRecoveryFileWriter({ workspaceId: f.workspaceId,
     identityRecovery: f.identityRecovery, seed: new Uint8Array(f.seed) })
   for (const record of f.archiveRecords.slice(0, -1)) await accepted.write(record)

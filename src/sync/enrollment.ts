@@ -19,7 +19,7 @@ import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
 import { enrollmentManagementConflictResolver } from "./enrollmentManagementReconciliation"
 import { readIdentityAuthorityView, reconcileIdentityAuthorityHistory } from "./identityAuthorityStore"
 import { parsePrivateReplicaConfig, parseReplicaConfig } from "./blindReplicaConfig"
-import type { BlindReplicaConfig, IdentityReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig, IdentityReplicaConfig } from "../product-replica/config"
 import { readIdentityRustyServicePin } from "./identityRustyServiceCatalog"
 import type { Context } from "@opentelemetry/api"
 

@@ -1,3 +1,4 @@
+import { workspaceEditorHeads } from "../workspaceEditorDocument"
 import { createPrivateRecoveryForSelectedWorkspace } from "./privateRecoveryCreation"
 import { useMyDeviceRemoval } from "./useMyDeviceRemoval"
 import type { Preset } from "../domain/seeds"
@@ -5,7 +6,6 @@ import { cardTitle, narrativeFieldId } from "../domain/cardPresentation"
 import { recordUsageAction } from "../usageActions"
 import { hasEntityKind } from "../domain/model"
 import { computed, ref } from "vue"
-import * as Automerge from "@automerge/automerge/slim"
 import type { useAppCore } from "./useAppCore"
 import type { useAppBoard } from "./useAppBoard"
 import type { BoardSchemaDraft } from "../domain/schema"
@@ -118,7 +118,7 @@ function useBoardActions(core: ReturnType<typeof useAppCore>, board: ReturnType<
     core.showItemForm.value = true
   }
   const handleSaveItem = (payload: ItemSavePayload) => saveItem(core, board, payload, itemInsertion.value)
-  const currentDocHeads = computed(() => { void core.tincanban.docVersion.value; const doc = core.tincanban.getActiveDoc(); return doc ? Automerge.getHeads(doc) : [] })
+  const currentDocHeads = computed(() => { void core.tincanban.docVersion.value; const doc = core.tincanban.getActiveDoc(); return doc ? workspaceEditorHeads(doc) : [] })
   const handleApplySchema = (payload: { schema: BoardSchemaDraft; expectedHeads?: Heads }) => applySchema(core, payload)
   const handleApplyWorkspaceSettings = async (payload: { settings: WorkspaceSettingsDraft; expectedHeads?: Heads }) => {
     if (settingsSaving.value) return false
@@ -332,7 +332,7 @@ async function renameColumn(core: ReturnType<typeof useAppCore>, columnId: strin
     settings.board.columns.forEach(column => { if (column.id !== target.id) delete column.archive })
     target.archive = true
   } else delete target.archive
-  if (!await applyWorkspaceSettings(core, { settings, expectedHeads: Automerge.getHeads(doc) })) return
+  if (!await applyWorkspaceSettings(core, { settings, expectedHeads: workspaceEditorHeads(doc) })) return
   if (core.editingColumn.value?.id === columnId) core.editingColumn.value = null
   core.notice.value = "Column settings updated"
 }

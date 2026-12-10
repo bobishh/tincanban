@@ -13,6 +13,7 @@ import { peerStore, type PeerStore, type WorkspaceMeshCredential, type Workspace
 import { startPersistentNode } from "./persistentNode"
 import type { SyncAcceptor, SyncConnection, SyncNode, SyncTransport} from "./transport"
 import { publishGossipPacket, type LiveWorkspaceSync, type WorkspaceReplica, type WorkspaceSetStore } from "./workspaceSet"
+import type { WorkspacePeerHost } from "./workspacePeerHost"
 import { revocations } from "./workspaceCredentialCatalog"
 import { listPendingWorkspaceDepartures } from "../storageWorkspaceDeparture"
 export { assertRequiredMeshCapabilities, CAUSAL_WRITE_ADMISSION_CAPABILITY } from "../iroh"
@@ -102,13 +103,13 @@ export type SessionEntry = {
   ownershipReceiptSupported?: boolean
   remotePersonId: string
   ownerWorkspaceOfferFrame?: "mesh-owner-workspace-offer" | "mesh-owner-workspace-offer-page-v1"
-  blobTransferSupported?: boolean
   runtimeGeneration?: number
   evict: (cause: string) => Promise<void>
 }
 
 export type DurableMeshOptions = {
   transport: SyncTransport
+  workspacePeers?: Pick<WorkspacePeerHost, "attach" | "accept" | "flushPeer" | "persistBlob" | "stop">
   workspaceStore: WorkspaceSetStore
   workspace: WorkspaceReplica
   getProfile: () => Promise<LocalProfile>
@@ -167,7 +168,6 @@ export abstract class DurableMeshBase {
   private reconnectPolicyState: MeshReconnectPolicy | undefined
   protected runtimeState: MeshRuntimeState | undefined
   /** Only credentials verified for the current local identity may produce routes. */
-  protected readonly departureDeliveryConnections = new WeakSet<SyncConnection>()
   protected activeWorkspaceIds: Set<string> | undefined
   protected readonly runtimeId = crypto.randomUUID()
   protected instanceId = ""
@@ -294,7 +294,6 @@ export abstract class DurableMeshBase {
     return this.gossip.broadcast(workspaceId)
   }
 
-  protected abstract requestWorkspaceWebRtc(workspaceId: string): Promise<void>
 
   protected hasPeerSession(workspaceId: string, deviceId: string, instanceId = "legacy", webRtcOnly = false) {
     return this.runtimeState?.sessions().some(session =>

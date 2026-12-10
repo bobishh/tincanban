@@ -8,7 +8,7 @@ const readers: Record<string, number> = supported.frontend
 const writerVersion = supported.writerVersions.frontend
 let retainedWriterFloor = 1
 const retainedReaderFloors = new Map<string, number>()
-const readPurposes = new Set(["blob-request", "attachment-read", "identity-device-recovery", "rusty-management-policy-status", "rusty-controller-proof", "workspace-record-proof"])
+const readPurposes = new Set(["blob-range-request", "attachment-read", "identity-device-recovery", "rusty-management-policy-status", "rusty-controller-proof", "workspace-record-proof"])
 
 export function currentReleaseCompatibility(): ReleaseState { return state }
 

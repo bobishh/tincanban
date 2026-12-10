@@ -11,10 +11,11 @@ import type { LocalProfile } from "../domain/identity"
 import type { WorkspaceGrant } from "../domain/model"
 import { isMeshNetworkFailure, meshNetworkConnection, startMeshHeartbeat } from "@meta-uber/mesh-transport"
 import { BrowserWorkspaceJoinHandoffHost, BrowserWorkspaceJoinHost } from "@meta-uber/mesh-runtime"
+import { BrowserWorkspaceRuntime, readWorkspacePeerOrPairing } from "@meta-uber/mesh-workspace"
 import { WasmWorkspaceJoinHandshake, WasmWorkspaceJoinHandoff } from "../iroh"
 import type { SyncAcceptor, SyncConnection, SyncNode } from "./transport"
 import type { WorkspaceReplica } from "./workspaceSet"
-import { createPeerHistoryObjectReader, liveWorkspaceSetSync, workspaceSet, type LiveWorkspaceSync } from "./workspaceSet"
+import { liveWorkspaceJoinControl, workspaceSet, type LiveWorkspaceSync } from "./workspaceSet"
 import { startPersistentNode } from "./persistentNode"
 import { userMessage } from "./deviceSyncState"
 import { showInviteQr } from "./deviceSyncInviteView"
@@ -27,6 +28,7 @@ import { meshIngressBudgetProfile } from "../iroh"
 import { traceWorkspaceJoinFailure, WorkspaceAdmissionFailure } from "./workspaceAdmissionFailure"
 import { createPeerHistoryAuthorizationGuard } from "./peerHistoryAuthorization"
 import { readPeerHistoryAwareAcceptStream } from "./peerHistoryTransport"
+import { invitationOwnerPeer, openInvitationReplica } from "./workspaceJoinReplica"
 
 export { WorkspaceAdmissionFailure } from "./workspaceAdmissionFailure"
 
@@ -275,15 +277,20 @@ async function receivePeer(runtime: HostRuntime, connection: SyncConnection, con
   let heartbeat: (() => void) | undefined
   let personId = ""
   let verifyKeeperCommit: KeeperCommitReceiptVerifier | undefined
+  let approvalDigest: Uint8Array | undefined
   let remoteDeviceId: string | undefined
   let remoteMeshPeers: unknown
   let stage = "accept-stream"
   const timeout = setTimeout(() => { void connection.close() }, 600_000)
   runtime.connections.add(connection)
   try {
-    const stream = await connection.acceptStream()
     stage = "pairing-frame-read"
-    const rawRequest = await stream.read()
+    const first = await readWorkspacePeerOrPairing(connection)
+    if (first.workspacePeer) {
+      await serveInvitedWorkspace(runtime, connection, first)
+      return
+    }
+    const { stream, frame: rawRequest } = first
     stage = "mesh-peer-dispatch"
     if (await receiveMeshPeer(runtime, connection, stream, rawRequest)) {
       transferredToMesh = true
@@ -297,7 +304,7 @@ async function receivePeer(runtime: HostRuntime, connection: SyncConnection, con
     const result = await handshake.handle(rawRequest, stream, readPeerHistoryAwareAcceptStream(connection), {
       request: payload => {
         stage = "request-validation"
-        const guest = readWorkspaceRequest(runtime, payload)
+        const guest = readWorkspaceRequest(runtime, payload, connection.remoteEndpointId)
         personId = guest.personId
         remoteMeshPeers = guest.meshPeers
         return guest
@@ -313,24 +320,24 @@ async function receivePeer(runtime: HostRuntime, connection: SyncConnection, con
         const payload = await prepareWorkspaceAccess(runtime, result, runtime.keeperAdmission ? async snapshot => {
           verifyKeeperCommit = await keeperCommitReceiptVerifier(runtime.keeperAdmission!.workspaceIds, snapshot)
         } : undefined)
+        if (!runtime.keeperAdmission) {
+          approvalDigest = new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(payload)))
+        }
         stage = "acknowledgement"
         return payload
       },
-      beforeAckFrame: (frame, stream) => {
+      beforeAckFrame: async (frame, stream) => {
         stage = "auxiliary-frame"
-        return serveJoinAuxiliaryFrame(runtime, frame, stream, personId, remoteDeviceId, remoteMeshPeers)
+        return approvalDigest ? false : serveJoinAuxiliaryFrame(runtime, frame, stream, personId, remoteDeviceId, remoteMeshPeers)
       },
       acknowledged: async payload => {
         stage = "acknowledgement"
-        if (runtime.keeperAdmission) {
+        if (approvalDigest) {
+          const expected = approvalDigest
+          requireApprovalDigest(payload, expected)
+        } else if (runtime.keeperAdmission) {
           if (!verifyKeeperCommit) throw new Error("Keeper commit receipt was not negotiated")
           verifyKeeperCommit(payload)
-        } else {
-          const guard = () => {
-            if (runtime.run !== runtime.context.currentRun() || runtime.stopped()) throw new Error("Invitation superseded")
-          }
-          await runtime.replica.receive(await runtime.replica.resolveProofs(payload, connection, runtime.invite.secret), true,
-            remoteDeviceId ? createPeerHistoryObjectReader(connection, guard) : undefined)
         }
       },
     })
@@ -339,6 +346,11 @@ async function receivePeer(runtime: HostRuntime, connection: SyncConnection, con
     admitted = true
     personId = result.value.personId
     clearTimeout(timeout)
+    if (result.value.replica === "keeper") {
+      connected()
+      await runtime.handoff()
+      return
+    }
     session = await startPeerSession(runtime, connection, personId, remoteDeviceId, remoteMeshPeers)
     heartbeat = startMeshHeartbeat(session, () => { void session?.close() })
     connected()
@@ -346,11 +358,7 @@ async function receivePeer(runtime: HostRuntime, connection: SyncConnection, con
     await session.done
   } catch (error) {
     traceWorkspaceJoinFailure(error, stage, admitted)
-    const recoverablePreparationFailure = !admitted && stage === "response-preparation"
-    if (!runtime.stopped() && runtime.run === runtime.context.currentRun() &&
-        !isMeshNetworkFailure(error) && !recoverablePreparationFailure) {
-      runtime.fail(admitted ? error : new WorkspaceAdmissionFailure(error))
-    }
+    reportPeerJoinFailure(runtime, error, stage, admitted)
   } finally {
     heartbeat?.()
     clearTimeout(timeout)
@@ -360,6 +368,45 @@ async function receivePeer(runtime: HostRuntime, connection: SyncConnection, con
       await connection.close()
       runtime.disconnect()
     }
+  }
+}
+
+function requireApprovalDigest(payload: Uint8Array, expected: Uint8Array) {
+  if (payload.length !== expected.length || payload.some((byte, index) => byte !== expected[index])) {
+    throw new Error("Guest did not acknowledge the approved workspaces.")
+  }
+}
+
+function reportPeerJoinFailure(runtime: HostRuntime, error: unknown, stage: string, admitted: boolean) {
+  if (runtime.stopped() || runtime.run !== runtime.context.currentRun() || isMeshNetworkFailure(error)) return
+  if (!admitted && stage === "response-preparation") return
+  runtime.fail(admitted ? error : new WorkspaceAdmissionFailure(error))
+}
+
+async function serveInvitedWorkspace(runtime: HostRuntime, connection: SyncConnection,
+  first: Awaited<ReturnType<typeof readWorkspacePeerOrPairing>>) {
+  const current = () => runtime.run === runtime.context.currentRun() && !runtime.stopped()
+  const assertActive = () => { if (!current()) throw new Error("Workspace invitation ended.") }
+  const opened = new Map<string, Awaited<ReturnType<typeof openInvitationReplica>>>()
+  const find = async (workspace: string) => {
+    assertActive()
+    if (!runtime.workspaces.some(item => item.id === workspace)) return
+    const retained = opened.get(workspace)
+    if (retained) return retained
+    const [envelope] = await runtime.context.durableMesh?.invitationPayload([workspace]) ?? []
+    if (!envelope) return
+    const replica = await openInvitationReplica({ envelope, profile: runtime.profile, assertActive,
+      peer: invitationOwnerPeer(envelope, runtime.invite), connect: async () => {
+        throw new Error("Invitation journal serves inbound requests only.")
+      } })
+    opened.set(workspace, replica)
+    return replica
+  }
+  try {
+    await BrowserWorkspaceRuntime.receiveRoutedPeer(connection, find, first)
+    while (current()) await BrowserWorkspaceRuntime.receiveRoutedPeer(connection, find)
+  } catch (error) {
+    if (current() && !isMeshNetworkFailure(error)) traceWorkspaceJoinFailure(error, "journal-request", false)
   }
 }
 
@@ -402,7 +449,7 @@ async function startPeerSession(runtime: HostRuntime, connection: SyncConnection
   if (!remoteDeviceId || remoteMeshPeers === undefined || !runtime.context.durableMesh) throw new Error("Verified guest device is required")
   const handoff = new BrowserWorkspaceJoinHandoffHost(new WasmWorkspaceJoinHandoff(runtime.invite.secret, "host"))
   const ensureCurrent = hostPeerHistoryGuard(runtime, personId, remoteDeviceId, remoteMeshPeers)
-  const session = liveWorkspaceSetSync(connection, runtime.invite.secret, runtime.replica, {
+  const session = liveWorkspaceJoinControl(connection, runtime.invite.secret, {
     remoteDeviceId,
     ensureCurrent,
     onHandoffRequest: async (stream, requestFrame, acceptConfirmation) => {

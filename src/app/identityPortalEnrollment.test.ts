@@ -49,7 +49,7 @@ it.each([false, true])("Given an approved new Identity device with prior revocat
     expect((await requireIdentityAuthorityView(profile.identity.personId)).revocations).toHaveLength(revoked ? 1 : 0)
   })
   await expect(startIdentityProfileHost({ profile, portalOrigin: "https://identity.example", onInvite: vi.fn(),
-    onRequest: async () => "approve", onStatus: vi.fn() })).resolves.toBeDefined()
+    onRequest: async () => "approve", onStatus: vi.fn() })).resolves.toBeUndefined()
   expect(runtime.sync).toHaveBeenCalledOnce()
-  expect(close).not.toHaveBeenCalled()
+  expect(close).toHaveBeenCalledOnce()
 })

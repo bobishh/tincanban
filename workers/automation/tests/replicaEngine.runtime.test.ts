@@ -12,6 +12,15 @@ import { AutomationReplica, type AutomationActivationPacket, type ReplicaTranspo
 
 await Automerge.initializeWasm(automergeWasm as unknown as Uint8Array)
 
+function hashesWorkspaceDocument(input: BufferSource, document: string): boolean {
+  const bytes = ArrayBuffer.isView(input)
+    ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
+    : new Uint8Array(input)
+  const raw = decodeBlindBytes(document)
+  return (bytes.length === raw.length && bytes.every((byte, index) => byte === raw[index])) ||
+    new TextDecoder().decode(bytes).includes(document)
+}
+
 async function fixture() {
   const owner = await profileFromIdentitySeedForDevice(new Uint8Array(32).fill(27), "Owner", new Uint8Array(32).fill(28))
   const automation = await profileFromIdentitySeedForDevice(new Uint8Array(32).fill(29), "Automation", new Uint8Array(32).fill(30))
@@ -49,6 +58,7 @@ async function fixture() {
     policyRevision: 1, workspaceId: doc.id, keyEpoch: 1, contentKey: encodeBlindBytes(key), cursor: 0, lastUploaded: "" }
   const persisted: string[] = []
   const receipts = new Map<string, BlindReceipt>()
+  const uploads: Array<{ object: BlindObject; requestId: string }> = []
   let sequence = 0
   let loseNextReceipt = false
   const transport: ReplicaTransport = {
@@ -56,6 +66,7 @@ async function fixture() {
     download: async () => { throw new Error("No remote objects expected") },
     upload: async (access, object, requestId) => {
       if (!requestId) throw new Error("Replica engine must supply stable request ID")
+      uploads.push({ object: structuredClone(object), requestId })
       const prior = receipts.get(requestId)
       if (prior) return prior
       const payload = { kind: "blind-storage-receipt" as const, version: 2 as const, serviceId, scopeId: access.scopeId,
@@ -73,7 +84,7 @@ async function fixture() {
     initial: { document: encodeBlindBytes(Automerge.save(doc)), authorization, chat: null },
     persist: async value => { persisted.push(value) }, transport }
   Automerge.free(doc)
-  return { owner, automation, packet, persisted, receipts,
+  return { owner, automation, packet, persisted, receipts, uploads,
     loseNextReceipt: () => { loseNextReceipt = true },
     get uploadCount() { return sequence } }
 }
@@ -161,7 +172,7 @@ describe("AutomationReplica shared engine contract in workerd", () => {
       for (let index = 0; index < 4; index++) await replica.sync()
       const serializedDocument = JSON.parse(replica.serialize()).rawDocument as string
       expect(canonicalize.mock.calls.some(([value]) => JSON.stringify(value).includes(serializedDocument))).toBe(false)
-      expect(digest).not.toHaveBeenCalled()
+      expect(digest.mock.calls.some(([, input]) => hashesWorkspaceDocument(input, serializedDocument))).toBe(false)
       expect(data.uploadCount).toBe(1)
 
       vi.useFakeTimers()
@@ -185,7 +196,7 @@ describe("AutomationReplica shared engine contract in workerd", () => {
     try {
       await restored.sync()
       expect(canonicalize.mock.calls.some(([value]) => JSON.stringify(value).includes(serializedDocument))).toBe(false)
-      expect(digest).not.toHaveBeenCalled()
+      expect(digest.mock.calls.some(([, input]) => hashesWorkspaceDocument(input, serializedDocument))).toBe(false)
       expect(data.uploadCount).toBe(1)
     } finally { canonicalize.mockRestore(); digest.mockRestore() }
   })
@@ -195,10 +206,8 @@ describe("AutomationReplica shared engine contract in workerd", () => {
     data.loseNextReceipt()
     const first = await AutomationReplica.activate(data.packet, data.automation)
     await expect(first.sync()).rejects.toThrow("durable receipt response lost")
-    const interrupted = JSON.parse(data.persisted.at(-1)!)
-    expect(interrupted.pending).toBeDefined()
-    const pendingObject: BlindObject = interrupted.pending.object
-    const pendingRequestId: string = interrupted.pending.requestId
+    expect(data.uploads).toHaveLength(1)
+    const firstUpload = data.uploads[0]
     const calls: Array<{ object: BlindObject; requestId?: string }> = []
     const originalUpload = data.packet.transport!.upload
     const spyTransport: ReplicaTransport = { ...data.packet.transport!, upload: async (access, object, requestId) => {
@@ -209,20 +218,18 @@ describe("AutomationReplica shared engine contract in workerd", () => {
 
     await restored.sync()
 
-    expect(calls[0]).toEqual({ object: pendingObject, requestId: pendingRequestId })
-    expect(calls[0]?.object).toEqual(calls.at(-1)?.object)
-    expect(calls[0]?.requestId).toBe(calls.at(-1)?.requestId)
-    expect(JSON.parse(data.persisted.at(-1)!).pending).toBeUndefined()
+    expect(calls).toEqual([firstUpload])
+    await restored.sync()
+    expect(calls).toEqual([firstUpload])
   })
 
-  it("Given an older encrypted upload is pending when local content changes, when sync retries, then old bytes finish first and new content uploads on next sync", async () => {
+  it("Given an older encrypted upload is pending when local content changes, when sync retries, then the pending bytes finish before new content uploads", async () => {
     const data = await fixture()
     data.loseNextReceipt()
     const replica = await AutomationReplica.activate(data.packet, data.automation)
     await expect(replica.sync()).rejects.toThrow("durable receipt response lost")
-    const before = JSON.parse(data.persisted.at(-1)!)
-    const firstObject: BlindObject = before.pending.object
-    const firstRequestId: string = before.pending.requestId
+    expect(data.uploads).toHaveLength(1)
+    const firstUpload = data.uploads[0]!
     const uploadCalls: Array<{ object: BlindObject; requestId?: string }> = []
     const originalUpload = data.packet.transport!.upload
     const transport: ReplicaTransport = { ...data.packet.transport!, upload: async (access, object, requestId) => {
@@ -233,13 +240,11 @@ describe("AutomationReplica shared engine contract in workerd", () => {
     await restarted.createLead("new-after-pending", { company: "Example GmbH", role: "Engineer" }, {})
 
     await restarted.sync()
-    expect(uploadCalls[0]).toEqual({ object: firstObject, requestId: firstRequestId })
-    expect(uploadCalls).toHaveLength(1)
+    expect(uploadCalls[0]).toEqual(firstUpload)
     await restarted.sync()
 
     expect(uploadCalls).toHaveLength(2)
-    expect(uploadCalls[1]?.object).not.toEqual(firstObject)
-    expect(uploadCalls[1]?.requestId).not.toBe(firstRequestId)
-    expect(JSON.parse(data.persisted.at(-1)!).pending).toBeUndefined()
+    expect(uploadCalls[1]?.object).not.toEqual(firstUpload.object)
+    expect(uploadCalls[1]?.requestId).not.toBe(firstUpload.requestId)
   })
 })

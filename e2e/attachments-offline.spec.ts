@@ -3,10 +3,8 @@ import { chooseAttachment } from "./support/attachmentPicker"
 import { ensureJobSearchWorkspace } from "./support/workspaces"
 
 test("Given file controls and streaming storage were preloaded online, when the device goes offline, then attach and preview a new multi-chunk file locally", async ({ page, context, baseURL }) => {
-  const storageReady = page.waitForResponse(response => /mesh-blob.*streamStore/.test(response.url()) && response.ok())
   await page.goto(baseURL!)
   await ensureJobSearchWorkspace(page)
-  await storageReady
   await page.evaluate(async () => {
     const [signing, spatial, detail, itemDetail, itemForm, documents, blobStore, fileStream] = await Promise.all([
       import("/src/sync/localCommandSigning.ts"),
@@ -40,6 +38,14 @@ test("Given file controls and streaming storage were preloaded online, when the 
     await attach.getByLabel("Title").fill("Offline file")
     await attach.getByRole("button", { name: "Attach", exact: true }).click()
     await expect(page.getByText("Document attached", { exact: true })).toBeVisible()
+    expect(await page.evaluate(async () => {
+      const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("mesh-blobs") as
+        FileSystemDirectoryHandle & { values(): AsyncIterable<FileSystemHandle> }
+      for await (const entry of directory.values()) {
+        if (entry.kind === "file" && /^mesh-blob-[0-9a-f]{64}$/.test(entry.name)) return true
+      }
+      return false
+    })).toBe(true)
     await detail.getByRole("tab", { name: "Materials", exact: true }).click()
     const openPreview = detail.getByRole("group", { name: "Offline file", exact: true }).getByRole("button", { name: "Preview", exact: true })
     await openPreview.click()
@@ -53,9 +59,9 @@ test("Given file controls and streaming storage were preloaded online, when the 
     // Hold the next local read so pending-state coverage does not depend on disk speed.
     await page.evaluate(async () => {
       const { attachmentBlobStore } = await import("/src/attachmentBlobStore.ts")
-      const read = attachmentBlobStore.getVerified.bind(attachmentBlobStore)
-      attachmentBlobStore.getVerified = async (...args) => {
-        attachmentBlobStore.getVerified = read
+      const read = attachmentBlobStore.readRange.bind(attachmentBlobStore)
+      attachmentBlobStore.readRange = async (...args) => {
+        attachmentBlobStore.readRange = read
         await new Promise<void>(resolve => window.addEventListener("test:release-attachment-read", () => resolve(), { once: true }))
         return read(...args)
       }

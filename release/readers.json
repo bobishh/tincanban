@@ -3,6 +3,7 @@
     "identityDevice": 1,
     "privateReplicas": 5,
     "workspaceSnapshot": 4,
+    "workspaceAttachmentDescriptor": 1,
     "instanceManagementActions": 3,
     "workspaceDeparture": 1,
     "workspaceRouteRecovery": 1
@@ -10,6 +11,7 @@
   "automation": {
     "automationState": 5,
     "workspaceSnapshot": 4,
+    "workspaceAttachmentDescriptor": 1,
     "instanceManagementActions": 3
   },
   "writerVersions": {

@@ -7,6 +7,7 @@ import { safeDiagnostic } from "./safeDiagnostic"
 import type { BlobDescriptor } from "@meta-uber/mesh-blob"
 import type { DuplexStream, SyncConnection } from "./transport"
 import { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
+import { PeerHistoryReceiveTicket, releaseReceivedHistoryBasis, type ReceivedWorkspaceBasis } from "./peerHistoryReceiveTicket"
 import type { PeerHistoryDocumentRequest, PeerHistoryObjectBinding } from "./peerHistoryTransport"
 import { capturePeerHistoryBaselineDescriptor, createPeerHistoryHandlers,
   type PeerHistoryBaselineDescriptor, type PeerHistoryObjectReader } from "./workspaceSetHistory"
@@ -41,19 +42,16 @@ export type WorkspaceSetStore = {
   readAuthorityHeads?: (id: string) => Promise<string[]>
   observePeerFrontier?: (id: string, peerId: string, heads: readonly string[], ensureCurrent: () => Promise<void>) => Promise<void>
   reclassify?: (id: string) => Promise<void>
-  validate?: (id: string, bytes: Uint8Array, authorization?: unknown, receivedBasis?: WasmVerifiedReceivedHistoryBaseline) => Promise<void>
-  merge: (id: string, bytes: Uint8Array, authorization?: unknown, receivedBasis?: WasmVerifiedReceivedHistoryBaseline,
+  validate?: (id: string, bytes: Uint8Array, authorization?: unknown, receivedBasis?: ReceivedWorkspaceBasis) => Promise<void>
+  merge: (id: string, bytes: Uint8Array, authorization?: unknown, receivedBasis?: ReceivedWorkspaceBasis,
     ensureCurrent?: () => Promise<void>) => Promise<void>
-  /** One admission and commit on the caller's captured durable base. Preparation failure is a phase; later failure throws. */
-  commitReceivedWorkspace?: (id: string, bytes: Uint8Array, authorization?: unknown,
-    receivedBasis?: WasmVerifiedReceivedHistoryBaseline, ensureCurrent?: () => Promise<void>) => Promise<ReceivedWorkspaceCommit>
   /** Public owner-attested descriptor only. Never return private replica preferences or Rusty credentials here. */
   readHistoryBaseline?: (id: string, baselineId?: string) => Promise<unknown | undefined>
   readHistoryBaselineDocument?: (request: PeerHistoryDocumentRequest, remoteDeviceId: string) => Promise<Uint8Array | undefined>
-  /** Produces and durably activates a Native-verified peer basis before merge. */
+  /** Prepare a Native-verified peer basis for preflight, then durably activate it before merge. */
   receiveHistoryBaseline?: (id: string, workspaceBytes: Uint8Array, authorization: unknown, descriptor: PeerHistoryBaselineDescriptor,
-    reader: PeerHistoryObjectReader, baselineDocument: Uint8Array) => Promise<WasmVerifiedReceivedHistoryBaseline>
-  activateHistoryBaseline?: (id: string, candidate: WasmVerifiedReceivedHistoryBaseline) => Promise<void>
+    reader: PeerHistoryObjectReader, baselineDocument: Uint8Array) => Promise<ReceivedWorkspaceBasis>
+  activateHistoryBaseline?: (id: string, candidate: ReceivedWorkspaceBasis) => Promise<void>
   /** Reads one plaintext content-addressed archive object for an already-authorized device. */
   readHistoryArchiveObject?: (id: string, baselineId: string, objectId: string, binding: PeerHistoryObjectBinding,
     remoteDeviceId: string) => Promise<Uint8Array | undefined>
@@ -67,8 +65,6 @@ export type WorkspaceSetStore = {
   mergeMesh?: (id: string, value: unknown) => Promise<void>
   blob?: {
     resolve: (workspaceId: string, blobId: string) => Promise<BlobDescriptor | undefined>
-    read: (descriptor: BlobDescriptor) => Promise<Uint8Array | undefined>
-    write: (descriptor: BlobDescriptor, bytes: Uint8Array) => Promise<void>
   }
 }
 
@@ -76,12 +72,12 @@ export type WorkspaceSetWorkspace = string | { id: string; title?: string }
 type ReceiveStage = <T>(stage: string, id: string, action: () => Promise<T>) => Promise<T>
 export type WorkspaceSetFactory = typeof workspaceSet
 export type LiveWorkspaceOptions = {
-  beforeDurableAcknowledgement?: (snapshot: Uint8Array) => Promise<void>
   onHandoffRequest?: (stream: DuplexStream, frame: Uint8Array, acceptConfirmation: SyncConnection["acceptStream"]) => Promise<void>
   ownerWorkspaceOfferFrame?: OwnerWorkspaceOfferFrame
   onOwnerWorkspaceOffer?: (bytes: Uint8Array) => Promise<void>
+  onOwnershipTransfer?: (catalog: unknown, ensureCurrent: () => Promise<void>) => Promise<void>
+  onDepartureDelivery?: (delivery: unknown, ensureCurrent: () => Promise<void>) => Promise<void>
   onGossipPacket?: (packet: Uint8Array) => Promise<void>
-  onBlobRequest?: (stream: DuplexStream, frame: Uint8Array) => Promise<void>
   remoteDeviceId?: string
   ensureCurrent?: () => void | Promise<void>
 }
@@ -109,7 +105,7 @@ export function workspaceSet(store: WorkspaceSetStore, workspaceEntries: Workspa
           const authorization = await store.readAuthorization?.(bytes, id)
           const historyBaseline = await store.readHistoryBaseline?.(id)
           return { id, bytes: toBase64Url(bytes),
-            ...(store.readAuthorization ? { authorization: exportWorkspaceProofs(bytes, authorization) } : {}),
+            ...(store.readAuthorization ? { authorization: await exportWorkspaceProofs(bytes, authorization) } : {}),
             ...(store.readChat ? { chat: await store.readChat(id, knownChat ? (() => {
               const known = knownChat.get(id) ?? new Set<string>()
               knownChat.set(id, known)
@@ -127,17 +123,8 @@ export function workspaceSet(store: WorkspaceSetStore, workspaceEntries: Workspa
     ...proofs,
     async validate(bytes: Uint8Array, peerHistory?: PeerHistoryObjectReader) {
       const entries = parseEntries(await this.resolveProofs(bytes), ids)
-      const bases = new Map<string, WasmVerifiedReceivedHistoryBaseline>()
+      const bases = await receivePeerHistoryBases(entries, store, peerHistory, receiveStage)
       try {
-        for (const entry of entries) {
-          if (entry.historyBaseline === undefined) continue
-          if (!peerHistory || !store.receiveHistoryBaseline) throw new Error("Peer history archive transfer is unavailable; update or reconnect this device")
-          const descriptor = capturePeerHistoryBaselineDescriptor(entry.historyBaseline)
-          const baselineDocument = await peerHistory.readDocument(descriptor, entry.id)
-          const candidate = await store.receiveHistoryBaseline(entry.id, fromBase64Url(entry.bytes), entry.authorization, descriptor, peerHistory, baselineDocument)
-          if (!(candidate instanceof WasmVerifiedReceivedHistoryBaseline)) throw new Error("Peer history basis was not Native-verified")
-          bases.set(entry.id, candidate)
-        }
         for (const entry of entries) {
           if (store.validate) await receiveStage("Workspace", entry.id, () =>
             store.validate!(entry.id, fromBase64Url(entry.bytes), entry.authorization, bases.get(entry.id)))
@@ -149,6 +136,30 @@ export function workspaceSet(store: WorkspaceSetStore, workspaceEntries: Workspa
     async receive(bytes: Uint8Array, history = true, peerHistory?: PeerHistoryObjectReader) {
       const entries = parseEntries(await this.resolveProofs(bytes), ids)
       await receiveWorkspaceSetEntries(entries, store, peerHistory, history, receiveStage)
+    },
+    async receiveControlBatch(bytes: Uint8Array, peerDeviceId: string, ensureCurrent: () => Promise<void>,
+      options: Pick<LiveWorkspaceOptions, "onOwnershipTransfer" | "onDepartureDelivery">): Promise<void> {
+      const entries = parseEntries(bytes, ids)
+      const [entry] = entries
+      if (entries.length !== 1 || !entry || entry.bytes !== "" || entry.authorization != null ||
+          entry.historyBaseline != null || (entry.mesh == null) === (entry.chat == null)) {
+        throw new Error("Invalid confirmed workspace control")
+      }
+      await ensureCurrent()
+      if (entry.mesh != null) {
+        if (typeof entry.mesh === "object" && "departureDelivery" in entry.mesh) {
+          const receive = options.onDepartureDelivery, delivery = entry.mesh.departureDelivery
+          if (!receive || Object.keys(entry.mesh).length !== 1) throw new Error("Invalid workspace departure control")
+          await receiveStage("Departure", entry.id, () => receive(delivery, ensureCurrent))
+        } else {
+          const transfer = options.onOwnershipTransfer
+          if (!transfer) throw new Error("Workspace ownership transfer is unavailable")
+          await receiveStage("Ownership", entry.id, () => transfer(entry.mesh, ensureCurrent))
+        }
+      } else {
+        if (!store.mergeChat) throw new Error("Workspace chat is unavailable")
+        await receiveStage("Chat", entry.id, () => store.mergeChat!(entry.id, entry.chat, false, peerDeviceId))
+      }
     },
     servePeerHistoryObjectRead: peerHistoryHandlers.serveObject,
     servePeerHistoryBaselineRead: peerHistoryHandlers.serveBaseline,
@@ -181,15 +192,15 @@ async function receiveWorkspaceSetEntries(
       if (entry.mesh !== undefined && store.mergeMesh) await receiveStage("Mesh", entry.id, () => store.mergeMesh!(entry.id, entry.mesh))
     }
   } finally {
-    for (const [id, candidate] of bases) if (!activated.has(id)) candidate.free()
+    for (const [id, candidate] of bases) releaseReceivedHistoryBasis(candidate, activated.has(id))
   }
 }
 
 async function receivePeerHistoryBases(
   entries: ReturnType<typeof parseEntries>, store: WorkspaceSetStore, peerHistory: PeerHistoryObjectReader | undefined,
   receiveStage: ReceiveStage,
-): Promise<Map<string, WasmVerifiedReceivedHistoryBaseline>> {
-  const bases = new Map<string, WasmVerifiedReceivedHistoryBaseline>()
+): Promise<Map<string, ReceivedWorkspaceBasis>> {
+  const bases = new Map<string, ReceivedWorkspaceBasis>()
   try {
     for (const entry of entries) {
       if (entry.historyBaseline === undefined) continue
@@ -198,7 +209,9 @@ async function receivePeerHistoryBases(
       const baselineDocument = await receiveStage("History", entry.id, () => peerHistory.readDocument(descriptor, entry.id))
       const candidate = await receiveStage("History", entry.id, () => store.receiveHistoryBaseline!(entry.id,
         fromBase64Url(entry.bytes), entry.authorization, descriptor, peerHistory, baselineDocument))
-      if (!(candidate instanceof WasmVerifiedReceivedHistoryBaseline)) throw new Error("Peer history basis was not Native-verified")
+      if (!(candidate instanceof PeerHistoryReceiveTicket) && !(candidate instanceof WasmVerifiedReceivedHistoryBaseline)) {
+        throw new Error("Peer history basis was not Native-verified")
+      }
       bases.set(entry.id, candidate)
     }
     return bases
@@ -213,18 +226,18 @@ function parseEntries(bytes: Uint8Array, ids: string[]) {
 }
 
 export { publishConfirmedWorkspace, publishGossipPacket } from "./workspaceSetLive"
-import { createLiveAutomergeWorkspaceSync, createLiveWorkspaceSetSync } from "./workspaceSetLive"
+import { createLiveWorkspaceControl, createLiveWorkspaceJoinControl } from "./workspaceSetLive"
 
-export function liveWorkspaceSetSync(connection: SyncConnection, secret: string, replica: ReturnType<typeof workspaceSet>,
+export function liveWorkspaceJoinControl(connection: SyncConnection, secret: string,
   options: LiveWorkspaceOptions = {}): LiveWorkspaceSync {
-  return createLiveWorkspaceSetSync(connection, secret, replica, options)
+  return createLiveWorkspaceJoinControl(connection, secret, options)
 }
 
-export function liveAutomergeWorkspaceSync(
-  connection: SyncConnection, secret: string, store: WorkspaceSetStore, workspaceId: string, localDeviceId: string,
+export function liveWorkspaceControl(
+  connection: SyncConnection, secret: string, store: WorkspaceSetStore, workspaceId: string,
   remoteDeviceId: string, onDocumentRejected?: (error: WorkspaceChangeRejected | null) => void,
   options: LiveWorkspaceOptions = {},
 ): LiveWorkspaceSync {
-  return createLiveAutomergeWorkspaceSync(connection, secret, store, workspaceId, localDeviceId, remoteDeviceId,
+  return createLiveWorkspaceControl(connection, secret, store, workspaceId, remoteDeviceId,
     workspaceSet, onDocumentRejected, options)
 }

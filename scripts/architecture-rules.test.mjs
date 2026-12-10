@@ -103,7 +103,7 @@ const fullAdmissionEntrances = {
   },
   importIncomingWorkspaceHistory: {
     "src/stateCausalAdmission.ts": ["initialWorkspaceAdmission"],
-    "src/stateIncomingWorkspace.ts": ["admitRemoteEvidence"],
+    "src/sync/workspaceIncomingAdmission.ts": ["admitRemoteEvidence"],
     "src/sync/changeAuthorization.ts": ["validateIncomingChangeAuthorizations"],
   },
   validateIncomingChangeAuthorizations: {
@@ -112,10 +112,10 @@ const fullAdmissionEntrances = {
   validateIncomingChanges: {},
   validateIncomingChangesWithProofStatus: {},
   recoverStoredWorkspaceAdmission: {
-    "src/stateCausalAdmission.ts": ["admitStoredWorkspaceHistory"],
+    "src/sync/workspaceStartupAdmission.ts": ["admitStoredWorkspaceHistory"],
   },
   admitStoredWorkspaceEvidence: {
-    "src/sync/changeAuthorization.ts": ["recoverStoredWorkspaceAdmission"],
+    "src/sync/changeAuthorization.ts": ["admitPreparedHistory"],
   },
   admitHistoricalAutomationAuthority: {
     "workers/automation/src/replica.ts": ["recoverAutomationAdmissionCheckpoint"],

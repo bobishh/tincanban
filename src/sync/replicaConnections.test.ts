@@ -32,12 +32,13 @@ vi.mock("./identityReplicaConnection", () => ({ ensureIdentityReplicaConnection:
   events.order.push("identity-authority-ready")
 }) }))
 
-vi.mock("./historyBaselineStartup", () => ({ retainHistoryForReplicaDisconnect: vi.fn(async () => { events.order.push("retain-history-key") }) }))
+vi.mock("./peerHistoryArchiveClient", () => ({ retainHistoryForReplicaDisconnect: vi.fn(async () => { events.order.push("retain-history-key") }) }))
+vi.mock("./browserWorkspaceEngine", () => ({ detachBrowserWorkspaceMirror: vi.fn() }))
 import { connectWorkspaceReplica, revokeWorkspaceReplicaConnection } from "./replicaConnections"
-import { retainHistoryForReplicaDisconnect } from "./historyBaselineStartup"
+import { retainHistoryForReplicaDisconnect } from "./peerHistoryArchiveClient"
 import { approveRustyScope } from "./rustyEnrollment"
 import { recordReplicaPreference } from "./identityDevicePreferences"
-import type { BlindReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig } from "../product-replica/config"
 
 afterEach(() => { events.order.length = 0; vi.clearAllMocks() })
 

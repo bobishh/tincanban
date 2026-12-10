@@ -10,6 +10,7 @@ const networkSpecs = [
   "**/shared-board-rusty-access.spec.ts",
   "**/attachment-session-recovery.spec.ts",
   "**/attachments-rusty.spec.ts",
+  "**/replica-concurrency.spec.ts",
   "**/mobile-profile-sync.spec.ts",
   "**/member-access.spec.ts",
   "**/browser-native.spec.ts",
@@ -26,7 +27,7 @@ const networkSpecs = [
 ]
 
 const groupedNetworkSpecs = networkSpecs.filter(spec =>
-  !spec.endsWith("scoped-sync.spec.ts") && !spec.endsWith("succession.spec.ts"))
+  !spec.endsWith("scoped-sync.spec.ts") && !spec.endsWith("succession.spec.ts") && !spec.endsWith("replica-concurrency.spec.ts"))
 const scopedIsolated = [
   { name: "scoped-enrollment", grep: /requires mutual approval/ },
   { name: "scoped-existing-board", grep: /visitor already has the owner's board/ },

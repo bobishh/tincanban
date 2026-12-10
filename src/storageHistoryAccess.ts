@@ -52,11 +52,13 @@ export abstract class StorageHistoryAccess extends StorageDeltaAccess {
 
   /** Marker reads never assemble or serialize the active delta document. */
   protected async ensureReceivedHistory(workspaceId: string, trace?: StorageReadTrace): Promise<void> {
-    const snapshot = await traceStorageRead(trace, "receivedmarker-read", () => readWorkspaceBasisSnapshot(workspaceId), { workspaceId })
-    if (!snapshot?.receivedHistory) return
+    if (typeof window !== "undefined") throw new Error("Received workspace history verification requires a worker")
+    const baselineId = (await traceStorageRead(trace, "receivedmarker-read",
+      () => readWorkspaceBasisSnapshot(workspaceId), { workspaceId }))?.receivedHistory?.baselineId
+    if (!baselineId) return
     const verified = await this.currentIdentityHistory(workspaceId)
-    if (verified?.baselineId !== snapshot.receivedHistory.baselineId) await this.reverifyReceivedHistory(workspaceId, trace)
-    if (this.verifiedReceivedHistory.get(workspaceId)?.baselineId !== snapshot.receivedHistory.baselineId)
+    if (verified?.baselineId !== baselineId) await this.reverifyReceivedHistory(workspaceId, trace)
+    if (this.verifiedReceivedHistory.get(workspaceId)?.baselineId !== baselineId)
       throw new Error("Received workspace history could not be reverified")
   }
 

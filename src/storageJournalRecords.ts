@@ -102,6 +102,8 @@ export type WorkspaceStartupAdmission = {
   needsReview: boolean
 }
 
+export type WorkspaceEngineCheckpoint = { bytes: string; configuration: string; authorityFingerprint: string }
+
 export type StoredWorkspaceRevision = {
   id: string
   workspaceId: string
@@ -109,6 +111,8 @@ export type StoredWorkspaceRevision = {
   recoveryId?: string
   projectionOwner?: string
   startupAdmission?: WorkspaceStartupAdmission
+  workspaceEngine?: WorkspaceEngineCheckpoint
+  editorRevision?: string
 }
 
 type CausalChangeDecision = {
@@ -161,6 +165,7 @@ export type StoredReceivedHistoryBaseline = {
   expectedWorkspaceRevision?: string
   expectedFrontier?: unknown
   priorSnapshot?: StoredWorkspaceSnapshot | null
+  priorWorkspaceEngine?: WorkspaceEngineCheckpoint
   priorFrontier?: unknown
   priorHistoryProgress?: StoredHistoryProgress
   controlJson?: Uint8Array
@@ -217,7 +222,8 @@ export function writeLocalJournal(workspaceId: string, journal: LocalJournal): v
 type WorkspaceRevisionUpdate =
   | { projection: "preserve" }
   | { projection: "clear" }
-  | { projection: "replace"; owner?: string; admission?: WorkspaceStartupAdmission }
+  | { projection: "replace"; owner?: string; admission?: WorkspaceStartupAdmission; workspaceEngine?: WorkspaceEngineCheckpoint;
+      savedEngineProjection?: boolean }
 
 /** Advance CAS freshness. Every writer states what it proved about the saved projection. */
 export function advanceWorkspaceRevision(transaction: IDBTransaction, workspaceId: string, update: WorkspaceRevisionUpdate,
@@ -226,7 +232,7 @@ export function advanceWorkspaceRevision(transaction: IDBTransaction, workspaceI
   const request = store.get(workspaceId) as IDBRequest<StoredWorkspaceRevision | undefined>
   request.onsuccess = () => {
     const current = request.result
-    const next: StoredWorkspaceRevision = { id: workspaceId, workspaceId, revision }
+    const next: StoredWorkspaceRevision = { id: workspaceId, workspaceId, revision, workspaceEngine: current?.workspaceEngine }
     if (current?.recoveryId) next.recoveryId = current.recoveryId
     if (update.projection === "preserve") {
       next.projectionOwner = current?.projectionOwner
@@ -234,6 +240,8 @@ export function advanceWorkspaceRevision(transaction: IDBTransaction, workspaceI
     } else if (update.projection === "replace") {
       next.projectionOwner = update.owner
       next.startupAdmission = update.admission
+      next.workspaceEngine = update.workspaceEngine
+      if (update.savedEngineProjection && update.workspaceEngine) next.editorRevision = revision
     }
     store.put(next)
   }

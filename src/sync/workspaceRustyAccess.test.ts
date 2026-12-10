@@ -12,7 +12,7 @@ import { parseReplicaConfig } from "./blindReplicaConfig"
 import { getReplicaConfigurations, setReplicaPreference, persistPrivateReplicaProgress } from "./privateReplicaRepository"
 import * as privateReplicaRepository from "./privateReplicaRepository"
 import { createBoardStorageAccess, receiveBoardStorageAccess, selectBoardStorageAccess } from "./workspaceRustyAccess"
-import type { BlindReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig } from "../product-replica/config"
 import { withWorkspaceRustyAccess } from "./workspaceRustyExchange"
 import type { WorkspaceSetStore } from "./workspaceSet"
 import type { PeerStore } from "./peerStore"
@@ -29,7 +29,7 @@ import { changeReplicaPreference, emptyPrivateReplicaState } from "./privateRepl
 const token = (byte: number) => Buffer.alloc(32, byte).toString("base64url")
 const config: BlindReplicaConfig = { origin: "https://rusty.example", scopeId: token(1), workspaceId: "board",
   servicePublicKey: token(2), contentKey: token(3), readToken: token(4), writeToken: token(5),
-  keyEpoch: 1, policyRevision: 1, minimumWriterVersion: 2, cursor: 93, lastUploaded: token(6) }
+  keyEpoch: 1, policyRevision: 1, cursor: 93, lastUploaded: token(6) }
 
 beforeEach(() => {
   vi.restoreAllMocks()

@@ -3,5 +3,7 @@ members = ["crates/tincanban-authority", "crates/tincanban-browser-policy"]
 exclude = ["crates/tincanban-keeper"]
 resolver = "3"
 
-[patch."https://github.com/bobishh/meta-mesh.git"]
+[workspace.dependencies]
 meta-mesh-core = { path = "vendor/meta-mesh/crates/meta-mesh-core" }
+meta-mesh-policy = { path = "vendor/meta-mesh/crates/meta-mesh-policy", default-features = false }
+meta-mesh-workspace = { path = "vendor/meta-mesh/crates/meta-mesh-workspace" }

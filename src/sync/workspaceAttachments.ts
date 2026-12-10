@@ -12,10 +12,9 @@ export function listWorkspaceAttachments(document: WorkspaceDocumentV2): BlobDes
       : hasEntityKind(entity, "artifact") ? [entity.pdf, entity.sourceMarkdown]
         : []
     for (const reference of references) {
-      if (!isFileReference(reference) || reference.type !== "blob") continue
+      if (!isFileReference(reference)) continue
       const descriptor = blobDescriptor(reference)
       if (!descriptor) continue
-      delete descriptor.ticket
       const detached = validateBlobDescriptor(descriptor)
       descriptors.set(descriptorIdentity(detached), detached)
       if (descriptors.size > maximumWorkspaceAttachments) {
@@ -31,13 +30,12 @@ function isFileReference(value: unknown): value is FileReference {
 }
 
 function descriptorIdentity(descriptor: BlobDescriptor): string {
-  return JSON.stringify([descriptor.blobId, descriptor.name, descriptor.mediaType, descriptor.size, descriptor.hash ?? null])
+  return JSON.stringify([descriptor.blobId, descriptor.name, descriptor.mediaType, descriptor.size])
 }
 
 function compareDescriptors(left: BlobDescriptor, right: BlobDescriptor): number {
   return compareStrings(left.blobId, right.blobId) || compareStrings(left.name, right.name) ||
-    compareStrings(left.mediaType, right.mediaType) || left.size - right.size ||
-    compareStrings(left.hash ?? "", right.hash ?? "")
+    compareStrings(left.mediaType, right.mediaType) || left.size - right.size
 }
 
 function compareStrings(left: string, right: string): number {

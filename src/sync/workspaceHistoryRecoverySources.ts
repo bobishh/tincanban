@@ -1,6 +1,6 @@
 import { sha256Base64Url, toBase64Url } from "../domain/identity"
 import type { PrivateReplicaWire } from "./privateReplicaPreferences"
-import type { BlindReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig } from "../product-replica/config"
 import { decodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
 import { getPrivateReplicaConfigurations, getPrivateReplicaProgress } from "./privateReplicaRepository"
 import { contentKeysForEpoch } from "./replicaContentKeys"

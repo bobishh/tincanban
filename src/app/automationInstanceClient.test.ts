@@ -84,7 +84,7 @@ async function policyReceipt(revision = 4, signer: CryptoKeyPair = serviceKey, p
   const serviceId = await blindHash(publicKey)
   return signEnvelope(signer.privateKey, { kind: "rusty-scope-policy-receipt" as const, version: 1 as const,
     serviceId, scopeId: storage.scopeId, personId, revision, revoked: false,
-    challengeId: "challenge-1", authorizationHash: "B".repeat(43), minimumWriterVersion: 2 as const }, serviceId, "RUSTY/2")
+    challengeId: "challenge-1", authorizationHash: "B".repeat(43) }, serviceId, "RUSTY/2")
 }
 
 describe("automation instance HTTP client", () => {
@@ -98,7 +98,7 @@ describe("automation instance HTTP client", () => {
       const nonce = (body!.instanceRequest as { signed: { payload: { nonce: string } } }).signed.payload.nonce
       return Response.json(await identityProof(nonce, { description: { workspaceId, boardId: "board-1", definitionId,
         executorPersonId: workerExecutor.identity.personId, grantId: "unchanged-grant", expiresAt: 1, state: "paused", adoptionRequired: false,
-        storage: { ...storage, policyRevision: 3, minimumWriterVersion: 2 },
+        storage: { ...storage, policyRevision: 3 },
         ...(frozen ? { storageTransition: { transitionId, state: "frozen" as const } } : {}) } }, workerExecutor))
     }
     const input = { origin, workspaceId, definitionId, executorPersonId: workerExecutor.identity.personId, integrationId, storage, transitionId }
@@ -112,7 +112,7 @@ describe("automation instance HTTP client", () => {
     const credentials = { purpose: "workspace" as const, workspaceId, ...storage, keyEpoch: storage.keyEpoch + 1,
       contentKey: toBase64Url(new Uint8Array(32).fill(3)), historicalContentKeys: { "2": toBase64Url(new Uint8Array(32).fill(2)) },
       readToken: toBase64Url(new Uint8Array(32).fill(4)), writeToken: toBase64Url(new Uint8Array(32).fill(5)),
-      policyRevision: 4, minimumWriterVersion: 2 as const, cursor: 0, lastUploaded: "" }
+      policyRevision: 4, cursor: 0, lastUploaded: "" }
     let epoch = credentials.keyEpoch
     responder = async (url, _init, body) => {
       if (url.endsWith("/v2/capabilities")) return Response.json({ origin, version: 2,
@@ -120,7 +120,7 @@ describe("automation instance HTTP client", () => {
       const nonce = (body!.instanceRequest as { signed: { payload: { nonce: string } } }).signed.payload.nonce
       return Response.json(await identityProof(nonce, { description: { workspaceId, boardId: "board-1", definitionId,
         executorPersonId: workerExecutor.identity.personId, grantId: "unchanged-grant", expiresAt: 1, state: "paused", adoptionRequired: false,
-        storage: { ...storage, keyEpoch: epoch, policyRevision: 4, minimumWriterVersion: 2 } } }, workerExecutor))
+        storage: { ...storage, keyEpoch: epoch, policyRevision: 4 } } }, workerExecutor))
     }
     const input = { origin, workspaceId, definitionId, executorPersonId: workerExecutor.identity.personId, integrationId,
       storage, transitionId: crypto.randomUUID(), credentials, receipt: await policyReceipt() }
@@ -182,7 +182,7 @@ describe("automation instance HTTP client", () => {
       return Response.json(await identityProof(nonce, { description: {
         workspaceId, boardId: "board-1", definitionId, executorPersonId: workerExecutor.identity.personId, grantId: "expired-grant",
         expiresAt: 1, state: "paused", adoptionRequired: false,
-        storage: { ...storage, policyRevision: 4, minimumWriterVersion: 2 },
+        storage: { ...storage, policyRevision: 4 },
       } }, workerExecutor))
     }
     const receipt = await policyReceipt()
@@ -190,7 +190,7 @@ describe("automation instance HTTP client", () => {
       integrationId, storage, receipt }
     const result = await refresh!(owner, refreshInput)
     expect(result.identity.description).toMatchObject({ grantId: "expired-grant", expiresAt: 1, state: "paused",
-      storage: { ...storage, policyRevision: 4, minimumWriterVersion: 2 } })
+      storage: { ...storage, policyRevision: 4 } })
     const body = { workspaceId, definitionId, executorPersonId: workerExecutor.identity.personId, integrationId, storage, receipt }
     await assertRequest(requests[1]!, "refresh-access", body, integrationId, workerExecutor.identity.personId)
     expect(requests).toHaveLength(2)
@@ -211,7 +211,7 @@ describe("automation instance HTTP client", () => {
       return Response.json(await identityProof(nonce, { description: {
         workspaceId, boardId: "board-1", definitionId, executorPersonId: workerExecutor.identity.personId,
         grantId: "expired-grant", expiresAt: 1, state: "paused", adoptionRequired: false,
-        storage: { ...storage, policyRevision: 4, minimumWriterVersion: 2 },
+        storage: { ...storage, policyRevision: 4 },
       } }, workerExecutor))
     }
     await expect(client.refreshAutomationStorageAccess!(owner, { origin, workspaceId, definitionId,
@@ -235,8 +235,8 @@ describe("automation instance HTTP client", () => {
 
     for (const patch of [
       { storage: undefined },
-      { storage: { ...storage, scopeId: "other-scope", policyRevision: 4, minimumWriterVersion: 2 as const } },
-      { storage: { ...storage, policyRevision: 5, minimumWriterVersion: 2 as const } },
+      { storage: { ...storage, scopeId: "other-scope", policyRevision: 4 } },
+      { storage: { ...storage, policyRevision: 5 } },
     ]) {
       responder = async (url, _init, body) => {
         if (url.endsWith("/v2/capabilities")) return Response.json({ origin, version: 2,
@@ -255,7 +255,7 @@ describe("automation instance HTTP client", () => {
       return Response.json(await identityProof(crypto.randomUUID(), { description: {
         workspaceId, boardId: "board-1", definitionId, executorPersonId, grantId: "grant-1",
         expiresAt: 1, state: "active", adoptionRequired: false,
-        storage: { ...storage, policyRevision: 4, minimumWriterVersion: 2 },
+        storage: { ...storage, policyRevision: 4 },
       } }))
     }
     await expect(refresh(owner, input)).rejects.toThrow(/requestNonce/i)
@@ -340,7 +340,7 @@ it('Given a Worker without variant-history reader support, when recovery would r
     servicePublicKey, keyEpoch: 3, contentKey: toBase64Url(new Uint8Array(32).fill(3)),
     historicalContentKeyVariants: { '1': [toBase64Url(new Uint8Array(32).fill(1)), toBase64Url(new Uint8Array(32).fill(2))] },
     readToken: toBase64Url(new Uint8Array(32).fill(4)), writeToken: toBase64Url(new Uint8Array(32).fill(5)),
-    policyRevision: 4, minimumWriterVersion: 2 as const, cursor: 0, lastUploaded: '' }
+    policyRevision: 4, cursor: 0, lastUploaded: '' }
   await expect(rotateAutomationStorageCredentials(owner, { origin, workspaceId, definitionId, executorPersonId: workerExecutor.identity.personId,
     integrationId, storage: { origin: credentials.origin, scopeId: credentials.scopeId, keyEpoch: 1, servicePublicKey }, transitionId: crypto.randomUUID(),
     credentials, receipt: {} as never })).rejects.toThrow(/multi-key|history/i)

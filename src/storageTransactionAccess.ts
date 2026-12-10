@@ -10,12 +10,15 @@ import { withWorkspaceMutation } from "./workspaceMutation"
 import type { StoredWorkspaceDelta, WorkspaceDeltaFrontier } from "./workspaceDeltaJournal"
 import { isCurrentWorkspaceTransaction, isLiveWorkspaceTransaction, registerWorkspaceTransaction,
   type RegisteredWorkspaceTransaction } from "./storageTransactionClaims"
-import type { WorkspaceStartupAdmission } from "./storageJournalRecords"
+import type { WorkspaceEngineCheckpoint, WorkspaceStartupAdmission } from "./storageJournalRecords"
+import type { VerifiedWorkspaceDelta } from "./storageDeltaRepository"
 
 export type LoadedWorkspaceDocument = {
   doc: Automerge.Doc<WorkspaceDocumentV2>
   heads: Heads
   startupAdmission?: WorkspaceStartupAdmission & { revision: string }
+  receivedHistoryBaselineId?: string
+  verifiedDelta?: VerifiedWorkspaceDelta
 }
 
 export interface WorkspaceTransactionContext {
@@ -30,6 +33,7 @@ export interface WorkspaceTransactionContext {
   readDeltaFrontier(): ReturnType<StorageTransactionAccess["readDeltaFrontier"]>
   readDeltaWorkspace(): ReturnType<StorageTransactionAccess["readDeltaWorkspace"]>
   readWorkspaceBasisSnapshot(): ReturnType<typeof readWorkspaceBasisSnapshot>
+  readEngineCheckpoint(): Promise<WorkspaceEngineCheckpoint | undefined>
   invalidateAuthorityBasis(): Promise<void>
   commitDelta(frontier: WorkspaceDeltaFrontier, delta: StoredWorkspaceDelta,
     doc: Automerge.Doc<WorkspaceDocumentV2>): Promise<WorkspaceDeltaFrontier>
@@ -38,7 +42,8 @@ export interface WorkspaceTransactionContext {
   commitWorkspace(doc: Automerge.Doc<WorkspaceDocumentV2>, bytes: Uint8Array,
     authorizations: WorkspaceChangeAuthorization[], command?: WorkspaceCommitCommand,
     causalEvidence?: StoredCausalEvidence, onPhase?: (phase: string) => void,
-    compactChangeHashes?: string[]): Promise<{ proofChanged: boolean; causalChanged: boolean }>
+    compactChangeHashes?: string[], beforeWrite?: () => Promise<void>,
+    workspaceEngine?: WorkspaceEngineCheckpoint): Promise<{ proofChanged: boolean; causalChanged: boolean }>
 }
 
 type WorkspaceTransactionState = RegisteredWorkspaceTransaction & {
@@ -86,7 +91,8 @@ export abstract class StorageTransactionAccess extends StorageHistoryAccess {
     authorizations: WorkspaceChangeAuthorization[], command: WorkspaceCommitCommand | undefined,
     causalEvidence: StoredCausalEvidence | undefined, onPhase: ((phase: string) => void) | undefined,
     expectedBasis: WorkspaceRevisionBasis, compactChangeHashes: string[],
-    ensureCurrent: () => void): Promise<{ proofChanged: boolean; causalChanged: boolean }>
+    ensureCurrent: () => void, beforeWrite?: () => Promise<void>,
+    workspaceEngine?: WorkspaceEngineCheckpoint): Promise<{ proofChanged: boolean; causalChanged: boolean }>
 
   private async runWorkspaceTransaction<T>(workspaceId: string,
     operation: (context: WorkspaceTransactionContext) => Promise<T>): Promise<T> {
@@ -126,7 +132,10 @@ export abstract class StorageTransactionAccess extends StorageHistoryAccess {
       capturedRevision: state.basis.revision,
       get capturedFrontier() { assertLive(); return state.basis.frontier ? structuredClone(state.basis.frontier) : null },
       capturedBaselineId: state.basis.baselineId,
-      loadWorkspaceDoc: () => { assertLive(); return this.loadWorkspaceDoc(state.workspaceId) },
+      loadWorkspaceDoc: () => {
+        if (typeof window === "undefined") { assertLive(); return this.loadWorkspaceDoc(state.workspaceId) }
+        throw new Error("Native workspace reads require a workspace worker")
+      },
       loadCausalEvidence: () => { assertLive(); return this.loadCausalEvidence(state.workspaceId) },
       listChanges: () => { assertLive(); return this.listChanges(state.workspaceId) },
       getVerifiedReceivedHistoryBaseline: () => {
@@ -135,8 +144,18 @@ export abstract class StorageTransactionAccess extends StorageHistoryAccess {
           this.getVerifiedReceivedHistoryBaseline(state.workspaceId, assertCurrent, progress))
       },
       readDeltaFrontier: () => { assertLive(); return this.readDeltaFrontier(state.workspaceId) },
-      readDeltaWorkspace: () => { assertLive(); return this.readDeltaWorkspace(state.workspaceId) },
+      readDeltaWorkspace: () => {
+        if (typeof window === "undefined") { assertLive(); return this.readDeltaWorkspace(state.workspaceId) }
+        throw new Error("Reading the full delta journal requires a worker")
+      },
       readWorkspaceBasisSnapshot: () => { assertLive(); return readWorkspaceBasisSnapshot(state.workspaceId) },
+      readEngineCheckpoint: async () => {
+        assertLive()
+        if (typeof indexedDB === "undefined") return
+        const row = await this.readRevisionRecord(state.workspaceId)
+        if ((row?.revision ?? null) !== state.basis.revision) throw new WorkspaceRevisionConflict()
+        return row?.workspaceEngine
+      },
       invalidateAuthorityBasis: async () => {
         assertLive()
         await this.invalidateAuthorityBasis(state.workspaceId, state.basis, assertCurrent)
@@ -151,11 +170,11 @@ export abstract class StorageTransactionAccess extends StorageHistoryAccess {
       },
       installDeltaBasis: (snapshot, frontier, authorizations, doc) => this.installCapturedDeltaBasis(
         state, snapshot, frontier, authorizations, doc, assertLive, assertCurrent),
-      commitWorkspace: (doc, bytes, authorizations, command, causalEvidence, onPhase, compactChangeHashes) => {
+      commitWorkspace: (doc, bytes, authorizations, command, causalEvidence, onPhase, compactChangeHashes, beforeWrite, workspaceEngine) => {
         assertLive()
         state.used = true
         return this.commitWorkspaceAtRevision(state.workspaceId, doc, bytes, authorizations, command, causalEvidence,
-          onPhase, state.basis, compactChangeHashes ?? [], assertCurrent)
+          onPhase, state.basis, compactChangeHashes ?? [], assertCurrent, beforeWrite, workspaceEngine)
       },
     }
     return Object.freeze(context)

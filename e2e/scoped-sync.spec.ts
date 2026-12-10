@@ -80,8 +80,7 @@ test("Given an editor with unreachable peers, when leaving and removing the loca
     await editor.getByRole("button", { name: "Open workspaces", exact: true }).click()
     await expect(editor.locator(".workspace-item").filter({ hasText: "Obsolete shared board" })).toHaveCount(0)
     expect(await editor.evaluate(async id => {
-      const { defaultStorage } = await import("/src/storage.ts")
-      return Boolean(await defaultStorage.loadWorkspaceDoc(id))
+      return Boolean(await (await import("/e2e/support/nativeDocument.ts")).readFixtureWorkspace(id))
     }, workspaceId)).toBe(true)
     await ownerContext.setOffline(false)
     await owner.evaluate(() => window.dispatchEvent(new Event("online")))
@@ -107,7 +106,7 @@ test("Given an editor with unreachable peers, when leaving and removing the loca
         return bytes ? { size: bytes.length, first: bytes[0], last: bytes[bytes.length - 1] } : null
       })
     })).toEqual({ size: 256 * 1024 + 13, first: 0x51, last: 0x51 })
-    await expect.poll(() => editor.evaluate(async id => Boolean(await (await import("/src/storage.ts")).defaultStorage.loadWorkspaceDoc(id)),
+    await expect.poll(() => editor.evaluate(async id => Boolean(await (await import("/e2e/support/nativeDocument.ts")).readFixtureWorkspace(id)),
       workspaceId), { timeout: 30_000 }).toBe(false)
     await expect(editor.locator(".workspace-item").filter({ hasText: "Obsolete shared board" })).toHaveCount(0)
     // Only the departed sender can answer: its data is gone and the owner is offline.
@@ -121,7 +120,7 @@ test("Given an editor with unreachable peers, when leaving and removing the loca
       return (credential?.catalog?.departures as Array<{ record: { payload: { personId: string } } }> | undefined)
         ?.some(value => value.record.payload.personId === personId) ?? false
     }, { id: workspaceId, personId: editorPersonId }), { timeout: 30_000 }).toBe(true)
-    expect(await editor.evaluate(async id => Boolean(await (await import("/src/storage.ts")).defaultStorage.loadWorkspaceDoc(id)), workspaceId)).toBe(false)
+    expect(await editor.evaluate(async id => Boolean(await (await import("/e2e/support/nativeDocument.ts")).readFixtureWorkspace(id)), workspaceId)).toBe(false)
     await observerContext.close()
     await ownerContext.setOffline(false)
     await owner.reload()
@@ -349,8 +348,7 @@ test.describe("Scoped Sync Outer Scenarios", () => {
       expect(afterApproval.availableIds).toContain(hostWorkspaceId)
       expect(afterApproval.availableIds).not.toContain(guestBootstrapId)
       const oldDocumentPreserved = await secondPage.evaluate(async (oldId: string) => {
-        const { defaultStorage } = await import("/src/storage.ts")
-        return Boolean(await defaultStorage.loadWorkspaceDoc(oldId))
+        return Boolean(await (await import("/e2e/support/nativeDocument.ts")).readFixtureWorkspace(oldId))
       }, guestBootstrapId)
       expect(oldDocumentPreserved).toBe(true)
       const identity = async (target: Page) => (await profile(target)).identity.personId
@@ -841,9 +839,8 @@ test("Given existing data under another identity, when enrollment is approved, t
     await expect(guest.getByLabel("Mesh connected")).toBeVisible({ timeout: 30_000 })
     await expect(guest.getByText(/Invalid workspace grant signature/)).toHaveCount(0)
     const retainedWorkspace = await guest.evaluate(async id => {
-      const { WorkspaceStorage } = await import("/src/storage.ts")
       const { isItem } = await import("/src/domain/model.ts")
-      const loaded = await new WorkspaceStorage().loadWorkspaceDoc(id)
+      const loaded = await (await import("/e2e/support/nativeDocument.ts")).readFixtureWorkspace(id)
       return loaded && {
         title: loaded.doc.title,
         itemTitles: Object.values(loaded.doc.entities)

@@ -108,7 +108,7 @@ it("Given substitution or revoked access, when reading export objects, then abor
 })
 
 it("Given a missing attachment, when exporting history recovery, then use canonical blob IDs and disclose incomplete coverage", async () => {
-  const f = await fixture(), id = `sha256:${"A".repeat(43)}`
+  const f = await fixture(), id = `blake3:${"a".repeat(64)}`
   const ports = { ensureCurrent: () => {}, write: async () => {}, download: async (_source: unknown, id: string) => f.objects.get(id) }
   const result = await exportHistoryRecoveryArchive(f.workspaceId, [f.source], { ...ports, unavailableAttachments: () => [id, id] })
   expect(result).toMatchObject({ coverage: "incomplete", missingAttachmentIds: [id] })

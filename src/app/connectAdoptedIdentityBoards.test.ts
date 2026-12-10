@@ -3,16 +3,22 @@ import * as Automerge from "@automerge/automerge/slim"
 import { readFile } from "node:fs/promises"
 import { createWorkspaceDoc } from "../domain/seeds"
 import type { WorkspaceDocumentV2 } from "../domain/model"
+import type { WorkspaceStorage } from "../storage"
+import type * as MeshIdentity from "@meta-uber/mesh-identity"
 const f = vi.hoisted(() => ({ root: vi.fn(), configs: [] as Array<Record<string, unknown>>, connect: vi.fn(), push: vi.fn(), sync: vi.fn() }))
 vi.mock("../storage", () => ({ defaultStorage: { loadPersonalRoot: f.root } }))
 vi.mock("../domain/identityProfileRoot", () => ({ rootIdentityProfileState: vi.fn(async () => ({})) }))
-vi.mock("@meta-uber/mesh-identity", () => ({ identityProfileRustyServicePins: () => [{ origin: "https://rusty.example", servicePublicKey: "service-key" }] }))
+vi.mock("@meta-uber/mesh-identity", async importOriginal => ({ ...await importOriginal<typeof MeshIdentity>(),
+  identityProfileRustyServicePins: () => [{ origin: "https://rusty.example", servicePublicKey: "service-key" }] }))
 vi.mock("../sync/privateReplicaRepository", () => ({ getReplicaConfigurations: async () => f.configs,
   getIdentityReplicaConfigurations: async () => [{ purpose: "identity", origin: "https://rusty.example" }] }))
 vi.mock("../sync/replicaConnections", () => ({ connectWorkspaceReplica: f.connect }))
-vi.mock("../sync/blindReplicaStore", () => ({ createBlindReplica: () => ({ push: f.push }) }))
+vi.mock("../sync/workspaceMirrorReplica", () => ({ createWorkspaceMirrorReplica: () => ({
+  sync: async () => { await f.push(); return true },
+}) }))
 vi.mock("../sync/identityReplicaStore", () => ({ createIdentityReplica: () => ({ sync: f.sync }) }))
 import { connectAdoptedIdentityBoards } from "./connectAdoptedIdentityBoards"
+import { createSyncActions } from "../stateSyncActions"
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -24,10 +30,7 @@ beforeEach(() => {
 })
 function app(role = "owner") {
   return { getCurrentProfile: () => ({ identity: { personId: "bo" } }),
-    readWorkspaceDoc: vi.fn(async () => ({ id: "added-board", ownerPersonId: "previous-local-person" })),
-    async withWorkspaceDoc<T>(_id: string, read: (document: Pick<WorkspaceDocumentV2, "id" | "ownerPersonId">) => T | Promise<T>): Promise<T> {
-      return read(await this.readWorkspaceDoc())
-    },
+    readWorkspaceSummary: async (id: string) => ({ id, ownerPersonId: "previous-local-person" }),
     getWorkspaceRole: vi.fn(async () => role) }
 }
 it("Given an explicitly adopted local board and approved Rusty pin, when finishing sign-in, then store its contents before publishing the updated catalog", async () => {
@@ -63,18 +66,14 @@ beforeAll(async () => {
   await Automerge.initializeWasm(await readFile("node_modules/@automerge/automerge/dist/automerge.wasm"))
 })
 it.each(["owner", "visitor"])("Given adopted-board role %s, when checking its immutable owner before delivery, then release the native copy on both paths", async role => {
-  const state = app(role)
+  const state = app(role), actions = createSyncActions()
   const allocated: Automerge.Doc<WorkspaceDocumentV2>[] = []
-  const allocate = async () => {
+  const storage = { loadWorkspaceDoc: async () => {
     const doc = Automerge.from(createWorkspaceDoc("added-board", "Added board", "previous-local-person", "blank"))
     allocated.push(doc)
-    return doc
-  }
-  state.readWorkspaceDoc.mockImplementation(async () => await allocate() as never)
-  Object.assign(state, { withWorkspaceDoc: async <T>(_id: string, read: (doc: Automerge.Doc<WorkspaceDocumentV2>) => T | Promise<T>) => {
-    const doc = await allocate()
-    try { return await read(doc) } finally { Automerge.free(doc) }
-  } })
+    return { doc, heads: Automerge.getHeads(doc) }
+  } } as unknown as WorkspaceStorage
+  state.readWorkspaceSummary = id => actions.readWorkspaceSummary(id, { storage })
   const live = () => allocated.filter(doc => {
     try { Automerge.getHeads(doc); return true } catch { return false }
   })

@@ -12,7 +12,6 @@ import { runWorkspaceAdmission, runWorkspaceInitialImport } from "./workspaceAdm
 import { importIncomingWorkspaceHistory, exportDocumentAuthorizationBundle, recordGenesisAuthority } from "./changeAuthorization"
 import { WorkspaceStorage } from "../storage"
 import { commitReceivedWorkspace } from "../stateIncomingWorkspace"
-import { persistBackgroundScopeDocument } from "./workspaceSetLive"
 import { clearMeshTrace, meshTraceSnapshot } from "./meshTrace"
 
 beforeAll(async () => {
@@ -69,12 +68,8 @@ it("Given saved checkpoints for 200 and 200,000 changes, when the same two edits
         Automerge.free(loaded.doc)
         const reopenedAt = performance.now()
         clearMeshTrace()
-        await persistBackgroundScopeDocument({
-          workspaceId, remoteDeviceId: "peer", peerHistoryGuard: async () => {},
-          store: { commitReceivedWorkspace: (id, bytes, authorization, basis, ensureCurrent) =>
-            commitReceivedWorkspace(id, bytes, authorization, reopened, basis, ensureCurrent) },
-        } as Parameters<typeof persistBackgroundScopeDocument>[0], Automerge.save(document),
-        { version: 1, authority, records: [tail] })
+        await expect(commitReceivedWorkspace(workspaceId, Automerge.save(document),
+          { version: 1, authority, records: [tail] }, reopened)).resolves.toEqual({ phase: "committed" })
         const committedAt = performance.now()
         const profile = meshTraceSnapshot().find(event => event.event === "workspace.admission.profile")
         expect(fullAdmission).not.toHaveBeenCalled()

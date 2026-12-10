@@ -33,12 +33,12 @@ export async function resolveLocalSigningContext(profile: LocalProfile, purpose:
   options = { ...options, ...(options.certificates ? { certificates: structuredClone(options.certificates) } : {}) }
   assertClientReleaseWritable(purpose)
   await options.ensureCurrent?.()
-  await assertDurableIdentityProfile(snapshot)
+  await verifyStoredIdentityProfile(snapshot)
   const authority = options.currentAuthority ? await options.currentAuthority() : ""
   if (options.expectedAuthority !== undefined && authority !== options.expectedAuthority) {
     throw new Error("Signing authority changed; prepare the operation again")
   }
-  const certificates = options.certificates ?? await defaultProofStore.listCertificates()
+  const certificates = options.certificates ?? await defaultProofStore.listCertificates(snapshot.certificate)
   const learnedAuthorityDigest = await assertLearnedIdentityDeviceActive(snapshot.identity.personId, snapshot.device.deviceId)
   const revision = (current: LocalProfile, rights: string, learned: string | null) =>
     canonicalizeJson([current.certificate.signature, rights, learned])
@@ -47,12 +47,14 @@ export async function resolveLocalSigningContext(profile: LocalProfile, purpose:
     current: async () => {
       assertClientReleaseWritable(purpose)
       await options.ensureCurrent?.()
-      await assertDurableIdentityProfile(snapshot)
+      await verifyStoredIdentityProfile(snapshot)
       assertClientReleaseWritable(purpose)
-      const current = await bootstrapIdentity()
+      // Workers can outlive an enrollment in the window. Their captured signer
+      // was checked against the durable profile immediately above.
+      const current = typeof window === "undefined" ? snapshot : await bootstrapIdentity()
       const rights = options.currentAuthority ? await options.currentAuthority() : ""
       await options.ensureCurrent?.()
-      await assertDurableIdentityProfile(snapshot)
+      await verifyStoredIdentityProfile(snapshot)
       assertClientReleaseWritable(purpose)
       const learned = await assertLearnedIdentityDeviceActive(snapshot.identity.personId, snapshot.device.deviceId)
       return { personId: current.identity.personId, deviceId: current.device.deviceId, authorityRevision: revision(current, rights, learned) }
@@ -60,12 +62,13 @@ export async function resolveLocalSigningContext(profile: LocalProfile, purpose:
   })
 }
 
-async function assertDurableIdentityProfile(expected: LocalProfile): Promise<void> {
+export async function verifyStoredIdentityProfile(expected: LocalProfile): Promise<{ key: string; value: string }> {
+  const key = "tincanban.local_profile.v1"
   const changedIdentity = () => new Error("Saved identity or signing key changed; reopen this board")
   const deviceKey = await encodedPrivateKey(expected.privateKeys.devicePrivateKey)
   const identityKey = expected.privateKeys.identityPrivateKey ? await encodedPrivateKey(expected.privateKeys.identityPrivateKey) : undefined
   let raw: string | null
-  try { raw = await readLocal("tincanban.local_profile.v1") } catch { throw changedIdentity() }
+  try { raw = await readLocal(key) } catch { throw changedIdentity() }
   if (!raw) throw changedIdentity()
 
   let stored: unknown
@@ -76,6 +79,7 @@ async function assertDurableIdentityProfile(expected: LocalProfile): Promise<voi
       stored.certificate.signature !== expected.certificate.signature ||
       canonicalizeJson(stored.certificate) !== canonicalizeJson(expected.certificate) ||
       stored.privateKeys.devicePrivateKeyPkcs8 !== deviceKey || stored.privateKeys.identityPrivateKeyPkcs8 !== identityKey) throw changedIdentity()
+  return { key, value: raw }
 }
 
 /** Local profiles already persist exportable PKCS8 keys. Cache by immutable CryptoKey, never by mutable profile metadata. */

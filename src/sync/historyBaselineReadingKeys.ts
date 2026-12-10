@@ -1,7 +1,7 @@
 import { listLocalKeys, readLocal } from "../localDb"
 import { toBase64Url } from "../domain/identity"
 import type { StoredReceivedHistoryBaseline } from "../storageJournal"
-import type { PrivateReplicaConfig } from "./blindReplication"
+import type { PrivateReplicaConfig } from "../product-replica/config"
 import { contentKeysForEpoch } from "./replicaContentKeys"
 import { isPlainRecord, parseState, stateKey } from "./privateReplicaRepositoryState"
 import { listRetainedWorkspaceRecoveryArchives } from "./workspaceHistoryRecoveryArchives"

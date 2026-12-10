@@ -276,6 +276,7 @@ test.describe("Trello-like board dragging", () => {
 
   test("Given a card and its neighbor, when dragged before the neighbor, then source stays in Vue DOM and separate preview marks one persisted move", async ({ page }) => {
     await createBlankWorkspace(page, "Stable drag board")
+    await expect(page).toHaveURL(/\/stable-drag-board$/)
     await createItem(page, "Keep here", "To do")
     await createItem(page, "Neighbor", "To do")
     const source = page.locator('.lead-card[data-item-id]:has-text("Neighbor")')

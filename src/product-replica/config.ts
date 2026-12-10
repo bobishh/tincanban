@@ -10,7 +10,6 @@ export type BlindReplicaConfig = RustyReplicaAccess & ReplicaContentKeys & {
   lastUploaded: string
   removalPending?: boolean
   preferenceRevision?: string
-  minimumWriterVersion?: 2
 }
 export type IdentityReplicaConfig = Omit<RustyReplicaAccess, "client" | "clientBuild"> & ReplicaContentKeys & {
   purpose: "identity"

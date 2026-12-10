@@ -1,4 +1,4 @@
-import * as Automerge from "@automerge/automerge/slim"
+import { workspaceEditorHeads } from "../workspaceEditorDocument"
 import { computed, effectScope, onScopeDispose, ref, shallowRef, watch, type Ref } from "vue"
 import type { LocalProfile } from "../domain/identity"
 import type { WorkspaceDocumentV2 } from "../domain/model"
@@ -112,7 +112,7 @@ class PublicDeliveryCoordinator {
   private createDelivery(workspaceId: string, boardId: string, role: DeliveryRole, doc: WorkspaceDocumentV2) {
     const document = shallowRef<WorkspaceDocumentV2 | null>(doc)
     const sourceVersion = ref(1)
-    const sourceHeads = ref(Automerge.getHeads(doc))
+    const sourceHeads = ref(workspaceEditorHeads(doc))
     const verifiedRole = ref<WorkspaceRole | null>(role)
     const scope = effectScope()
     const delivery: ScopedDelivery = { workspaceId, boardId, role, verifiedRole, scope, document, sourceVersion, sourceHeads }
@@ -142,7 +142,7 @@ class PublicDeliveryCoordinator {
 
   private updateDelivery(delivery: ScopedDelivery, doc: WorkspaceDocumentV2, role: DeliveryRole) {
     delivery.document.value = doc
-    delivery.sourceHeads.value = Automerge.getHeads(doc)
+    delivery.sourceHeads.value = workspaceEditorHeads(doc)
     delivery.sourceVersion.value++
     delivery.verifiedRole.value = role
   }

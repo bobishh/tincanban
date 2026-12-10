@@ -1,5 +1,4 @@
-import * as Automerge from "@automerge/automerge/slim"
-import type { ChangeProof, TransactionReceipt, WorkspaceDocumentV2 } from "./domain/model"
+import type { ChangeProof, TransactionReceipt } from "./domain/model"
 import { toBase64Url } from "./domain/identity"
 import { canonicalizeJson } from "./domain/identityCrypto"
 import { mergeAuthorizationRecords, type WorkspaceChangeAuthorization } from "./product-replica/workspaceAuthorizationRecords"
@@ -19,6 +18,7 @@ import {
   type StoredChange,
   type StoredReceiptRecord,
   type StoredWorkspaceSnapshot,
+  type WorkspaceEngineCheckpoint,
 } from "./storageJournal"
 import type { WorkspaceDeltaFrontier } from "./workspaceDeltaJournal"
 
@@ -36,15 +36,6 @@ export type WorkspaceRevisionBasis = {
   revision: string | null
   frontier: WorkspaceDeltaFrontier | null
   baselineId: string | null
-}
-
-export function activeHistoryDifference(previous: Pick<StoredWorkspaceSnapshot, "heads"> | null,
-  doc: Automerge.Doc<WorkspaceDocumentV2>, heads: string[]) {
-  if (!previous || previous.heads.join() === heads.join()) return { activeTailChanges: 0, activeTailBytes: 0 }
-  // The saved heads already describe the previous projection. Loading that
-  // snapshot only to ask for its heads would decode the entire history again.
-  const changes = Automerge.getChangesSince(doc, previous.heads)
-  return { activeTailChanges: changes.length, activeTailBytes: changes.reduce((total, change) => total + change.byteLength, 0) }
 }
 
 function appendLocalWorkspaceCommand(journal: ReturnType<typeof readLocalJournal>, workspaceId: string,
@@ -183,6 +174,7 @@ export async function persistWorkspaceInIndexedDb(
   ensureContextCurrent: () => void,
   clearDeltaRows: (transaction: IDBTransaction, workspaceId: string) => Promise<void>,
   onPhase?: (phase: string) => void,
+  workspaceEngine?: WorkspaceEngineCheckpoint,
 ): Promise<boolean> {
   onPhase?.("journal-open")
   const database = await openWorkspaceJournal()
@@ -193,7 +185,7 @@ export async function persistWorkspaceInIndexedDb(
     proofChanged = await writeWorkspaceCommitTransaction(transaction, {
       workspaceId, snapshot, previous, previousProofs, authorizations, command, causalChanged,
       checkpointChanged, activeTailChanges, activeTailBytes, expectedBasis, compactChangeHashes,
-      ensureContextCurrent, clearDeltaRows, onPhase,
+      ensureContextCurrent, clearDeltaRows, onPhase, workspaceEngine,
     })
   } catch (error) {
     transaction.abort()
@@ -221,6 +213,7 @@ type IndexedWorkspaceCommit = {
   ensureContextCurrent: () => void
   clearDeltaRows: (transaction: IDBTransaction, workspaceId: string) => Promise<void>
   onPhase?: (phase: string) => void
+  workspaceEngine?: WorkspaceEngineCheckpoint
 }
 
 async function writeWorkspaceCommitTransaction(transaction: IDBTransaction, input: IndexedWorkspaceCommit): Promise<boolean> {
@@ -228,7 +221,7 @@ async function writeWorkspaceCommitTransaction(transaction: IDBTransaction, inpu
   const { existing, next } = mergeIndexedAuthorizationRecords(state.stored, input.previousProofs, input.authorizations)
   const proofChanged = canonicalizeJson(existing) !== canonicalizeJson(next)
   input.onPhase?.("transaction-write")
-  if (shouldWriteSnapshot(state.snapshot, input.snapshot, input.causalChanged, input.checkpointChanged)) {
+  if (input.workspaceEngine || shouldWriteSnapshot(state.snapshot, input.snapshot, input.causalChanged, input.checkpointChanged)) {
     transaction.objectStore("snapshots").put(input.snapshot)
   }
   advanceCommitHistory(transaction, input.workspaceId, state.snapshot, state.progress, input.previous,
@@ -238,7 +231,9 @@ async function writeWorkspaceCommitTransaction(transaction: IDBTransaction, inpu
   }
   await input.clearDeltaRows(transaction, input.workspaceId)
   await removeIndexedCompactedChanges(transaction, input.workspaceId, input.compactChangeHashes)
-  advanceWorkspaceRevision(transaction, input.workspaceId, { projection: "replace", owner: input.snapshot.ownerPersonId })
+  advanceWorkspaceRevision(transaction, input.workspaceId,
+    { projection: "replace", owner: input.snapshot.ownerPersonId, workspaceEngine: input.workspaceEngine,
+      savedEngineProjection: Boolean(input.workspaceEngine) })
   await appendWorkspaceCommand(transaction, input.workspaceId, input.snapshot.savedAt, input.command)
   return proofChanged
 }

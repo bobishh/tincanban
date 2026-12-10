@@ -1,6 +1,6 @@
 import * as Automerge from "@automerge/automerge/slim"
 import type { WorkspaceDocumentV2, Heads } from "./domain/model"
-import { listCommittedWorkspaces, readWorkspaceBasisSnapshot } from "./storageJournal"
+import { listCommittedWorkspaces } from "./storageJournal"
 
 export type WorkspaceMeta = { id: string; title: string; updatedAt: string; archivedAt?: string | null }
 
@@ -12,6 +12,7 @@ export function partitionCatalog(records: WorkspaceMeta[]) {
 }
 
 export function includesWorkspaceHeads(doc: Automerge.Doc<WorkspaceDocumentV2>, heads: Heads): boolean {
+  if (typeof window !== "undefined") throw new Error("Workspace ancestry checks require a worker")
   const backend = Automerge.getBackend(doc)
   const pending = [...Automerge.getHeads(doc)].sort()
   if (pending.join() === backend.getHeads().sort().join()) return heads.every(hash => backend.getChangeMetaByHash(hash) !== null)
@@ -27,11 +28,28 @@ export function includesWorkspaceHeads(doc: Automerge.Doc<WorkspaceDocumentV2>, 
   return missing.size === 0
 }
 
+export async function workspaceSourceCovers(doc: WorkspaceDocumentV2, source: string[], heads: string[]): Promise<boolean> {
+  if (heads.every(head => source.includes(head))) return true
+  if (typeof window === "undefined") return includesWorkspaceHeads(doc, heads)
+  const { coversStoredWorkspaceFrontier } = await import("./sync/workspaceDocumentWorkerClient")
+  return coversStoredWorkspaceFrontier(doc.id, heads, source)
+}
+
 /** The committed journal is the only catalog source. */
 export async function readWorkspaceCatalogRecords(): Promise<WorkspaceMeta[]> {
   const snapshots = await listCommittedWorkspaces()
-  return Promise.all(snapshots.map(async snapshot => ({ ...snapshot,
-    archivedAt: snapshot.archivedAt === undefined
-      ? (await readWorkspaceBasisSnapshot(snapshot.id))?.archivedAt ?? null : snapshot.archivedAt,
-  })))
+  const missing = snapshots.filter(snapshot => snapshot.archivedAt === undefined).map(snapshot => snapshot.id)
+  if (!missing.length) return snapshots
+  const dates = new Map(await readLegacyWorkspaceArchiveDates(missing))
+  return snapshots.map(snapshot => snapshot.archivedAt === undefined
+    ? { ...snapshot, archivedAt: dates.get(snapshot.id) ?? null } : snapshot)
+}
+
+export async function readLegacyWorkspaceArchiveDates(ids: string[]): Promise<Array<[string, string | null]>> {
+  if (typeof window === "undefined") {
+    const { readWorkspaceBasisSnapshot } = await import("./storageJournal")
+    return Promise.all(ids.map(async id => [id, (await readWorkspaceBasisSnapshot(id))?.archivedAt ?? null]))
+  }
+  const { readWorkspaceArchiveDatesInWorker } = await import("./sync/workspaceDocumentWorkerClient")
+  return readWorkspaceArchiveDatesInWorker(ids)
 }

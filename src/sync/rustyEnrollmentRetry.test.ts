@@ -207,7 +207,7 @@ test("Given a signed receipt does not cover the connection, when the service ret
   expect((await journal(h)).raw).toBeNull()
 })
 
-test("Given an unfinished request, when credentials, device, revocation or writer intent changes, then leave its exact journal entry intact", async () => {
+test("Given an unfinished request, when credentials, device or revocation changes, then leave its exact journal entry intact", async () => {
   const h = await harness({ retryCapability: true, onPut: async () => { throw new Error("Lost reply") } })
   await expect(approveRustyScope(h.access, h.profile, false, { requireExactRetry: true })).rejects.toThrow(/lost reply/i)
   const before = await journal(h)
@@ -217,7 +217,6 @@ test("Given an unfinished request, when credentials, device, revocation or write
   const attempts: Array<() => Promise<unknown>> = [
     () => approveRustyScope({ ...h.access, readToken: "x".repeat(43) }, h.profile, false, { requireExactRetry: true }),
     () => approveRustyScope(h.access, h.profile, true, { requireExactRetry: true }),
-    () => approveRustyScope(h.access, h.profile, false, { requireExactRetry: true, minimumWriterVersion: 2 }),
     () => approveRustyScope(changedPin, h.profile, false, { requireExactRetry: true }),
     () => approveRustyScope(h.access, changedDevice, false, { requireExactRetry: true }),
   ]

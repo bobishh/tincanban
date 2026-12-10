@@ -1,5 +1,5 @@
 import { expect, test } from "vitest"
-import type { BlindReplicaConfig, IdentityReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig, IdentityReplicaConfig } from "../product-replica/config"
 import { replicaKey, replicaStatus, replicationPresence, type ReplicaHealth } from "./replicationHealth"
 import { rustyConnectionStates } from "../app/rustyConnectionStatus"
 const board = { origin: "https://rusty.example", scopeId: "one", workspaceId: "board" } as BlindReplicaConfig

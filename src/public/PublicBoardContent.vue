@@ -88,7 +88,7 @@ const selectedNarrative = computed(() => selected.value ? itemNarrative(selected
 const noOpSaveDocument = async () => undefined
 const noOpUpdateDocument = async () => undefined
 function readPublicFile(file: { type: string; sha256?: string }) {
-  if (file.type !== "blob" || !file.sha256) return Promise.resolve(undefined)
+  if (!("type" in file) || file.type !== "blob" || !file.sha256) return Promise.resolve(undefined)
   return fetch(props.fileUrl(file.sha256), { cache: "no-store" }).then(async response => response.ok ? new Uint8Array(await response.arrayBuffer()) : undefined)
 }
 function documentUrl(document: { file?: { sha256?: string } | null }) {
@@ -101,7 +101,7 @@ function openReference(anchor: Parameters<typeof discussions.value.referenceCard
 </script>
 
 <template>
-  <TincanbanPageLayout class="public-board">
+  <TincanbanPageLayout>
     <template #header>
       <div class="brand"><span class="brand-presence"><span class="brand-mark is-empty" title="Read-only board"><svg viewBox="0 0 64 80" role="img" aria-label="Read-only board"><use href="/logo.svg?v=4#can-logo" /></svg></span></span><div><TincanbanHeading :label="workspaceLabel" /></div></div>
     </template>
@@ -120,8 +120,3 @@ function openReference(anchor: Parameters<typeof discussions.value.referenceCard
     <WorkspaceChat v-if="conversation" :key="chatWindowId" :read-only="true" :workspace-id="scope" :workspace-scope="scope" :window-id="chatWindowId" title="Discussion" :field-titles="discussions.fieldTitles" :reference-choices="discussions.referenceChoices" :all-messages="discussions.allMessages" :messages="chatMessages" :member-avatars="discussions.memberAvatars" :target-id="conversation.messageId" :workspace-title="view.board.title" :current-person-id="''" :sending="false" :error="''" :loading="false" :connected="false" :typing-people="[]" @close="conversation = null" @reference="openReference" @thread="openMessageThread" />
   </TincanbanPageLayout>
 </template>
-
-<style scoped>
-/* Estimated offscreen heights change column geometry during the first scroll. */
-.public-board :deep(.card-stack > .lead-card) { content-visibility: visible; contain-intrinsic-size: none; }
-</style>

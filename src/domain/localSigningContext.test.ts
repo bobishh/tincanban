@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it } from "vitest"
-import { BrowserIdentityStore } from "@meta-uber/mesh-identity"
-import { bootstrapIdentity, resetIdentityStorageForTest, toBase64Url, verifyEnvelope, type LocalProfile } from "./identity"
+import { BrowserIdentityStore, createIdentityEnrollmentDevice } from "@meta-uber/mesh-identity"
+import { adoptEnrolledIdentityDevice, bootstrapIdentity, resetIdentityStorageForTest, toBase64Url, verifyEnvelope, type LocalProfile } from "./identity"
+import { certHashDefault, createDelegatedCertificate, ProofStore } from "./proofs"
 import { resolveLocalSigningContext } from "./localSigningContext"
 import { signingEvidence, signWithContext } from "./signingContext"
 import { deleteLocal, readLocal, writeLocal } from "../localDb"
@@ -25,6 +26,25 @@ it("Given the active local identity, when resolving a bound owner request, then 
   expect(signingEvidence(context).certificates).toEqual([profile.certificate])
 })
 
+it("Given a warm signer and a newly enrolled device, when another realm saves the missing issuer, then signing uses the complete chain", async () => {
+  await resolveLocalSigningContext(profile, "owner-request", { scopeId: "scope" })
+  const device = await createIdentityEnrollmentDevice("Enrolled device")
+  const issuerHash = await certHashDefault(profile.certificate)
+  const certificate = await createDelegatedCertificate(profile.privateKeys.devicePrivateKey, profile.device.deviceId,
+    profile.identity.personId, device.device.deviceId, device.device.publicKey, issuerHash)
+  const adopted = await adoptEnrolledIdentityDevice({ identity: profile.identity, device: device.device, certificate,
+    privateKeys: { devicePrivateKey: device.privateKey } }, [certificate, profile.certificate], profile.identity.personId)
+
+  const resolve = () => resolveLocalSigningContext(adopted, "owner-request", { scopeId: "scope" })
+  await expect(resolve()).rejects.toThrow("Missing signing certificate ancestor")
+  await new ProofStore().putCertificate(issuerHash, profile.certificate)
+
+  const context = await resolve()
+  expect(signingEvidence(context).certificates).toEqual([certificate, profile.certificate])
+  const signed = await signWithContext(context, { kind: "owner-request", scopeId: "scope" })
+  expect(await verifyEnvelope(signed, adopted.device.publicKey)).toBe(true)
+})
+
 it("Given a different private key, when resolving the local producer, then reject before returning evidence", async () => {
   const pair = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"])
   await expect(resolveLocalSigningContext({ ...profile, privateKeys: { devicePrivateKey: pair.privateKey } },
@@ -37,7 +57,7 @@ it("Given identity changes after preparation, when signing, then reject the old 
   await expect(signWithContext(context, { kind: "owner-request", scopeId: "scope" })).rejects.toThrow(/changed|identity/)
 })
 
-it("Given another tab replaces the durable profile while this tab keeps its SDK cache, when resolving a signer, then reject the stale profile", async () => {
+it("Given a worker caches the previous identity, when storage adopts a new profile, then only the stored profile can sign", async () => {
   const values = new Map<string, string>()
   const otherTab = new BrowserIdentityStore({
     storageKey: "other-tab-profile",
@@ -48,13 +68,15 @@ it("Given another tab replaces the durable profile while this tab keeps its SDK 
       removeItem: key => { values.delete(key) },
     },
   })
-  await otherTab.bootstrap("Other device identity")
+  const replacementProfile = await otherTab.bootstrap("Other device identity") as LocalProfile
   const replacement = values.get("other-tab-profile")
   if (!replacement) throw new Error("Test identity was not persisted")
   await writeLocal("tincanban.local_profile.v1", replacement)
 
   await expect(resolveLocalSigningContext(profile, "owner-request", { scopeId: "scope" }))
     .rejects.toThrow(/saved identity.*changed/i)
+  const current = await resolveLocalSigningContext(replacementProfile, "owner-request", { scopeId: "scope" })
+  expect(current.personId).toBe(replacementProfile.identity.personId)
 })
 
 it("Given durable identity storage is absent or malformed, when resolving a signer, then fail closed without replacing it", async () => {

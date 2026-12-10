@@ -6,12 +6,13 @@ import * as Automerge from "@automerge/automerge/slim";
 import type { Context } from "@opentelemetry/api";
 import automergeWasm from "@automerge/automerge/automerge.wasm";
 import wasmModule from "../../../src/vendor/browser-policy/tincanban_browser_policy_bg.wasm";
-import { initSync, WasmStateCore, WasmTincanbanAdmission, type WasmVerifiedReceivedHistoryBaseline } from "../../../src/vendor/browser-policy/tincanban_browser_policy.js";
+import { evaluateWorkspace, initSync, WasmStateCore, WasmTincanbanAdmission,
+  type WasmVerifiedReceivedHistoryBaseline } from "../../../src/vendor/browser-policy/tincanban_browser_policy.js";
 import { computeWorkspaceAdmission, type IncomingAuthorizationBundle, type WorkspaceAdmissionResult, type WorkspaceWriteAuthorityEvidence,
-  mergeAttachmentLocators, parseAttachmentLocators, readWorkspaceReplicaSnapshot, prepareWorkspaceReplicaDelta, type WorkspaceDeltaBase,
-  type WorkspaceAdmissionSource, type WorkspaceReplicaSnapshot,
-  legacyHistoryReader, parseStorageHistorySnapshot, ownerHistorySnapshotRouting, type AttachmentLocator, type WorkspaceHistorySnapshot,
-  type WorkspaceChangeAuthorization } from "../../../src/product-replica";
+  mergeAttachmentLocators, parseAttachmentLocators,
+  type WorkspaceAdmissionSource,
+  ownerHistorySnapshotRouting, type AttachmentLocator, type WorkspaceHistorySnapshot,
+  type OwnerHistorySnapshot, type WorkspaceChangeAuthorization } from "../../../src/product-replica";
 import { importWorkspaceHistory } from "../../../src/product-replica/workspaceHistoryImport";
 import { authorityCertificateEvidence, mergeAuthorizationRecords } from "../../../src/product-replica/workspaceAuthorizationRecords";
 import { admissionAuthorityIdentity, extendAutomationAdmission } from "../../../src/product-replica/workspaceAdmission";
@@ -24,6 +25,7 @@ import { verifyAutomationDefinition } from "../../../src/domain/automationDefini
 import { automationEntityId, automationLifecycle, type AutomationDesiredState } from "../../../src/domain/automationLifecycle";
 import { parseAutomationApproval } from "../../../src/domain/automationApproval";
 import { parseAutomationMeshConnection, type AutomationMeshConnection } from "../../../src/domain/automationMeshConnection";
+import { BrowserWorkspaceRuntime, type WorkspaceCheckpointStore } from "@meta-uber/mesh-workspace";
 import { createLocalRootIdentityAuthorityView, emptyIdentityProfileState, signEnvelope } from "@meta-uber/mesh-identity";
 import { parseAutomationMembershipScope, parseStandingAutomationGrantScope,
   type AutomationMembershipGrant, type AutomationMembershipScope,
@@ -33,12 +35,10 @@ import { createRustyAutomationCredentials, RustyAutomationAccessError,
   type RustyAutomationCredential } from "@meta-uber/mesh-replication/rusty-automation-credentials";
 import { itemWorkflow, workflowColumnId } from "../../../src/domain/archive";
 import { hasEntityKind, isItem, type AutomationGrantScope, type WorkspaceDocumentV2, type WorkspaceGrant } from "../../../src/domain/model";
-import { rustyHash as blindHash, downloadRustyObject as downloadBlindObject, inventoryRustyObjects as inventoryBlindObjects,
-  uploadRustyObject as uploadBlindObject, verifyRustyStorageReceipt as verifyBlindReceipt,
-  decodeBlindBytes, decryptBlindObject, encodeBlindBytes, encryptBlindObject,
+import { downloadRustyObject as downloadBlindObject, inventoryRustyObjects as inventoryBlindObjects,
+  uploadRustyObject as uploadBlindObject, decodeBlindBytes, encodeBlindBytes,
   type RustyReplicaAccess as BlindAccess, type RustyStorageReceipt as BlindReceipt, type BlindObject, type RustyFetch } from "@meta-uber/mesh-replication/rusty-replica";
 import type { BlindReplicaConfig } from "../../../src/product-replica";
-import { ReplicaEngine, emptyReplicaState, parseReplicaState, type ReplicaState } from "@meta-uber/mesh-replication/replica-engine";
 import { createArchiveRemote } from "@meta-uber/mesh-replication/history-archive-remote";
 import { captureApplicationSource } from "./applicationSourceCapture";
 import type { JobPageResult } from "./extraction";
@@ -49,7 +49,7 @@ import { parseApplicationBindingProof, verifyApplicationBinding, type Applicatio
 import { resolveSigningContext, signingEvidence, signWithContext } from "../../../src/domain/signingContext";
 import { parseAutomationObservationProof, type AutomationObservationProof } from "../../../src/domain/automationProtocol";
 import type { ApplicationReviewOption } from "../../../src/domain/applicationReviewData";
-import { assertRetainsReplicaContentKeys, openWithReplicaContentKeys, parseReplicaContentKeys } from "../../../src/domain/replicaContentKeys";
+import { assertRetainsReplicaContentKeys, parseReplicaContentKeys } from "../../../src/domain/replicaContentKeys";
 import { parseReplicaConfig } from "../../../src/domain/replicaConfig";
 import { assertWorkerHistoryCoversHeads, receiveWorkerHistoryBasis, restoreWorkerHistoryBasis, validateWorkerHistoryAuthority,
   type StoredWorkerHistoryBasis } from "./historyBaseline";
@@ -57,6 +57,7 @@ import { deliverPublicBoard } from "../../../src/public/publicDelivery";
 import { automationPublicProjection } from "./publicBoardDelivery";
 import { automationDiagnosticContext, automationPublicDeliveryHttp, automationTelemetry, recordAutomationException, withAutomationSpan } from "./telemetry";
 import { openReplicaAdmission, sealReplicaAdmission, type ReplicaAdmissionCache } from "./replicaAdmissionCache";
+import { automationMirrorScope, automationWorkspaceAuthority, queueAutomationChanges, readAutomationWorkspace } from "./automationWorkspaceJournal";
 
 initSync({ module: wasmModule });
 
@@ -69,14 +70,6 @@ function initializeAutomerge(): Promise<void> {
 
 const maximumSnapshotBytes = 16 * 1024 * 1024 - 16;
 
-function automationStorageBinding(workspaceId: string, blind: BlindReplicaConfig): string {
-  const keys = parseReplicaContentKeys(blind);
-  const fields: unknown[] = [workspaceId, blind.origin, blind.scopeId, keys.keyEpoch, blind.policyRevision,
-    blind.servicePublicKey, blind.readToken, blind.writeToken, keys.contentKey];
-  if (keys.historicalContentKeys) fields.push({ historicalContentKeys: keys.historicalContentKeys });
-  if (keys.historicalContentKeyVariants) fields.push({ historicalContentKeyVariants: keys.historicalContentKeyVariants });
-  return canonicalizeJson(fields);
-}
 
 export class AutomationControlError extends Error {
   constructor(readonly state: "paused" | "deleted") { super(`Automation is ${state}`); }
@@ -139,21 +132,23 @@ export type ReplicaTransport = {
 };
 
 type AutomationMeshReceipt = { kind: "mesh-workspace-delivery"; peerDeviceId: string; snapshotHash: string };
-type AutomationMeshStore = {
-  read(id: string): Promise<Uint8Array>;
-  readAuthorization(bytes: Uint8Array): Promise<IncomingAuthorizationBundle>;
-  readChat(id: string): Promise<unknown>;
-  merge(id: string, bytes: Uint8Array, authorization?: unknown): Promise<void>;
-  mergeChat(id: string, chat: unknown): Promise<void>;
-  activate(id: string): Promise<void>;
+export type AutomationMeshStore = {
+  checkpoint: WorkspaceCheckpointStore;
+  read(): Promise<Uint8Array>;
+  readProofs(): Promise<WorkspaceChangeAuthorization[]>;
+  baselineId?: string;
+  applyProjection(document: Uint8Array, proofs: unknown[], authority: WorkspaceWriteAuthorityEvidence, history?: OwnerHistorySnapshot): Promise<void>;
+  ensureCurrent(): void;
+  readChat?(): Promise<unknown>;
+  mergeChat?(chat: unknown): Promise<void>;
 };
 type AutomationMeshPort = <T>(input: {
   workspaceId: string;
   connection: AutomationMeshConnection;
   authority: WorkspaceWriteAuthorityEvidence;
-  document: Uint8Array;
   profile: LocalProfile;
   grant: AutomationMembershipGrant;
+  archiveAuthority?: unknown;
 }, store: AutomationMeshStore, action: (peer: {
   authority: WorkspaceWriteAuthorityEvidence;
   publish(): Promise<AutomationMeshReceipt>;
@@ -174,7 +169,7 @@ export type AutomationManagementInspector = {
     grantId: string; expiresAt: number | null; serviceAccessVersion: 1; state: AutomationDesiredState; adoptionRequired: boolean;
     historyUsage: ActiveHistoryUsage & { archiveRequired: boolean };
     storage?: { origin: string; scopeId: string; keyEpoch: number; servicePublicKey: string;
-      policyRevision: number; minimumWriterVersion?: 2 };
+      policyRevision: number };
   };
   serialize: () => string;
 };
@@ -255,7 +250,6 @@ export type AutomationCandidate = {
 
 type AppliedEvent = ({ kind: "lead"; cardId: string; existing?: boolean } | { kind: "move"; cardId: string; columnId: string }
   | { kind: "note"; cardId: string }) & { changeHash?: string; messageIds?: string[] };
-type PendingUpload = { hash: string; object: BlindObject; requestId?: string; observedSequence?: number; bytes?: number; revision?: string; identity?: string };
 type ActiveHistoryUsage = { baselineId: string | null; admittedChanges: number; encodedBytes: number };
 const activeHistoryChangeLimit = 512;
 const activeHistoryByteLimit = 4 * 1024 * 1024;
@@ -306,7 +300,6 @@ function extendHistoryUsage(current: ActiveHistoryUsage, heads: string[], bytes:
   try { return receivedHistoryUsage(current, Automerge.getChangesSince(document, heads)); }
   finally { Automerge.free(document); }
 }
-type ReplicaMetadata = Omit<ReplicaState<BlindObject>, "cursor" | "lastUploaded" | "pending"> & { contentRevision: string };
 type OpaqueChatBatch = { version: 1 | 2; capabilities?: string[]; upgradeRequired?: boolean; messages: unknown[]; profiles: unknown[]; typing: unknown[] };
 type SerializedReplica = {
   admissionCache?: ReplicaAdmissionCache;
@@ -317,6 +310,7 @@ type SerializedReplica = {
   workspaceId: string;
   blind?: BlindReplicaConfig;
   mesh?: AutomationMeshConnection;
+  workspaceCheckpoint?: { revision: string; bytes: string; configuration?: string };
   retainedStorage?: true;
   grant: AutomationExecutionGrant;
   definition?: SignedEnvelope<AutomationDefinition>;
@@ -327,12 +321,12 @@ type SerializedReplica = {
   authorizations: WorkspaceChangeAuthorization[];
   chat: OpaqueChatBatch | null;
   attachments?: AttachmentLocator[];
-  pending?: PendingUpload;
-  replication?: ReplicaMetadata;
+  contentRevision?: string;
   applied: Record<string, AppliedEvent>;
   publicDelivery?: { pending: boolean; sourceHeads: string[]; error?: string };
 };
-type WireSnapshot = WorkspaceReplicaSnapshot<IncomingAuthorizationBundle, OpaqueChatBatch | null> & { history?: WorkspaceHistorySnapshot };
+type WorkspaceProjection = { workspaceId: string; document: string; authorization: IncomingAuthorizationBundle;
+  chat: OpaqueChatBatch | null; attachments?: AttachmentLocator[]; history?: OwnerHistorySnapshot };
 
 const defaultTransport: ReplicaTransport = {
   publicDelivery: input => deliverPublicBoard({ ...input, client: "automation", http: automationPublicDeliveryHttp }),
@@ -358,11 +352,7 @@ export class AutomationReplica {
   private authorizations: WorkspaceChangeAuthorization[];
   private chat: OpaqueChatBatch | null;
   private attachments: AttachmentLocator[];
-  private progress: ReplicaState<BlindObject>;
   private contentRevision: string;
-  private capturedDeltaBase?: WorkspaceDeltaBase;
-  private uploadedDeltaBase?: WorkspaceDeltaBase;
-  private engine: ReplicaEngine<Uint8Array, BlindObject, BlindReceipt>;
   private applied: Record<string, AppliedEvent>;
   private definition?: SignedEnvelope<AutomationDefinition>;
   private tombstoned: boolean;
@@ -376,6 +366,7 @@ export class AutomationReplica {
   private serviceClient?: Promise<ReturnType<typeof createRustyAutomationCredentials>>;
   private serviceCredential?: RustyAutomationCredential;
   private mesh?: AutomationMeshConnection;
+  private workspaceCheckpoint?: SerializedReplica["workspaceCheckpoint"];
   private retainedStorage = false;
   private readonly storageConfig?: BlindReplicaConfig;
 
@@ -386,8 +377,6 @@ export class AutomationReplica {
     private readonly grant: AutomationExecutionGrant,
     private readonly bindings: AutomationReplicaBindings,
     private authority: WorkspaceWriteAuthorityEvidence,
-    cursor: number,
-    lastUploaded: string,
     private readonly persistHook?: (serialized: string) => Promise<void>,
     private readonly transport: ReplicaTransport = defaultTransport,
     serialized?: SerializedReplica,
@@ -395,6 +384,7 @@ export class AutomationReplica {
   ) {
     this.storageConfig = structuredClone(blind);
     this.mesh = serialized?.mesh ? parseAutomationMeshConnection(serialized.mesh) : undefined;
+    this.workspaceCheckpoint = serialized?.workspaceCheckpoint;
     this.retainedStorage = serialized?.retainedStorage === true;
     this.grant = structuredClone(grant);
     this.bindings = structuredClone(bindings);
@@ -411,13 +401,8 @@ export class AutomationReplica {
     this.authorizations = structuredClone(serialized?.authorizations ?? []);
     this.chat = structuredClone(serialized ? parseOpaqueChat(serialized.chat) : initialChat);
     this.attachments = parseAttachmentLocators(serialized?.attachments);
-    const binding = this.storageBinding();
-    this.contentRevision = serialized?.replication?.contentRevision ?? crypto.randomUUID();
+    this.contentRevision = serialized?.contentRevision ?? crypto.randomUUID();
     if (!/^[0-9a-f-]{36}$/i.test(this.contentRevision)) throw new Error("Invalid replica content revision");
-    this.progress = parseReplicaState({ ...emptyReplicaState<BlindObject>(binding, cursor, lastUploaded),
-      ...serialized?.replication, cursor, lastUploaded }, binding);
-    this.pending = serialized?.pending;
-    this.engine = this.createEngine();
     this.applied = Object.assign(Object.create(null) as Record<string, AppliedEvent>, serialized?.applied ?? {});
     this.definition = serialized?.definition;
     this.tombstoned = serialized?.tombstoned === true;
@@ -431,18 +416,20 @@ export class AutomationReplica {
   }
 
   private static async activatePacket(packet: ReplicaActivationPacket, profile: LocalProfile, expectedOrigin: string | undefined,
-    admit: (source: WorkspaceAdmissionSource) => WorkspaceAdmissionResult, retained?: { authority: WorkspaceWriteAuthorityEvidence; heads: string[]; usage?: ActiveHistoryUsage; history?: StoredWorkerHistoryBasis; storage?: boolean }): Promise<AutomationReplica> {
+    admit: (source: WorkspaceAdmissionSource) => WorkspaceAdmissionResult, retained?: { authority: WorkspaceWriteAuthorityEvidence; heads: string[];
+      usage?: ActiveHistoryUsage; history?: StoredWorkerHistoryBasis; storage?: boolean; checkpoint?: SerializedReplica["workspaceCheckpoint"] }): Promise<AutomationReplica> {
     await initializeAutomerge();
     if (!packet.persist) throw new Error("Automation activation requires durable replica persistence");
     const sourceBytes = decodeBlindBytes(packet.initial.document);
     if (sourceBytes.length > maximumSnapshotBytes) throw new Error("Initial workspace snapshot exceeds the size limit");
     const authorityFromAdmission = await validateActivation(packet, profile);
     const replica = new AutomationReplica(profile, packet.workspaceId, packet.blind, packet.grant,
-      packet.bindings, authorityFromAdmission, packet.blind?.cursor ?? 0, packet.blind?.lastUploaded ?? "",
+      packet.bindings, authorityFromAdmission,
       packet.persist, packet.transport, undefined, parseOpaqueChat(packet.initial.chat));
     replica.mesh = packet.mesh ? parseAutomationMeshConnection(packet.mesh) : undefined;
+    replica.workspaceCheckpoint = retained?.checkpoint;
     replica.retainedStorage = retained?.storage === true;
-    if (!isMembershipGrant(packet.grant)) await replica.confirmAccess();
+    if (!isMembershipGrant(packet.grant)) await replica.confirmStorageAccess();
     if (packet.initial.scopeAuthoritySnapshot) replica.scopeAuthoritySnapshot = validateWorkerHistoryAuthority(packet.initial.scopeAuthoritySnapshot,
       packet.workspaceId, authorityFromAdmission.currentOwner);
     try {
@@ -476,7 +463,8 @@ export class AutomationReplica {
           replica.history ? historyBaselineId(replica.history.wire) : null);
       const control = replica.controlForRuntime();
       replica.tombstoned = control.state === "deleted";
-      if (isMembershipGrant(packet.grant)) await replica.confirmAccess();
+      replica.mergeWorkspaceApproval(admission);
+      await replica.confirmAccess();
       if (expectedOrigin) replica.observationForRuntime(expectedOrigin, crypto.randomUUID());
       await replica.persistState();
       return replica;
@@ -516,12 +504,10 @@ export class AutomationReplica {
     if (prior.tombstoned || prior.workspaceId !== packet.workspaceId || prior.bindings.boardId !== packet.bindings.boardId ||
       !adoptLegacy && prior.definition?.payload.id !== packet.definition?.payload.id) throw new Error("Automation renewal must preserve its executor and workspace");
     if (serviceUpgrade) assertStandingUpgrade(prior, packet);
-    const retainedStorage = Boolean(meshUpgrade && (history || prior.pending) && !packet.blind && prior.blind);
+    const retainedStorage = Boolean(meshUpgrade && (history || prior.workspaceCheckpoint?.configuration) && !packet.blind && prior.blind);
     const blind = retainedStorage && prior.blind
       ? { ...prior.blind, readToken: "", writeToken: "" } : packet.blind;
     if (!meshUpgrade && prior.blind?.origin !== blind?.origin) throw new Error(`Automation renewal storage origin mismatch: expected ${prior.blind?.origin}, received ${blind?.origin}`);
-    const rotatedStorage = prior.blind?.contentKey !== blind?.contentKey ||
-      prior.blind?.scopeId !== blind?.scopeId || prior.blind?.keyEpoch !== blind?.keyEpoch;
     const combined = mergeDocuments(decodeBlindBytes(prior.rawDocument), decodeBlindBytes(packet.initial.document), actorIdForProfile(profile));
     let publish = false;
     const replica = await AutomationReplica.activatePacket({ ...packet, ...(blind ? { blind } : {}), persist: async value => {
@@ -537,13 +523,9 @@ export class AutomationReplica {
         document: admission.authorizedDocument, heads: admission.authorizedHeads, decisions: admission.decisions, records: prior.authorizations,
         authorityIdentity: admissionAuthorityIdentity(prior.authority),
       } } }, WasmStateCore as never), { authority: prior.authority, heads: admission.authorizedHeads,
-        usage: retainedUsage, history: prior.history, storage: retainedStorage });
+        usage: retainedUsage, history: prior.history, storage: retainedStorage, checkpoint: prior.workspaceCheckpoint });
     if (replica.controlForRuntime().state === "deleted") throw new Error("Deleted automation cannot be renewed");
     replica.applied = Object.assign(Object.create(null) as Record<string, AppliedEvent>, prior.applied);
-    if (prior.pending && rotatedStorage && !meshUpgrade) throw new Error("Drain the exact pending upload before renewing approval with different storage credentials");
-    replica.pending = blind ? prior.pending : undefined;
-    replica.cursor = (rotatedStorage ? blind?.cursor : prior.blind?.cursor) ?? 0;
-    replica.lastUploaded = rotatedStorage ? "" : prior.blind?.lastUploaded ?? "";
     publish = true;
     await replica.persistState();
     return replica;
@@ -559,7 +541,7 @@ export class AutomationReplica {
     const admission = await validateSerialized(value, profile, "restore");
     const basis = await restoreSerializedHistory(value, () => assertLegacyGrantCurrent(value.grant));
     const replica = new AutomationReplica(profile, value.workspaceId, value.blind, value.grant,
-      value.bindings, value.authority, value.blind?.cursor ?? 0, value.blind?.lastUploaded ?? "",
+      value.bindings, value.authority,
       persist, transport, value);
     replica.historyBasis = basis;
     if (value.authority !== storedAuthority) replica.contentRevision = crypto.randomUUID();
@@ -573,7 +555,6 @@ export class AutomationReplica {
         replica.history ? historyBaselineId(replica.history.wire) : null);
     }
     replica.controlForRuntime();
-    if (!replica.mesh) await replica.validateStoredProgress();
     if (value.authority !== storedAuthority) await replica.persistState();
     else if (value.admissionCache?.payload.version === 1) {
       await replica.refreshAdmissionCheckpoint();
@@ -617,7 +598,7 @@ export class AutomationReplica {
   private static openManagedReplica(value: SerializedReplica, profile: LocalProfile, persist: (value: string) => Promise<void>,
     transport: ReplicaTransport, admission: StoredReplicaAdmission, basis?: WasmVerifiedReceivedHistoryBaseline): AutomationReplica {
     const replica = new AutomationReplica(profile, value.workspaceId, value.blind, value.grant,
-      value.bindings, value.authority, value.blind?.cursor ?? 0, value.blind?.lastUploaded ?? "", persist, transport, value);
+      value.bindings, value.authority, persist, transport, value);
     replica.historyBasis = basis;
     replica.rememberAdmission(admission);
     if (!admission.retainedUsage) {
@@ -633,21 +614,13 @@ export class AutomationReplica {
     return Object.freeze({
       pull: (guard: () => Promise<void>) => replica.enqueue(async () => {
         if (replica.mesh) { await guard(); await replica.syncMesh(false); await guard(); return; }
-        const engine = replica.createEngine(async () => {
-          await guard();
-          assertFullyAdmitted(replica.admission(), decodeBlindBytes(replica.rawDocument));
-        });
-        if (!await engine.pull()) throw new Error("Automation management is still catching up; retry inspection");
+        await replica.syncWorkspaceMirror(false, guard);
       }),
       renew: (packet: ReplicaActivationPacket, origin: string, adoptLegacy: boolean) => replica.enqueue(() =>
         AutomationReplica.renewAdmitted(JSON.parse(replica.serialize()) as SerializedReplica, packet, replica.profile, origin, adoptLegacy,
           replica.admission(), replica.historyUsage)),
       drainPending: (guard: () => Promise<void>) => replica.enqueue(async () => {
-        const engine = replica.createEngine(async () => {
-          await guard();
-          assertFullyAdmitted(replica.admission(), decodeBlindBytes(replica.rawDocument));
-        });
-        await engine.drainPending();
+        await replica.syncWorkspaceMirror(true, guard);
       }),
       rotateStorageCredentials: (nextBlind: BlindReplicaConfig, persist: (serialized: string) => Promise<void>,
         guard: () => void | Promise<void>) => AutomationReplica.rotateStorageCredentials(
@@ -662,11 +635,8 @@ export class AutomationReplica {
         replica.scopeAuthoritySnapshot = previous ?? anchor;
         try { await guard(); await replica.persistState(); }
         catch (error) { replica.scopeAuthoritySnapshot = previous; throw error; }
-        const engine = replica.createEngine(async () => { await guard(); assertFullyAdmitted(replica.admission(), decodeBlindBytes(replica.rawDocument)); });
-        await engine.drainPending();
-        await engine.push();
+        await replica.syncWorkspaceMirror(true, guard, true);
         await guard();
-        if (replica.progress.pending) throw new Error("Worker history preparation still has an unconfirmed original snapshot");
         const document = Automerge.load<WorkspaceDocumentV2>(decodeBlindBytes(replica.rawDocument));
         try {
           const heads = Automerge.getHeads(document).sort();
@@ -676,6 +646,15 @@ export class AutomationReplica {
       }),
       verifyHistory: (baselineId: string, sourceHeads: string[], guard: () => Promise<void>) => replica.enqueue(async () => {
         await guard();
+        const checkpoint = replica.workspaceCheckpoint;
+        if (checkpoint?.configuration) {
+          const result = JSON.parse(evaluateWorkspace(checkpoint.configuration, "null", checkpoint.bytes,
+            JSON.stringify({ type: "verifyArchivedFrontier", baseline: baselineId, heads: sourceHeads }), Date.now())) as
+              { rejection?: string | null };
+          if (result.rejection) throw new Error(result.rejection);
+          await guard();
+          return;
+        }
         if (!replica.historyBasis || replica.historyBasis.envelope().payload.baselineId !== baselineId) throw new Error("Worker has not received the exact requested verified history baseline");
         assertFullyAdmitted(replica.admission(), decodeBlindBytes(replica.rawDocument));
         await assertWorkerHistoryCoversHeads(replica.historyBasis, sourceHeads, guard);
@@ -710,13 +689,9 @@ export class AutomationReplica {
     }
 
     let nextSerialized = serialized;
-    if (prior.blind.policyRevision !== policyRevision || prior.blind.minimumWriterVersion !== 2) {
+    if (prior.blind.policyRevision !== policyRevision) {
       const next = { ...structuredClone(prior), blind: structuredClone(prior.blind) };
       next.blind.policyRevision = policyRevision;
-      next.blind.minimumWriterVersion = 2;
-      if (next.replication) {
-        next.replication.binding = automationStorageBinding(next.workspaceId, next.blind);
-      }
       nextSerialized = JSON.stringify(next);
       await AutomationReplica.inspectForManagement(nextSerialized, profileSnapshot, async () => {});
       await checkCurrent();
@@ -749,12 +724,12 @@ export class AutomationReplica {
     const target = parseReplicaConfig(JSON.stringify(targetSnapshot));
     if (target.origin !== prior.blind.origin || target.scopeId !== prior.blind.scopeId ||
       target.workspaceId !== prior.workspaceId || target.servicePublicKey !== prior.blind.servicePublicKey ||
-      target.removalPending || target.minimumWriterVersion !== 2) {
-      throw new Error("Rusty credential rotation must preserve the pinned Worker storage scope and require writer version 2");
+      target.removalPending) {
+      throw new Error("Rusty credential rotation must preserve the pinned Worker storage scope");
     }
     const credentials = (value: BlindReplicaConfig) => canonicalizeJson([value.origin, value.scopeId, value.workspaceId,
       value.servicePublicKey, value.policyRevision, value.keyEpoch, value.contentKey, value.historicalContentKeys ?? null, value.historicalContentKeyVariants ?? null,
-      value.readToken, value.writeToken, value.minimumWriterVersion ?? null]);
+      value.readToken, value.writeToken]);
     if (credentials(prior.blind) === credentials(target)) {
       const inspector = await AutomationReplica.inspectForManagement(serialized, profileSnapshot, async () => {}, transport);
       await checkCurrent();
@@ -767,8 +742,12 @@ export class AutomationReplica {
       throw new Error("Rusty credential rotation must advance policy and the content-key epoch while retaining every old key");
     }
     assertRetainsReplicaContentKeys(prior.blind, target);
-    if (prior.pending || prior.replication && Object.hasOwn(prior.replication, "pending")) {
-      throw new Error("Drain the exact pending Worker upload before rotating storage credentials");
+    if (prior.workspaceCheckpoint?.configuration) {
+      const { mirror } = JSON.parse(evaluateWorkspace(prior.workspaceCheckpoint.configuration, "null",
+        prior.workspaceCheckpoint.bytes, '{"type":"inspect"}', Date.now())) as { mirror?: { hasPendingWrites: boolean } };
+      if (mirror?.hasPendingWrites) {
+        throw new Error("Drain the workspace journal before rotating storage credentials");
+      }
     }
 
     const next = structuredClone(prior);
@@ -782,15 +761,6 @@ export class AutomationReplica {
     };
     const { purpose: _purpose, preferenceRevision: _preferenceRevision, ...targetCredentials } = target;
     next.blind = { ...targetCredentials, cursor: prior.blind.cursor, lastUploaded: "" };
-    const oldBinding = automationStorageBinding(prior.workspaceId, prior.blind);
-    const nextBinding = automationStorageBinding(next.workspaceId, next.blind);
-    const replication = structuredClone(prior.replication ?? { version: 1 as const, binding: oldBinding,
-      generation: 0, contentRevision: crypto.randomUUID() });
-    if (replication.generation >= Number.MAX_SAFE_INTEGER) throw new Error("Worker replica generation is exhausted");
-    replication.binding = nextBinding;
-    replication.generation++;
-    delete replication.uploadedRevision;
-    next.replication = replication;
     const nextSerialized = JSON.stringify(next);
 
     await AutomationReplica.inspectForManagement(nextSerialized, profileSnapshot, async () => {}, transport);
@@ -826,8 +796,7 @@ export class AutomationReplica {
       state, adoptionRequired: !this.definition,
       historyUsage: { ...this.historyUsage, archiveRequired: historyBudgetExceeded(this.historyUsage) },
       ...(this.storageConfig ? { storage: { origin: this.blind.origin, scopeId: this.blind.scopeId, keyEpoch: this.blind.keyEpoch,
-        servicePublicKey: this.blind.servicePublicKey, policyRevision: this.blind.policyRevision,
-        ...(this.blind.minimumWriterVersion === 2 ? { minimumWriterVersion: 2 as const } : {}) } } : {}) };
+        servicePublicKey: this.blind.servicePublicKey, policyRevision: this.blind.policyRevision } } : {}) };
   }
 
   sync(): Promise<void> {
@@ -838,63 +807,15 @@ export class AutomationReplica {
         "operation.scope": "local-admission,serialization,transport,decrypt-merge,confirmation",
       }, async span => {
         if (this.mesh && await this.tryMesh(true)) return;
-        await this.confirmStorageAccess();
-        this.assertPersistence();
-        if (this.progress.pending) {
-          span?.setAttribute("replication.phase", "confirm-pending-upload");
-          try { await this.engine.drainPending(); }
-          catch (error) {
-            await this.refreshRejectedCheckpointUpload(error, this.engine, phase => span?.setAttribute("replication.phase", phase));
-          }
-          await this.deliverPublicChanges(automationDiagnosticContext(span));
-          return;
-        }
-        span?.setAttribute("replication.phase", "pull-decrypt-merge");
-        await this.engine.pull();
+        await this.syncWorkspaceMirror(true);
         if (!this.tombstoned && this.controlForRuntime().state === "deleted") {
           this.tombstoned = true;
           await this.persistState();
-        }
-        span?.setAttribute("replication.phase", "local-admission-serialize-push");
-        try { await this.engine.push(); }
-        catch (error) {
-          await this.refreshRejectedCheckpointUpload(error, this.engine, phase => span?.setAttribute("replication.phase", phase));
         }
         span?.setAttribute("replication.phase", "confirm-public-delivery");
         await this.deliverPublicChanges(automationDiagnosticContext(span));
       });
     });
-  }
-
-  private async refreshRejectedCheckpointUpload(error: unknown, engine: ReplicaEngine<Uint8Array, BlindObject, BlindReceipt>,
-    setPhase: (phase: string) => void): Promise<void> {
-    if (!isCheckpointGenerationRequired(error)) throw error;
-    const rejected = this.progress.pending && structuredClone(this.progress.pending);
-    if (!rejected) throw new Error("Rusty rejected an upload without a durable Worker outbox", { cause: error });
-
-    // Keep exact bytes and request ID durable until the checkpoint snapshot is fully admitted.
-    setPhase("refresh-checkpoint-generation");
-    const caughtUp = await engine.pull();
-    const current = this.progress.pending;
-    if (!current || canonicalizeJson(current) !== canonicalizeJson(rejected)) {
-      throw new Error("Worker outbox changed while admitting its checkpoint", { cause: error });
-    }
-    if (!caughtUp || this.progress.cursor <= (rejected.observedSequence ?? 0)) {
-      throw new Error("Rusty checkpoint inventory is not fully admitted; retry synchronization", { cause: error });
-    }
-
-    const previous = this.progress;
-    if (previous.generation >= Number.MAX_SAFE_INTEGER) throw new Error("Worker replica generation is exhausted");
-    const refreshed = structuredClone(previous);
-    delete refreshed.pending;
-    refreshed.generation += 1;
-    this.progress = refreshed;
-    try { await this.persistState(); }
-    catch (persistError) { this.progress = previous; throw persistError; }
-
-    // Rusty rejected the prior object before storage. Replace it only after admitting the newer frontier.
-    setPhase("retry-after-checkpoint-generation");
-    await engine.push();
   }
 
   createLead(eventId: string, normalized: NormalizedLead, decision: unknown, columnId = this.bindings.columns.lead): Promise<{ cardId: string; duplicate: boolean }> {
@@ -1409,16 +1330,17 @@ export class AutomationReplica {
     return JSON.stringify({ version: 6,
       ...(this.sealedAdmission ? { admissionCache: this.sealedAdmission } : {}),
       workspaceId: this.workspaceId,
-      ...(this.storageConfig ? { blind: { ...this.blind, cursor: this.cursor, lastUploaded: this.lastUploaded } } : {}),
+      ...(this.storageConfig ? { blind: { ...this.blind } } : {}),
       ...(this.mesh ? { mesh: this.mesh } : {}),
+      ...(this.workspaceCheckpoint ? { workspaceCheckpoint: this.workspaceCheckpoint } : {}),
       ...(this.retainedStorage ? { retainedStorage: true as const } : {}),
       ...(this.history ? { history: this.history } : {}), ...(this.scopeAuthoritySnapshot ? { scopeAuthoritySnapshot: this.scopeAuthoritySnapshot } : {}),
       historyUsage: this.historyUsage,
       grant: this.grant, ...(this.definition ? { definition: this.definition } : {}), bindings: this.bindings, authority: this.authority, rawDocument: this.rawDocument,
       authorizations: this.authorizations, chat: this.chat, ...(this.tombstoned ? { tombstoned: true as const } : {}),
       ...(this.attachments.length ? { attachments: this.attachments } : {}),
-      ...(this.pending ? { pending: this.pending } : {}), ...(this.publicDelivery ? { publicDelivery: this.publicDelivery } : {}),
-      replication: this.replicationMetadata(), applied: this.applied } satisfies SerializedReplica);
+      ...(this.publicDelivery ? { publicDelivery: this.publicDelivery } : {}),
+      contentRevision: this.contentRevision, applied: this.applied } satisfies SerializedReplica);
   }
 
   private async deliverPublicChanges(diagnosticContext?: Context): Promise<void> {
@@ -1476,92 +1398,15 @@ export class AutomationReplica {
     return next;
   }
 
-  private get cursor(): number { return this.progress.cursor; }
-  private set cursor(value: number) { this.progress.cursor = value; }
-  private get lastUploaded(): string { return this.progress.lastUploaded; }
-  private set lastUploaded(value: string) { this.progress.lastUploaded = value; }
-  private get pending(): PendingUpload | undefined { return this.progress.pending; }
-  private set pending(value: PendingUpload | undefined) {
-    if (!value) { delete this.progress.pending; return; }
-    this.progress.pending = { ...value, requestId: value.requestId ?? crypto.randomUUID(),
-      bytes: value.bytes ?? decodeBlindBytes(value.object.ciphertext).length - 16 };
-  }
-
-  private replicationMetadata(): ReplicaMetadata {
-    const { version, binding, generation, uploadedRevision, contentIdentity } = this.progress;
-    return { version, binding, generation, ...(uploadedRevision === undefined ? {} : { uploadedRevision }),
-      ...(contentIdentity === undefined ? {} : { contentIdentity }), contentRevision: this.contentRevision };
-  }
-
-  private storageBinding(): string {
-    return this.storageConfig ? automationStorageBinding(this.workspaceId, this.storageConfig) : canonicalizeJson([this.workspaceId, "mesh"]);
-  }
-
   private get blind(): BlindReplicaConfig {
     if (!this.storageConfig) throw new Error("This participant has no encrypted storage connection");
     return this.storageConfig;
   }
 
-  private createEngine(managementGuard?: () => Promise<void>): ReplicaEngine<Uint8Array, BlindObject, BlindReceipt> {
-    const fetcher = this.storageFetcher();
-    const requestOptions: [RustyFetch] | [] = fetcher ? [fetcher] : [];
-    return new ReplicaEngine(this.progress.binding, {
-      repository: {
-        read: async () => this.progress,
-        commit: async (expected, next) => {
-          if (this.progress.generation !== expected) throw new Error("Replica progress changed during persistence");
-          const previous = this.progress;
-          this.progress = structuredClone(next);
-          try { await this.persistState(); }
-          catch (error) { this.progress = previous; throw error; }
-        },
-      },
-      content: {
-        revision: async () => this.contentRevision,
-        capture: () => this.captureSnapshot(Boolean(managementGuard)),
-        seal: plaintext => encryptBlindObject(this.blind.scopeId, this.blind.keyEpoch, decodeBlindBytes(this.blind.contentKey), plaintext),
-      },
-      transport: {
-        inventory: cursor => this.transport.inventory({ ...this.blind }, cursor, ...requestOptions),
-        download: id => this.transport.download({ ...this.blind }, id, ...requestOptions),
-        upload: (object, requestId, observedSequence) => this.transport.upload({ ...this.blind }, object, requestId, observedSequence, ...requestOptions),
-      },
-      admit: object => this.receiveSnapshot(object, managementGuard),
-      observe: (_event, detail) => {
-        if (detail.phase === "uploaded" || detail.phase === "already-stored") this.uploadedDeltaBase = this.capturedDeltaBase;
-      },
-      verifyReceipt: async (receipt, object, requestId) => {
-        await verifyBlindReceipt(receipt, this.blind, object, requestId);
-        // A retry may deliver an older snapshot before publishing newer local commands.
-        // Only the exact current captured revision can attest to the current event map.
-        const included = this.progress.pending?.revision === this.contentRevision ? this.applied : {};
-        await this.transport.receiptVerified?.(receipt, object, requestId, included);
-      },
-      guard: async () => {
-        if (managementGuard) await managementGuard();
-        else await this.confirmStorageAccess(false);
-        this.assertPersistence();
-        if (this.storageBinding() !== this.progress.binding) throw new Error("Rusty credential binding changed during replication");
-      },
-    });
-  }
-
-  private wireSnapshot(): WireSnapshot {
-    return { version: 1, workspaceId: this.workspaceId, document: this.rawDocument,
+  private workspaceProjection(): WorkspaceProjection {
+    return { workspaceId: this.workspaceId, document: this.rawDocument,
       authorization: { version: 1, records: normalizeWireAuthorizations(this.authorizations), authority: this.authority }, chat: this.chat,
       ...(this.attachments.length ? { attachments: this.attachments } : {}) };
-  }
-
-  private async captureSnapshot(management = false) {
-    const admission = management ? this.admission() : await this.revalidate();
-    if (admission.quarantinedHashes.length || admission.pendingHashes.length) throw new Error("Unadmitted workspace changes prevent replica upload");
-    const snapshot = this.wireSnapshot();
-    const plaintext = new TextEncoder().encode(canonicalizeJson(snapshot));
-    if (plaintext.length > maximumSnapshotBytes) throw new Error("Automation snapshot exceeds the Rusty object limit");
-    const { base, delta } = await prepareWorkspaceReplicaDelta(snapshot, this.uploadedDeltaBase);
-    const payload = delta && delta.length <= maximumSnapshotBytes ? delta : plaintext;
-    this.capturedDeltaBase = base;
-    return { hash: await blindHash(plaintext), bytes: payload.length, payload };
   }
 
   private replaceEvidence(rawDocument: string, authorizations: WorkspaceChangeAuthorization[],
@@ -1579,25 +1424,7 @@ export class AutomationReplica {
     if (!admissionUnchanged) this.admissionCache = undefined;
   }
 
-  private async receiveSnapshot(object: BlindObject, managementGuard?: () => Promise<void>): Promise<{ hash: string }> {
-    const plaintext = await openWithReplicaContentKeys(this.blind, object.keyEpoch,
-      key => decryptBlindObject(object, this.blind.scopeId, object.keyEpoch, decodeBlindBytes(key)));
-    if (plaintext.length > maximumSnapshotBytes) throw new Error("Encrypted automation snapshot exceeds the size limit");
-    if (!managementGuard && this.progress.uploadedRevision === this.contentRevision) {
-      const hash = await blindHash(plaintext);
-      if (hash === this.progress.lastUploaded) {
-        // This exact authenticated snapshot is already admitted. The engine still persists its cursor.
-        this.uploadedDeltaBase = (await prepareWorkspaceReplicaDelta(this.wireSnapshot())).base;
-        return { hash };
-      }
-    }
-    const snapshot = await readWorkspaceReplicaSnapshot<IncomingAuthorizationBundle, OpaqueChatBatch | null>(plaintext,
-      this.workspaceId, async () => decodeBlindBytes(this.rawDocument));
-    await this.mergeSnapshot(snapshot, managementGuard);
-    return { hash: await blindHash(new TextEncoder().encode(canonicalizeJson(snapshot))) };
-  }
-
-  private async mergeSnapshot(snapshot: Omit<WireSnapshot, "history"> & { history?: unknown }, managementGuard?: () => Promise<void>): Promise<void> {
+  private async mergeWorkspaceProjection(snapshot: WorkspaceProjection, managementGuard?: () => Promise<void>): Promise<void> {
     if (snapshot.workspaceId !== this.workspaceId) throw new Error("Replica snapshot belongs to another workspace");
     const revision = this.contentRevision;
     const ensureCurrent = () => {
@@ -1609,29 +1436,11 @@ export class AutomationReplica {
     const nextAttachments = mergeAttachmentLocators(this.attachments, snapshot.attachments);
     const incoming = decodeBlindBytes(snapshot.document), local = decodeBlindBytes(this.rawDocument);
     let nextHistory = this.history, nextBasis = this.historyBasis, switching = false;
-    const history = snapshot.history === undefined ? undefined : parseStorageHistorySnapshot(snapshot.history);
-    const referenced = history && "kind" in history;
-    const sameHistory = history && (referenced ? history.signedJson === this.history?.wire.signedJson
-      : canonicalizeJson(history) === canonicalizeJson(this.history?.wire ?? null));
-    if (history && !sameHistory) {
+    const history = snapshot.history;
+    if (history && canonicalizeJson(history) !== canonicalizeJson(this.history?.wire ?? null)) {
       if (!this.scopeAuthoritySnapshot) throw new Error("Worker history requires an admitted signed scope authority");
-      if (this.progress.pending) throw new Error("Confirm the exact original Worker outbox before switching history basis");
-      const fetch = "basis" in history || referenced ? this.historyArchiveFetch(guard) : undefined;
       const received = await receiveWorkerHistoryBasis({ wire: history, workspaceId: this.workspaceId,
-        trustedScopeAuthority: this.scopeAuthoritySnapshot, previous: this.historyBasis, guard, ensureCurrent, config: this.blind, fetch,
-        historyArchive: snapshot.historyArchive });
-      try {
-        const document = Automerge.load<WorkspaceDocumentV2>(local);
-        try {
-          const heads = Automerge.getHeads(document);
-          if (fetch && "basis" in history) {
-            if (!await legacyHistoryReader(history, this.blind).coversHeads(received.basis, heads, fetch)) {
-              throw new Error("The board checkpoint does not cover this Worker branch");
-            }
-          } else await assertWorkerHistoryCoversHeads(received.basis, heads, guard);
-        }
-        finally { Automerge.free(document); }
-      } catch (error) { received.basis.free(); throw error; }
+        trustedScopeAuthority: this.scopeAuthoritySnapshot, guard, ensureCurrent });
       nextHistory = received.stored; nextBasis = received.basis; switching = true;
     }
     const merged = switching ? incoming : mergeDocuments(local, incoming, actorIdForProfile(this.profile));
@@ -1694,27 +1503,6 @@ export class AutomationReplica {
       throw error;
     }
     if (switching) previous.basis?.free();
-  }
-
-  private async validateStoredProgress(): Promise<void> {
-    const snapshot = this.wireSnapshot();
-    const plaintext = new TextEncoder().encode(canonicalizeJson(snapshot));
-    const hash = await blindHash(plaintext);
-    if (this.progress.uploadedRevision === this.contentRevision && this.progress.lastUploaded !== hash) {
-      delete this.progress.uploadedRevision;
-    }
-    const pending = this.progress.pending;
-    if (pending && pending.revision === undefined) {
-      const previousBytes = await openWithReplicaContentKeys(this.blind, pending.object.keyEpoch,
-        key => decryptBlindObject(pending.object, this.blind.scopeId, pending.object.keyEpoch, decodeBlindBytes(key)));
-      const previous = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(previousBytes)) as WireSnapshot;
-      if (previous.authorization?.version !== 1 || !Array.isArray(previous.authorization.records)) return;
-      const normalized = { ...previous, authorization: { ...previous.authorization,
-        records: normalizeWireAuthorizations(previous.authorization.records as WorkspaceChangeAuthorization[]) } };
-      if (canonicalizeJson(normalized) === canonicalizeJson(snapshot)) {
-        this.progress.pending = { ...pending, hash, revision: this.contentRevision };
-      }
-    }
   }
 
   private async revalidate() {
@@ -1864,8 +1652,147 @@ export class AutomationReplica {
 
   private async confirmAccess(): Promise<void> {
     if (this.mesh && await this.tryMesh(false)) return;
-    await this.confirmStorageAccess();
-    if (isMembershipGrant(this.grant)) await this.engine.pull();
+    await this.syncWorkspaceMirror(false);
+  }
+
+  private workspaceCheckpointConfiguration() {
+    const saved = this.workspaceCheckpoint?.configuration
+      ? JSON.parse(this.workspaceCheckpoint.configuration) as { archiveAuthority?: unknown; mirror?: ReturnType<typeof automationMirrorScope> }
+      : {};
+    return { ...saved, localDevice: this.profile.device.deviceId, localPerson: this.profile.identity.personId,
+      localAccessEpoch: this.grant.payload.accessEpoch ?? this.authority.currentEpoch,
+      archiveAuthority: this.scopeAuthoritySnapshot ?? saved.archiveAuthority };
+  }
+
+  private mergeWorkspaceApproval(admission: WorkspaceAdmissionResult): void {
+    const previous = this.workspaceCheckpoint;
+    if (!previous) return;
+    const config = this.workspaceCheckpointConfiguration();
+    const configuration = JSON.stringify(config);
+    const now = Date.now();
+    const advance = (checkpoint: string, request: unknown) => {
+      const result = JSON.parse(evaluateWorkspace(configuration, "null", checkpoint, JSON.stringify(request), now)) as {
+        checkpoint: string; rejection?: string | null;
+      };
+      if (result.rejection) throw new Error(result.rejection);
+      return result.checkpoint;
+    };
+    const current = advance(previous.bytes, { type: "dispatch", event: {
+      type: "authority", snapshot: automationWorkspaceAuthority(this.workspaceId, this.authority),
+    } });
+    // Merge the already admitted approval and local history without requesting new signatures under the old grant.
+    const merged = advance(current, { type: "mergeSignedHistory", document: Array.from(admission.authorizedDocument),
+      proofs: admission.verifiedAuthorizations });
+    const mirror = config.mirror, storage = this.storageConfig;
+    // Queue the merged snapshot behind any existing upload, using the existing key until the SDK handles a rotation.
+    const bytes = merged !== current && storage?.writeToken && mirror?.scopeId === storage.scopeId && mirror.keyEpoch === storage.keyEpoch
+      ? advance(merged, { type: "dispatch", event: { type: "mirrorSnapshot" } }) : merged;
+    this.workspaceCheckpoint = { revision: crypto.randomUUID(), configuration, bytes };
+  }
+
+  private workspaceCheckpointStore(configuration: string | undefined, ensureCurrent: () => void | Promise<void>): WorkspaceCheckpointStore {
+    return {
+      read: async () => {
+        const previous = this.workspaceCheckpoint;
+        return previous && configuration ? { ...previous, configuration } : previous;
+      },
+      compareAndSet: async (revision, bytes) => {
+        await ensureCurrent();
+        const previous = this.workspaceCheckpoint;
+        if ((previous?.revision ?? 0) !== revision) return false;
+        const configured = configuration ?? previous?.configuration;
+        if (previous && previous.bytes === bytes && previous.configuration === configured) return true;
+        this.workspaceCheckpoint = { revision: crypto.randomUUID(), bytes, configuration: configured };
+        try { await this.persistState(); }
+        catch (error) { this.workspaceCheckpoint = previous; throw error; }
+        return true;
+      },
+    };
+  }
+
+  private async applyWorkspaceProjection(bytes: Uint8Array, proofs: unknown[], authority: WorkspaceWriteAuthorityEvidence,
+    managementGuard?: () => Promise<void>, history?: OwnerHistorySnapshot): Promise<void> {
+    const records = (proofs as WorkspaceChangeAuthorization[]).map(record => ({
+      ...record, grant: record.grant ?? undefined, ownerPublicKey: authority.currentOwner.publicKey,
+      ownerCertificates: authority.currentOwner.certificates,
+    }));
+    const document = encodeBlindBytes(bytes);
+    if (!history && authority === this.authority && document === this.rawDocument &&
+        canonicalizeJson(normalizeWireAuthorizations(records)) ===
+          canonicalizeJson(normalizeWireAuthorizations(this.authorizations))) {
+      if (managementGuard) await managementGuard();
+      else this.assertActive();
+      return;
+    }
+    await this.mergeWorkspaceProjection({ ...this.workspaceProjection(), document,
+      authorization: { version: 1, records, authority }, history }, managementGuard);
+  }
+
+  private async syncWorkspaceMirror(deliver: boolean, managementGuard?: () => Promise<void>, publishSnapshot = false): Promise<void> {
+    this.assertPersistence();
+    if (managementGuard) await managementGuard();
+    else await this.confirmStorageAccess();
+    const ensureCurrent = managementGuard ?? (() => this.assertActive());
+    const mirror = automationMirrorScope(this.blind);
+    const config = { ...this.workspaceCheckpointConfiguration(), mirror };
+    const configuration = JSON.stringify(config);
+    const snapshot = automationWorkspaceAuthority(this.workspaceId, this.authority);
+    const previous = this.workspaceCheckpoint?.configuration
+      ? JSON.parse(this.workspaceCheckpoint.configuration) as { mirror?: typeof mirror }
+      : undefined;
+    if (previous?.mirror && (previous.mirror.scopeId !== mirror.scopeId || previous.mirror.keyEpoch > mirror.keyEpoch)) {
+      throw new Error("Automation workspace mirror changed or regressed");
+    }
+    const fetcher = this.storageFetcher();
+    const initialSnapshot = this.workspaceCheckpoint || this.history
+      ? { empty: snapshot }
+      : { snapshot: { ...snapshot, document: Array.from(this.admission().authorizedDocument) }, proofs: this.authorizations };
+    const runtime = new BrowserWorkspaceRuntime<WorkspaceDocumentV2 | null>({
+      workspace: this.workspaceId, config, initialSnapshot, policy: { evaluateWorkspace },
+      storage: this.workspaceCheckpointStore(configuration, ensureCurrent),
+      blobs: { readRange: async () => undefined, putStream: async () => { throw new Error("Automation cannot store workspace attachments"); } },
+      connect: async () => { throw new Error("Automation mirror has no peer transport"); },
+      handshake: () => undefined,
+      rusty: {
+        access: this.blind,
+        objects: this.transport,
+        fetch: async (url, init) => {
+          await ensureCurrent();
+          return (fetcher ?? automationPublicDeliveryHttp.request)(url, init);
+        },
+        storeReceipt: async ({ receipt, object, requestId, changeHashes }) => {
+          await ensureCurrent();
+          const covered = new Set(changeHashes);
+          const applied = Object.fromEntries(Object.entries(this.applied).filter(([, event]) =>
+            event.changeHash && covered.has(event.changeHash)));
+          await this.transport.receiptVerified?.(receipt, object, requestId, applied);
+        },
+      },
+    });
+    if (this.workspaceCheckpoint) {
+      if (previous?.mirror && previous.mirror.keyEpoch < mirror.keyEpoch) {
+        await runtime.dispatch({ type: "mirrorRekey", previousEpoch: previous.mirror.keyEpoch, send: true });
+      } else if (!previous?.mirror) {
+        await runtime.dispatch({ type: "mirrorSnapshot" });
+      }
+      await runtime.dispatch({ type: "authority", snapshot });
+      if (deliver && Object.values(this.applied).some(event => event.changeHash) && (await runtime.projection())?.id) {
+        await queueAutomationChanges(runtime, this.profile, this.admission().authorizedDocument, this.authorizations);
+      }
+    } else if (!this.history) {
+      await runtime.dispatch({ type: "mirrorSnapshot" });
+    }
+    if (!(await runtime.syncMirror(false)).complete) throw new Error("Automation workspace mirror is still catching up");
+    if (!(await runtime.projection())?.id) throw new Error("Automation workspace mirror has no admitted genesis");
+    const evidence = await readAutomationWorkspace(runtime, this.admission().authorizedDocument,
+      this.history ? historyBaselineId(this.history.wire) : undefined);
+    await this.applyWorkspaceProjection(evidence.document, evidence.proofs, this.authority, managementGuard, evidence.history);
+    await ensureCurrent();
+    if (!deliver) return;
+    await queueAutomationChanges(runtime, this.profile, this.admission().authorizedDocument, this.authorizations);
+    if (publishSnapshot) await runtime.dispatch({ type: "mirrorSnapshot" });
+    if (!(await runtime.syncMirror()).complete) throw new Error("Automation workspace mirror delivery is pending");
+    await ensureCurrent();
   }
 
   private async tryMesh(deliver: boolean): Promise<boolean> {
@@ -1910,20 +1837,21 @@ export class AutomationReplica {
     const { mesh, grant, profile, workspaceId } = this;
     if (!mesh || !this.transport.mesh || !isMembershipGrant(grant)) throw new MeshAutomationAccessError("unavailable");
     this.assertPersistence();
-    const document = decodeBlindBytes(this.rawDocument);
     let admittedPeer = false;
-    try { await this.transport.mesh({ workspaceId, connection: structuredClone(mesh), authority: this.authority, document, profile, grant }, {
+    const configuration = JSON.stringify(this.workspaceCheckpointConfiguration());
+    try { await this.transport.mesh({ workspaceId, connection: structuredClone(mesh), authority: this.authority, profile, grant,
+      archiveAuthority: this.scopeAuthoritySnapshot }, {
+      checkpoint: this.workspaceCheckpointStore(configuration, () => this.assertActive()),
+      baselineId: this.history ? historyBaselineId(this.history.wire) : undefined,
+      ensureCurrent: () => this.assertActive(),
       read: async () => this.admission().authorizedDocument,
-      readAuthorization: async () => this.wireSnapshot().authorization,
-      readChat: async () => this.chat,
-      merge: async (id, bytes, authorization) => {
-        const bundle = authorization as IncomingAuthorizationBundle | undefined;
-        if (!bundle || ![1, 2].includes(bundle.version) || !bundle.authority) throw new Error("Peer workspace proof is required");
-        await this.mergeSnapshot({ ...this.wireSnapshot(), workspaceId: id, document: encodeBlindBytes(bytes), authorization: bundle });
-        this.assertActive();
+      readProofs: async () => normalizeWireAuthorizations(this.authorizations),
+      readChat: async () => {
+        const messages = this.chat?.messages.filter(value =>
+          (value as { signed?: { payload?: { deviceId?: string } } })?.signed?.payload?.deviceId === profile.device.deviceId);
+        return messages?.length ? { version: 1, messages, profiles: [], typing: [] } : undefined;
       },
-      mergeChat: async (id, chat) => {
-        if (id !== workspaceId) throw new Error("Peer chat belongs to another workspace");
+      mergeChat: async chat => {
         const next = mergeOpaqueChat(this.chat, parseOpaqueChat(chat));
         if (canonicalizeJson(this.chat) === canonicalizeJson(next)) return;
         const previous = this.chat;
@@ -1931,13 +1859,16 @@ export class AutomationReplica {
         try { await this.persistState(); }
         catch (error) { this.replaceEvidence(this.rawDocument, this.authorizations, this.authority, previous); throw error; }
       },
-      activate: async () => {},
+      applyProjection: async (bytes, proofs, authority, history) => {
+        await this.applyWorkspaceProjection(bytes, proofs, authority, undefined, history);
+        this.assertActive();
+      },
     }, async peer => {
       admittedPeer = true;
       if (canonicalizeJson(peer.authority) !== canonicalizeJson(this.authority)) {
-        const snapshot = this.wireSnapshot();
+        const snapshot = this.workspaceProjection();
         snapshot.authorization = { ...snapshot.authorization, authority: mergeAuthority(peer.authority, this.authority) };
-        await this.mergeSnapshot(snapshot);
+        await this.mergeWorkspaceProjection(snapshot);
       }
       this.assertActive();
       if (!deliver) return;
@@ -1945,10 +1876,6 @@ export class AutomationReplica {
       assertFullyAdmitted(admitted, decodeBlindBytes(this.rawDocument));
       const receipt = await peer.publish();
       await this.transport.meshReceiptVerified?.(receipt, this.applied);
-      if (this.pending) {
-        this.pending = undefined;
-        await this.persistState();
-      }
     }); }
     catch (error) {
       if (admittedPeer || error instanceof MeshAutomationAccessError) throw error;
@@ -2111,6 +2038,12 @@ async function validateSerialized(value: SerializedReplica, profile: LocalProfil
   if (value.grant.payload.automation?.version === 2 && !value.definition) throw new Error("Serialized source scope v2 requires its signed type contract");
   validateBindings(value.bindings, value.grant.payload.automation);
   if (value.mesh && !isMembershipGrant(value.grant)) throw new Error("Serialized Mesh membership connection is invalid");
+  if (value.workspaceCheckpoint && (typeof value.workspaceCheckpoint.bytes !== "string" ||
+      typeof value.workspaceCheckpoint.revision !== "string" || !value.workspaceCheckpoint.bytes ||
+      value.workspaceCheckpoint.configuration !== undefined && typeof value.workspaceCheckpoint.configuration !== "string" ||
+      !/^[0-9a-f-]{36}$/i.test(value.workspaceCheckpoint.revision))) {
+    throw new Error("Serialized workspace checkpoint is invalid");
+  }
   if (value.retainedStorage && (!value.mesh || !value.blind || value.retainedStorage !== true)) {
     throw new Error("Retained storage requires a direct Mesh connection");
   }
@@ -2318,8 +2251,4 @@ function requiredText(value: unknown, field: string): string {
 async function deterministicCardId(eventId: string): Promise<string> {
   if (typeof eventId !== "string" || !eventId.trim() || eventId.length > 256) throw new TypeError("Automation event ID is invalid");
   return `automation-${(await sha256Base64Url(new TextEncoder().encode(eventId))).slice(0, 32)}`;
-}
-
-function isCheckpointGenerationRequired(error: unknown): boolean {
-  return error !== null && typeof error === "object" && "code" in error && error.code === "checkpoint_generation_required" && "status" in error && error.status === 409;
 }

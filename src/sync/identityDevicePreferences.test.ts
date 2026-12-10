@@ -5,7 +5,7 @@ import { adoptEnrolledIdentity, bootstrapIdentity, publicKeyId, resetIdentitySto
 import type { DeviceCertificate } from "../domain/model"
 import { deleteLocal, readLocal, writeLocal } from "../localDb"
 import { recordReplicaPreference, readReplicaPreferences, receiveReplicaPreferences, withIdentityDevicePreferences } from "./identityDevicePreferences"
-import type { BlindReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig } from "../product-replica/config"
 import type { WorkspaceSetStore } from "./workspaceSet"
 import { getReplicaConfigurations as loadReplicaConfigs } from "./privateReplicaRepository"
 import { persistReplicaCursor } from "./identityDevicePreferences"

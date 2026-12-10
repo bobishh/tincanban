@@ -5,7 +5,7 @@ import * as localDb from "../localDb"
 import { readLocal, writeLocal } from "../localDb"
 import { exportPrivateReplicaState, getIdentityReplicaConfigurations, getReplicaConfigurations, setReplicaPreference } from "./privateReplicaRepository"
 import { prepareReplicaCredentialFreeze } from "./replicaCredentialFreeze"
-import type { IdentityReplicaConfig } from "./blindReplication"
+import type { IdentityReplicaConfig } from "../product-replica/config"
 import type { EnsureRustyPersonScopeOptions } from "./rustyIdentityTransport"
 
 const service = { origin: "https://rusty.example", servicePublicKey: "A".repeat(43), scopeManagement: 1 as const }
@@ -180,7 +180,7 @@ it("Given another private scope at the origin is frozen, when background profile
   const owner = profile.identity.personId
   const workspace = { purpose: "workspace" as const, workspaceId: "board", scopeId: "workspace-scope", origin: service.origin,
     servicePublicKey: service.servicePublicKey, contentKey: "A".repeat(43), readToken: "B".repeat(43), writeToken: "C".repeat(43),
-    keyEpoch: 1, policyRevision: 1, cursor: 0, lastUploaded: "", minimumWriterVersion: 2 as const }
+    keyEpoch: 1, policyRevision: 1, cursor: 0, lastUploaded: "" }
   await setReplicaPreference(owner, workspace)
   await prepareReplicaCredentialFreeze(profile, service.origin, service.servicePublicKey, "revoked-device", () => {})
   remote.status.mockClear(); remote.update.mockClear(); remote.retry.mockClear(); remote.approve.mockClear()

@@ -13,8 +13,6 @@ const file = {
   fileName: "resume.pdf",
 }
 const descriptor = {
-  kind: "blob" as const,
-  version: 1 as const,
   blobId: `sha256:${file.sha256}`,
   name: file.fileName,
   mediaType: file.mimeType,
@@ -38,7 +36,7 @@ describe("attachment coverage presentation", () => {
     })
   })
 
-  it("requires exact workspace and file identity, ignoring only the replaceable peer ticket", () => {
+  it("requires exact workspace and file identity", () => {
     const wrongName = status("workspace-a", "complete", {
       descriptor: { ...descriptor, name: "different.pdf" },
     })
@@ -51,9 +49,7 @@ describe("attachment coverage presentation", () => {
     expect(attachmentCoveragePresentation({ a: [wrongName, wrongSize, wrongHash] }, "workspace-a", file)).toEqual({
       label: "Not confirmed on Rusty",
     })
-    expect(attachmentCoveragePresentation({ a: [status("workspace-a", "complete", {
-      descriptor: { ...descriptor, ticket: "new-peer-ticket" },
-    })] }, "workspace-a", file)).toEqual({ label: "Complete on Rusty" })
+    expect(attachmentCoveragePresentation({ a: [status("workspace-a", "complete")] }, "workspace-a", file)).toEqual({ label: "Complete on Rusty" })
   })
 
   it("shows confirmed status when any exact current match is complete", () => {
@@ -66,7 +62,7 @@ describe("attachment coverage presentation", () => {
   it("matches BLAKE3 references by their exact hash and descriptor identity", () => {
     const hash = "b".repeat(64)
     const blakeFile = { type: "blob" as const, hash, byteLength: 12, mimeType: "application/pdf", fileName: "resume.pdf" }
-    const blakeDescriptor = { ...descriptor, blobId: `blake3:${hash}`, hash }
+    const blakeDescriptor = { ...descriptor, blobId: `blake3:${hash}` }
     expect(attachmentCoveragePresentation({ a: [status("workspace-a", "complete", {
       descriptor: blakeDescriptor,
     })] }, "workspace-a", blakeFile)).toEqual({ label: "Complete on Rusty" })

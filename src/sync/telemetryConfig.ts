@@ -1,4 +1,5 @@
 export type TelemetryConfig = { enabled: boolean; endpoint: string; logsEndpoint: string; tracesEndpoint: string; project: string; browserKey?: string; headers?: Record<string, string>; level: "all" | "errors"; sampleRate: number; batchSize?: number }
+export type WorkerTelemetryConsent = { type: "telemetry-consent"; telemetryEnabled: boolean }
 const TELEMETRY_CONFIG_KEY = "tincanban.telemetry.v2"
 const listeners = new Set<() => void>()
 function validEndpoint(endpoint: string): boolean {
@@ -71,6 +72,7 @@ function deploymentConfig(): TelemetryConfig {
 const DEVICE_CONSENT_KEY = "tincanban.telemetry.enabled.v1"
 const deployment = deploymentConfig()
 export function telemetryConsent(): boolean {
+  if ("importScripts" in globalThis) return false
   let allowed = true
   try {
     const stored = localStorage.getItem(DEVICE_CONSENT_KEY)
@@ -91,6 +93,18 @@ let config = load()
 export function telemetryConfig(): TelemetryConfig { return { ...config } }
 export function telemetryConfigured(): boolean { return deployment.enabled }
 export function subscribeTelemetryConfig(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } }
+export function updateWorkerTelemetryConsent(telemetryEnabled: boolean): void {
+  const enabled = deployment.enabled && telemetryEnabled
+  if (config.enabled === enabled) return
+  config = { ...deployment, enabled }
+  for (const listener of listeners) listener()
+}
+
+export function watchWorkerTelemetryConsent(worker: Worker): () => void {
+  return subscribeTelemetryConfig(() => {
+    worker.postMessage({ type: "telemetry-consent", telemetryEnabled: telemetryConfig().enabled } satisfies WorkerTelemetryConsent)
+  })
+}
 export function setTelemetryEnabled(enabled: boolean): void {
   if (enabled && !telemetryConfigured()) throw new Error("Diagnostics are not configured for this application.")
   try { localStorage.setItem(DEVICE_CONSENT_KEY, JSON.stringify(enabled)) }

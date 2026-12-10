@@ -2,7 +2,7 @@ import { IDBFactory, IDBKeyRange } from "fake-indexeddb"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import { canonicalizeJson, sha256Base64Url } from "@meta-uber/mesh-identity"
 import { encodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
-import type { BlindReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig } from "../product-replica/config"
 import type { WireHistoryBaseline } from "../product-replica/historyBaselineReceiver"
 
 beforeAll(() => {

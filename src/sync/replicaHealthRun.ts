@@ -1,6 +1,6 @@
 import { isRustyRequestFailure, ReplicaProgressConflictError } from "./replicationErrors"
 import { computed, shallowReactive, type Ref } from "vue"
-import type { BlindReplicaConfig, PrivateReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig, PrivateReplicaConfig } from "../product-replica/config"
 import { replicaConfirmationLifetime, replicaKey, type BoardFreshness, type BoardReplicaRead, type ReplicaHealth } from "./replicationHealth"
 import { traceDiagnosticOperation } from "./telemetry"
 import { meshTrace } from "./meshTrace"

@@ -1,7 +1,6 @@
 import { workspaceAuthorityIsInvalid } from "./sync/changeAuthorization"
 import { defaultStorage } from "./storage"
 import { stateRuntime } from "./stateContext"
-import type { CausalReviewCallbacks } from "./stateCausalReview"
 
 export async function refreshCausalReview(storage = defaultStorage, workspaceId = stateRuntime.activeDoc?.id): Promise<void> {
   if (stateRuntime.activeDoc && workspaceId !== stateRuntime.activeDoc.id) return
@@ -9,11 +8,9 @@ export async function refreshCausalReview(storage = defaultStorage, workspaceId 
     stateRuntime.causalReview.value = []
     return
   }
-  if (await workspaceAuthorityIsInvalid(workspaceId)) {
-    await (await import("./stateCausalReview")).refreshCausalReview(storage, workspaceId)
-    return
-  }
-  if (!await storage.hasUnresolvedCausalChanges(workspaceId)) {
+  const invalid = await workspaceAuthorityIsInvalid(workspaceId)
+  if (!invalid && await storage.readCausalReviewHint(workspaceId) === false) {
+    if (stateRuntime.activeDoc?.id !== workspaceId) return
     stateRuntime.causalReview.value = []
     stateRuntime.causalReviewError.value = ""
     return
@@ -22,7 +19,6 @@ export async function refreshCausalReview(storage = defaultStorage, workspaceId 
   if (!causalReview) return
   await causalReview.refreshCausalReview(storage, workspaceId)
 }
-
 export async function loadReviewAction() {
   try { return await import("./stateCausalReview") }
   catch {
@@ -30,5 +26,3 @@ export async function loadReviewAction() {
     return null
   }
 }
-
-export type { CausalReviewCallbacks }

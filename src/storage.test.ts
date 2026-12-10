@@ -104,7 +104,7 @@ it("Given a hidden departing copy, when delivery is pending across reload, then 
   try {
     await persistSnapshotForTest(storage, id, doc)
     await savePendingWorkspaceDeparture({ workspaceId: id, personId: profile.identity.personId,
-      departure: {} as never, snapshot: "frozen-data", delivered: false, removeCopy: false })
+      departure: {} as never, blobs: [], delivered: false, removeCopy: false })
     await storage.removeWorkspaceCopy(id)
     const reopened = new WorkspaceStorage()
     expect((await reopened.loadPersonalRoot())?.workspaces[id]?.forgotten).toBe(true)
@@ -158,9 +158,9 @@ it("Given two identities have hidden pending data for one board, when one delive
   try {
     await persistSnapshotForTest(storage, id, doc)
     await outbox.savePendingWorkspaceDeparture({ workspaceId: id, personId: profile.identity.personId, departure: {} as never,
-      snapshot: "first-final-snapshot", delivered: false, removeCopy: true })
+      blobs: [], delivered: false, removeCopy: true })
     await outbox.savePendingWorkspaceDeparture({ workspaceId: id, personId: otherPersonId, departure: {} as never,
-      snapshot: "other-final-snapshot", delivered: false, removeCopy: true })
+      blobs: [], delivered: false, removeCopy: true })
     await storage.removeWorkspaceCopy(id)
     await outbox.updatePendingWorkspaceDeparture(id, profile.identity.personId, { delivered: true })
     await storage.completeWorkspaceDepartureDelivery(id, profile.identity.personId)
@@ -854,15 +854,15 @@ it("Given a removed board with an undelivered exit, when a newer invitation rest
   registerWorkspaceInRoot(root, id, id, "import")
   const storage = new WorkspaceStorage()
   await storage.savePersonalRoot(root)
-  const snapshot = "exact-frozen-snapshot"
+  const blobs = [{ blobId: `blake3:${"f".repeat(64)}`, size: 3, mediaType: "text/plain", name: "queued.txt" }]
   await outbox.savePendingWorkspaceDeparture({ workspaceId: id, personId: profile.identity.personId,
-    departure: { record: { payload: { accessEpoch: 1 } } } as never, snapshot, delivered: false, removeCopy: true })
+    departure: { record: { payload: { accessEpoch: 1 } } } as never, blobs, delivered: false, removeCopy: true })
   await expect(outbox.assertWorkspaceNotDeparting(id, profile.identity.personId)).rejects.toThrow()
   await storage.restoreWorkspaceCopy(id, 1)
   await expect(outbox.assertWorkspaceNotDeparting(id, profile.identity.personId)).rejects.toThrow()
   await storage.restoreWorkspaceCopy(id, 2)
   await expect(outbox.assertWorkspaceNotDeparting(id, profile.identity.personId)).resolves.toBeUndefined()
-  expect(await outbox.readPendingWorkspaceDeparture(id, profile.identity.personId)).toMatchObject({ snapshot, delivered: false, removeCopy: false })
+  expect(await outbox.readPendingWorkspaceDeparture(id, profile.identity.personId)).toMatchObject({ blobs, delivered: false, removeCopy: false })
 })
 
 it("Given an offline removal, when saving its cleanup intent fails, then keep the board visible and allow retry without orphaning delivery", async () => {
@@ -874,7 +874,7 @@ it("Given an offline removal, when saving its cleanup intent fails, then keep th
   const storage = new WorkspaceStorage()
   await storage.savePersonalRoot(root)
   await outbox.savePendingWorkspaceDeparture({ workspaceId: id, personId: profile.identity.personId,
-    departure: {} as never, snapshot: "retained-data", delivered: false, removeCopy: false })
+    departure: {} as never, blobs: [], delivered: false, removeCopy: false })
   const save = vi.spyOn(outbox, "updatePendingWorkspaceDeparture").mockRejectedValueOnce(new Error("Storage unavailable"))
   await expect(storage.removeWorkspaceCopy(id)).rejects.toThrow("Storage unavailable")
   expect((await new WorkspaceStorage().loadPersonalRoot())?.workspaces[id]?.forgotten).toBe(false)

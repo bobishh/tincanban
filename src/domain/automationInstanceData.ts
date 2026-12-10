@@ -35,7 +35,7 @@ const rotateStorageBodySchema = z.strictObject({ ...rotationFields,
   credentials: z.unknown().transform((value, context) => {
     try {
       const allowed = new Set(["purpose", "workspaceId", "origin", "scopeId", "servicePublicKey", "keyEpoch", "contentKey",
-        "historicalContentKeys", "historicalContentKeyVariants", "readToken", "writeToken", "policyRevision", "minimumWriterVersion", "cursor", "lastUploaded"])
+        "historicalContentKeys", "historicalContentKeyVariants", "readToken", "writeToken", "policyRevision", "cursor", "lastUploaded"])
       if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some(key => !allowed.has(key))) throw new Error("Unknown storage credential field")
       return parseReplicaConfig(JSON.stringify(value))
     }

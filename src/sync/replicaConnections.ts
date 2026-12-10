@@ -1,5 +1,5 @@
 import type { useTincanban } from "../state"
-import type { BlindReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig } from "../product-replica/config"
 import { discoverBlindKeeper } from "./blindClient"
 import { getReplicaConfigurations } from "./privateReplicaRepository"
 import { approveRustyScope } from "./rustyEnrollment"
@@ -10,7 +10,7 @@ import type { LocalProfile } from "../domain/identity"
 import { assertReplicaCredentialsUnfrozen } from "./replicaCredentialFreeze"
 import { requireIdentityAuthorityView } from "./identityAuthorityStore"
 import { readIdentityRustyServicePin } from "./identityRustyServiceCatalog"
-import { retainHistoryForReplicaDisconnect } from "./historyBaselineStartup"
+import { retainHistoryForReplicaDisconnect } from "./peerHistoryArchiveClient"
 import { registerLocalWorkspaceOwners } from "./localWorkspaceOwnerRegistration"
 
 /** Board setup is separate from the loop that schedules workspace and private identity replicas. */
@@ -18,24 +18,29 @@ export async function connectWorkspaceReplica(app: ReturnType<typeof useTincanba
   workspaceId: string, ensureCurrent: () => void, options: { allowNewScopeAfterRemoval?: boolean } = {}): Promise<void> {
   ensureCurrent()
   const profile = app.getCurrentProfile()
-  const owner = profile?.identity.personId
-  if (!owner || !profile) throw new Error("Identity unavailable")
+  if (!profile || !profile.identity.personId) throw new Error("Identity unavailable")
+  const owner = profile.identity.personId
   await assertReplicaCredentialsUnfrozen(owner, { origin })
   ensureCurrent()
   if (await app.getWorkspaceRole(workspaceId) !== "owner") throw new Error("Only the workspace owner can configure Rusty")
   const service = await discoverBlindKeeper(origin)
+  const currentCopies = (await getReplicaConfigurations(owner)).filter(config =>
+    config.workspaceId === workspaceId && !config.removalPending)
+  if (currentCopies.some(config => config.origin !== service.origin)) throw new Error("This board already has a Rusty mirror")
   await requireIdentityAuthorityView(profile.identity.personId)
   const servicePin = await readIdentityRustyServicePin(profile.identity.personId, service.origin, profile)
-  if (servicePin && (servicePin.servicePublicKey !== service.servicePublicKey ||
-      servicePin.serviceId !== service.serviceId)) throw new Error("Rusty service key changed after Identity approval")
   if (!servicePin) throw new Error("Approve this Rusty service key in Identity before connecting it")
+  if (servicePin.servicePublicKey !== service.servicePublicKey || servicePin.serviceId !== service.serviceId) {
+    throw new Error("Rusty service key changed after Identity approval")
+  }
   ensureCurrent()
   const current = app.getCurrentProfile()
   if (!current || current.identity.personId !== owner || current.device.deviceId !== profile.device.deviceId) throw new Error("Identity unavailable")
   const { ensureIdentityReplicaConnection } = await import("./identityReplicaConnection")
-  await ensureIdentityReplicaConnection(service, current, ensureCurrent, { allowNewScopeAfterRemoval: options.allowNewScopeAfterRemoval ?? true })
+  const allowNewScopeAfterRemoval = options.allowNewScopeAfterRemoval ?? true
+  await ensureIdentityReplicaConnection(service, current, ensureCurrent, { allowNewScopeAfterRemoval })
   ensureCurrent()
-  const config = await ensureWorkspaceReplicaConnection(service, workspaceId, current, ensureCurrent, { allowNewScopeAfterRemoval: options.allowNewScopeAfterRemoval ?? true,
+  const config = await ensureWorkspaceReplicaConnection(service, workspaceId, current, ensureCurrent, { allowNewScopeAfterRemoval,
     beforeSetup: async () => {
       ensureCurrent()
       await ensureRustyPersonPolicy(service, current, service.personManagement === 1, { ensureCurrent, allowLegacyMigration: true })
@@ -56,5 +61,7 @@ export async function revokeWorkspaceReplicaConnection(config: BlindReplicaConfi
   ensureCurrent()
   await recordReplicaPreference(profile.identity.personId, config, true)
   ensureCurrent()
+  const { detachBrowserWorkspaceMirror } = await import("./browserWorkspaceEngine")
+  await detachBrowserWorkspaceMirror(config.workspaceId, config.scopeId, ensureCurrent)
   return getReplicaConfigurations(profile.identity.personId)
 }

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest"
-import type { BlindReplicaConfig, IdentityReplicaConfig, PrivateReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig, IdentityReplicaConfig, PrivateReplicaConfig } from "../product-replica/config"
 import { parsePrivateReplicaConfig, parseReplicaConfig } from "./blindReplicaConfig"
 import { changeReplicaPreference, effectiveReplicaConfigs, emptyPrivateReplicaState, mergePrivateReplicaState,
   effectiveIdentityReplicaConfigs, effectivePrivateReplicaConfigs, parsePrivateReplicaWire, portableReplicaState,
@@ -57,15 +57,15 @@ it("Given concurrent incompatible credentials, when merged, then expose a confli
   expect(effectiveReplicaConfigs(resolved)[0].writeToken).toBe(token)
 })
 
-it("Given identical keys with concurrent writer policy updates, when devices merge in either order, then retain the highest policy and writer floor without credential recovery", () => {
+it("Given identical keys with concurrent scope policy updates, when devices merge in either order, then retain the highest policy revision without credential recovery", () => {
   const base = changeReplicaPreference(emptyPrivateReplicaState("owner", "device-a"), config)
   const peer = mergePrivateReplicaState(emptyPrivateReplicaState("owner", "device-b"), portableReplicaState(base))
-  const upgraded = changeReplicaPreference(base, { ...config, policyRevision: 2, minimumWriterVersion: 2 })
+  const upgraded = changeReplicaPreference(base, { ...config, policyRevision: 2 })
   const refreshed = changeReplicaPreference(peer, { ...config, policyRevision: 3 })
   const merged = mergePrivateReplicaState(upgraded, portableReplicaState(refreshed))
   const reverse = mergePrivateReplicaState(refreshed, portableReplicaState(upgraded))
   expect(replicaPreferenceConflicts(merged)).toEqual([])
-  expect(effectiveReplicaConfigs(merged)[0]).toMatchObject({ policyRevision: 3, minimumWriterVersion: 2,
+  expect(effectiveReplicaConfigs(merged)[0]).toMatchObject({ policyRevision: 3,
     contentKey: config.contentKey, readToken: config.readToken, writeToken: config.writeToken })
   expect(effectiveReplicaConfigs(reverse)).toEqual(effectiveReplicaConfigs(merged))
   expect(portableReplicaState(reverse)).toEqual(portableReplicaState(merged))
@@ -174,27 +174,15 @@ it("Given a local preference revision, when parsing, then preserve a valid value
   expect(portableReplicaState(state).entries[0].operations[0].config).not.toHaveProperty("preferenceRevision")
 })
 
-it("Given a workspace writer-v2 marker, when parsing, then retain only the supported explicit version", () => {
-  expect(parseReplicaConfig(JSON.stringify({ ...config, minimumWriterVersion: 2 })))
-    .toMatchObject({ minimumWriterVersion: 2 })
-  for (const minimumWriterVersion of [null, 1, 3, "2", { version: 2 }]) {
-    expect(() => parseReplicaConfig(JSON.stringify({ ...config, minimumWriterVersion })))
-      .toThrow(/writer|settings|version/i)
-  }
-  expect(() => parsePrivateReplicaConfig(JSON.stringify({ ...identityConfig, minimumWriterVersion: 2 }), "owner"))
-    .toThrow(/writer|identity|settings/i)
-})
-
-it("Given a confirmed writer-v2 workspace connection, when preferences transfer, then keep the marker without transferring progress", () => {
-  const writerV2 = JSON.parse(JSON.stringify({ ...config, minimumWriterVersion: 2 })) as BlindReplicaConfig
-  const base = changeReplicaPreference(emptyPrivateReplicaState("owner", "device-a"), writerV2)
+it("reads retained connection settings and publishes only the current policy revision", () => {
+  const retained = { ...config, minimumWriterVersion: 2 }
+  expect(parseReplicaConfig(JSON.stringify(retained))).not.toHaveProperty("minimumWriterVersion")
+  const base = changeReplicaPreference(emptyPrivateReplicaState("owner", "device-a"), retained)
   const acknowledged = updateReplicaProgress(base, { ...effectiveReplicaConfigs(base)[0], cursor: 19, lastUploaded: token })
   const wire = portableReplicaState(acknowledged)
-  expect(wire.entries[0].operations[0].config).toMatchObject({ minimumWriterVersion: 2, cursor: 0, lastUploaded: "" })
+  expect(wire.entries[0].operations[0].config).toMatchObject({ policyRevision: config.policyRevision, cursor: 0, lastUploaded: "" })
+  expect(wire.entries[0].operations[0].config).not.toHaveProperty("minimumWriterVersion")
   expect(wire).not.toHaveProperty("progress")
-  const imported = mergePrivateReplicaState(emptyPrivateReplicaState("owner", "device-b"), wire)
-  expect(effectiveReplicaConfigs(imported)[0]).toMatchObject({ minimumWriterVersion: 2, cursor: 0, lastUploaded: "" })
-  expect(JSON.stringify(wire)).not.toContain('"pending"')
 })
 
 it("Given malformed person, actor, clock or operation bounds, when parsing, then reject the private state", () => {

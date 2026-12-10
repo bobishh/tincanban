@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { ref } from "vue"
 import { createBoardAddressController } from "./useBoardAddress"
-import type { WorkspaceDocumentV2 } from "../domain/model"
 import { createRecoverableIdentity, createDeviceAuthorizationApproval, createIdentityProfileOperation,
   emptyIdentityProfileState, publicKeyId, readIdentityProfileState } from "@meta-uber/mesh-identity"
 import { createApprovedSignInCompletion, createIdentityBrowserSignIn, readPendingIdentityBrowserSignIn,
@@ -251,7 +250,7 @@ describe("Identity browser sign-in", () => {
       getActiveWorkspaceId: () => "workspace",
       getActiveBoard: () => loaded ? board : null,
       getIdentityId: () => "owner",
-      withWorkspaceDoc: async (_id, read) => read({ id: "workspace", entities: { restored: { ...board, kind: "board" } } } as unknown as WorkspaceDocumentV2),
+      readWorkspaceSummary: async () => ({ id: "workspace", boardId: board.id }),
       switchWorkspace: async () => {},
     }, { location: () => location, ...history,
       addEventListener: events.addEventListener.bind(events),

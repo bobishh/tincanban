@@ -6,7 +6,7 @@ import { resolveLocalSigningContext } from "../domain/localSigningContext"
 import { signWithContext } from "../domain/signingContext"
 import { peerStore } from "./peerStore"
 import { requireIdentityAuthorityView } from "./identityAuthorityStore"
-import type { BlindReplicaConfig } from "./blindReplication"
+import type { BlindReplicaConfig } from "../product-replica/config"
 
 type ScopeOwner = { personId: string; publicKey: string }
 

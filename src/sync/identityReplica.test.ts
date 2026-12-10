@@ -9,7 +9,7 @@ import { createIdentityReplicaRecord, type readIdentityReplicaRecord } from "./i
 import { decodeBlindBytes, encodeBlindBytes, encryptPurposeBoundObject, RustyResponseError, type BlindObject } from "@meta-uber/mesh-replication/rusty-replica"
 import { blindHash, blindObjectId, canonicalBlindJson, type BlindReceipt } from "./blindClient"
 import { IdentityReplica } from "./identityReplica"
-import type { IdentityReplicaConfig } from "./blindReplication"
+import type { IdentityReplicaConfig } from "../product-replica/config"
 import { withPrivateReplicaOperation } from "./privateReplicaOperation"
 
 async function fixture() {

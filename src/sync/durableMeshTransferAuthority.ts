@@ -3,14 +3,18 @@ import type { BlobDescriptor } from "@meta-uber/mesh-blob"
 import { captureIdentityProfile, type LocalProfile } from "../domain/identity"
 import { canonicalAuthorityJson } from "./authorityFingerprint"
 import type { PeerStore, WorkspaceAuthorityRecord, WorkspaceMeshCredential } from "./peerStore"
-import type { BlobAuthoritySnapshot } from "./durableMeshBlobFetch"
+export type WorkspaceTransferAuthority = {
+  identity: string
+  credential: string
+  transportSecret: string
+}
 
 type WorkspaceBlobStore = { resolve(workspaceId: string, blobId: string): Promise<BlobDescriptor | undefined> }
 
 export async function readDurableMeshTransferAuthority(input: {
   workspaceId: string; descriptor?: BlobDescriptor; getProfile(): Promise<LocalProfile>; store: PeerStore;
   blob?: WorkspaceBlobStore; revokedWorkspaceIds(credentials: WorkspaceMeshCredential[], profile: LocalProfile): Promise<string[]>
-}): Promise<BlobAuthoritySnapshot> {
+}): Promise<WorkspaceTransferAuthority> {
   const [rawProfile, rawCredential, authority, referenced] = await Promise.all([
     input.getProfile(), input.store.getWorkspaceCredential(input.workspaceId), input.store.getWorkspaceAuthority(input.workspaceId),
     input.descriptor ? input.blob?.resolve(input.workspaceId, input.descriptor.blobId) : undefined,
@@ -25,7 +29,7 @@ export async function readDurableMeshTransferAuthority(input: {
   delete credentialAuthority.updatedAt
   const stableAuthority: Record<string, unknown> | null = authority ? { ...authority } : null
   if (stableAuthority) delete stableAuthority.updatedAt
-  return { profile, identity: canonicalAuthorityJson({ identity: profile.identity, device: profile.device, certificate: profile.certificate }),
+  return { identity: canonicalAuthorityJson({ identity: profile.identity, device: profile.device, certificate: profile.certificate }),
     credential: canonicalAuthorityJson({ credential: credentialAuthority, authority: stableAuthority,
       referenced: referenced ? descriptorIdentity(referenced) : null }), transportSecret: credential.transportSecret }
 }
@@ -36,7 +40,7 @@ function assertAttachmentMembership(credential: WorkspaceMeshCredential, authori
 }
 
 function descriptorIdentity(value: BlobDescriptor): string {
-  return canonicalAuthorityJson([value.blobId, value.name, value.mediaType, value.size, value.hash ?? null])
+  return canonicalAuthorityJson([value.blobId, value.name, value.mediaType, value.size])
 }
 
 function assertAttachmentReference(descriptor?: BlobDescriptor, referenced?: BlobDescriptor) {

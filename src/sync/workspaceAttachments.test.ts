@@ -20,7 +20,7 @@ function document(entities: Record<string, unknown>): WorkspaceDocumentV2 {
 }
 
 function ref(fileName: string, overrides: Record<string, unknown> = {}) {
-  return { type: "blob", sha256: "A".repeat(43), byteLength: 12, mimeType: "application/pdf", fileName, ...overrides }
+  return { blobId: `blake3:${"a".repeat(64)}`, size: 12, mediaType: "application/pdf", name: fileName, ...overrides }
 }
 
 function base(id: string, kind: string, extras: Record<string, unknown>) {
@@ -33,15 +33,15 @@ describe("workspace attachment enumeration", () => {
     const attachments = listWorkspaceAttachments(document({
       doc: base("doc", "document", { file: ref("file.pdf", { ticket: "signed-transport-ticket" }) }),
       artifact: base("artifact", "artifact", { pdf: ref("file.pdf"), sourceMarkdown: ref("source.md", {
-        sha256: "B".repeat(43), mimeType: "text/markdown", ticket: "old-ticket",
+        blobId: `blake3:${"b".repeat(64)}`, mediaType: "text/markdown", ticket: "old-ticket",
       }) }),
       legacyPath: base("legacy", "document", { file: { type: "local-file", fileId: "local-1", fileName: "private.pdf" } }),
       note: base("note", "document", { file: null }),
     }))
 
     expect(attachments).toEqual([
-      { kind: "blob", version: 1, blobId: `sha256:${"A".repeat(43)}`, name: "file.pdf", mediaType: "application/pdf", size: 12 },
-      { kind: "blob", version: 1, blobId: `sha256:${"B".repeat(43)}`, name: "source.md", mediaType: "text/markdown", size: 12 },
+      { blobId: `blake3:${"a".repeat(64)}`, name: "file.pdf", mediaType: "application/pdf", size: 12 },
+      { blobId: `blake3:${"b".repeat(64)}`, name: "source.md", mediaType: "text/markdown", size: 12 },
     ])
     expect(JSON.stringify(attachments)).not.toContain("ticket")
     expect(JSON.stringify(attachments)).not.toContain("private.pdf")
@@ -62,7 +62,8 @@ describe("workspace attachment enumeration", () => {
     const attachments = listWorkspaceAttachments(view)
     expect(attachments[0]).toMatchObject({ name: "frozen.pdf", size: 12 })
     const changed = Automerge.change(source, draft => {
-      ;(draft.entities.doc as unknown as { file: { fileName: string } }).file.fileName = "changed.pdf"
+      const attachment = draft.entities.doc as unknown as { file: { name: string } }
+      attachment.file.name = "changed.pdf"
     })
     expect(listWorkspaceAttachments(changed)[0]?.name).toBe("changed.pdf")
     expect(attachments[0]?.name).toBe("frozen.pdf")
@@ -71,13 +72,13 @@ describe("workspace attachment enumeration", () => {
 
   it("Given a malformed blob reference, When listing uploads, Then reject it instead of manufacturing a valid descriptor", () => {
     expect(() => listWorkspaceAttachments(document({ bad: base("bad", "document", {
-      file: ref("bad.pdf", { byteLength: 0 }),
+      file: ref("bad.pdf", { size: 0 }),
     }) }))).toThrow(/blob descriptor/i)
   })
 
   it("Given more than the bounded attachment count, When listing uploads, Then fail explicitly instead of truncating", () => {
     const entities = Object.fromEntries(Array.from({ length: 1025 }, (_, index) => [`file-${index}`, base(`file-${index}`, "document", {
-      file: ref(`file-${index}.pdf`, { sha256: String(index).padStart(43, "A") }),
+      file: ref(`file-${index}.pdf`, { blobId: `blake3:${index.toString(16).padStart(64, "0")}` }),
     })]))
     expect(() => listWorkspaceAttachments(document(entities))).toThrow(/1024|limit/i)
   })
