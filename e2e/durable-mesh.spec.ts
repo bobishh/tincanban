@@ -74,8 +74,8 @@ test("Given paired browsers, when a lead changes, then the peer receives the dur
         await addLead(page, "Durable retry")
         await expect.poll(() => guest.evaluate(async () => {
           const { meshTraceSnapshot } = await import("/src/sync/meshTrace.ts")
-          return meshTraceSnapshot().some(event => event.event === "workspace.frame.rejected" &&
-            String(event.reason ?? "").includes("Storage failure"))
+          return meshTraceSnapshot().some(event => event.event === "diagnostic" &&
+            event.stage === "Incoming workspace" && event.reason === "Storage failure injected")
         }), { timeout: 20_000 }).toBe(true)
         await expect(delivered).toHaveCount(0)
       } finally {
