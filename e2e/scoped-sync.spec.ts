@@ -6,6 +6,17 @@ function stored(page: Page, key = "tincanban.local_profile.v1") {
   return page.evaluate(async name => (await import("/src/localDb.ts")).readLocal(name), key)
 }
 
+async function attachPeerDiagnostics(name: string, page: Page) {
+  if (page.isClosed()) return
+  const diagnostic = await page.evaluate(async () => {
+    const { meshTraceSnapshot } = await import("/src/sync/meshTrace.ts")
+    const { peerStore } = await import("/src/sync/peerStore.ts")
+    return { trace: meshTraceSnapshot(), peers: (await peerStore.listPeers()).map(({ workspaceId, deviceId, endpoint, revokedAt }) =>
+      ({ workspaceId, deviceId, endpoint, revokedAt })) }
+  }).catch(error => ({ error: String(error) }))
+  await test.info().attach(`${name}-mesh`, { body: JSON.stringify(diagnostic), contentType: "application/json" })
+}
+
 test("Given an editor with unreachable peers, when leaving and removing the local copy, then leave immediately and report the signed departure after reload to a returning owner", async ({ browser, page: editor }) => {
   test.setTimeout(120_000)
   const ownerContext = await browser.newContext()
@@ -137,19 +148,13 @@ test("Given an editor with unreachable peers, when leaving and removing the loca
     await editor.reload()
     await expect(editor.getByRole("heading", { name: "TINCANBAN // Obsolete shared board", exact: true })).toBeVisible()
     expect((await profile(editor)).device.deviceId).toBe(editorProfile.device.deviceId)
+  } catch (error) {
+    for (const [name, page] of [["owner", owner], ["editor", editor], ["observer", observer]] as const) {
+      await attachPeerDiagnostics(name, page)
+    }
+    throw error
   } finally {
     await editor.context().setOffline(false)
-    if (test.info().status !== test.info().expectedStatus) {
-      for (const [name, page] of [["owner", owner], ["editor", editor]] as const) {
-        const diagnostic = await page.evaluate(async () => {
-          const { meshTraceSnapshot } = await import("/src/sync/meshTrace.ts")
-          const { peerStore } = await import("/src/sync/peerStore.ts")
-          return { trace: meshTraceSnapshot(), peers: (await peerStore.listPeers()).map(({ workspaceId, deviceId, endpoint, revokedAt }) =>
-            ({ workspaceId, deviceId, endpoint, revokedAt })) }
-        }).catch(error => ({ error: String(error) }))
-        await test.info().attach(`${name}-mesh`, { body: JSON.stringify(diagnostic), contentType: "application/json" })
-      }
-    }
     await observerContext.close()
     await ownerContext.close()
   }
@@ -631,6 +636,10 @@ test.describe("Scoped Sync Outer Scenarios", () => {
       await item.getByLabel("Title *").fill("After one-sided reload")
       await item.getByRole("button", { name: "Save item" }).click()
       await expect(secondPage.getByRole("button", { name: "Open After one-sided reload" })).toBeVisible({ timeout: 30_000 })
+    } catch (error) {
+      await attachPeerDiagnostics("first device", page)
+      await attachPeerDiagnostics("second device", secondPage)
+      throw error
     } finally {
       await secondContext.close()
     }

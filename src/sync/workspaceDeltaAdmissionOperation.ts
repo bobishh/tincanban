@@ -2,6 +2,7 @@ import * as Automerge from "@automerge/automerge/slim"
 import { canonicalizeJson, type LocalProfile } from "../domain/identity"
 import type { WorkspaceDocumentV2 } from "../domain/model"
 import { receivedHistoryBasisIdentity } from "../product-replica/receivedHistoryBasisIdentity"
+import { bindIncomingPacketDeltaBasis } from "../stateIncomingPacketCache"
 import { WorkspaceIdentityStorage } from "../storage"
 import { WorkspaceRevisionConflict, type WorkspaceRevisionBasis } from "../storageCommitSupport"
 import { readWorkspaceBasisSnapshot } from "../storageJournal"
@@ -27,7 +28,7 @@ export type StoredDeltaAdmissionRequest = { kind: "stored-delta-admission"; work
   heads?: string[]; profile?: AdmissionProfile; knownBasis: boolean; repair: boolean; guard: MessagePort }
 export type StoredRetainedDeltaBaseRequest = { kind: "stored-retained-delta-base"; workspaceId: string; revision: string | null;
   frontier: WorkspaceDeltaFrontier | null; heads: string[]; credentialFingerprint: string }
-export type StoredDeltaAdmissionResult = { frontier: WorkspaceDeltaFrontier; installed: boolean } | null
+export type StoredDeltaAdmissionResult = WorkspaceDeltaFrontier | null
 
 export async function checkStoredDeltaAdmission(request: StoredDeltaAdmissionRequest): Promise<StoredDeltaAdmissionResult> {
   const { workspaceId, basis } = request
@@ -78,13 +79,14 @@ async function checkLoadedDeltaAdmission(storage: DeltaAdmissionStorage, request
   if (basis.frontier) {
     const frontier = await validateSavedDeltaAdmission(doc, history, basis.frontier, knownBasis, profile)
     await assertDeltaBasis(storage, workspaceId, basis)
-    return frontier ? { frontier, installed: false } : null
+    return frontier ?? null
   }
   if (!repair) return null
   const prepared = await prepareDeltaBasis(doc, history, profile)
   if (!prepared) return null
   await storage.installPreparedDeltaBasis(basis.revision, prepared, doc, guard)
-  return { frontier: prepared.frontier, installed: true }
+  bindIncomingPacketDeltaBasis(workspaceId, basis.revision, prepared.frontier)
+  return prepared.frontier
 }
 
 export async function validateSavedDeltaAdmission(doc: Document, history: AdmissionHistory, frontier: WorkspaceDeltaFrontier,

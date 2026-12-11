@@ -2,11 +2,9 @@ import { effectScope } from "vue"
 import { expect, it, vi } from "vitest"
 import type { WorkspaceSetStore } from "../sync/workspaceSet"
 import type * as Authorization from "../sync/changeAuthorization"
-import type * as Identity from "../domain/identity"
 const mocks = vi.hoisted(() => ({ readBaseline: vi.fn(), withDoc: vi.fn(), readSummary: vi.fn(), exportBytes: vi.fn(), exportRoot: vi.fn(),
-  bootstrap: vi.fn(), readAccess: vi.fn(), workspaceOwner: undefined as ((id: string) => Promise<string>) | undefined,
+  readOwner: vi.fn(), readAccess: vi.fn(), workspaceOwner: undefined as ((id: string) => Promise<string>) | undefined,
   validateAuthorizedWorkspace: vi.fn(), store: undefined as WorkspaceSetStore | undefined }))
-vi.mock("../domain/identity", async original => ({ ...await original<typeof Identity>(), bootstrapIdentity: mocks.bootstrap }))
 vi.mock("../sync/workspaceDocumentWorkerClient", () => ({ readStoredWorkspaceAccess: mocks.readAccess }))
 vi.mock("../sync/changeAuthorization", async original => ({ ...await original<typeof Authorization>(),
   exportAuthorizationBundle: mocks.exportBytes, exportDocumentAuthorizationBundle: mocks.exportRoot,
@@ -26,7 +24,7 @@ vi.mock("../state", async () => {
   const { ref } = await import("vue")
   return { useTincanban: () => ({ ready: ref(false), activeWorkspace: { id: "board" }, docVersion: ref(0),
     availableWorkspaces: ref([]), getCurrentProfile: () => null, withWorkspaceDoc: mocks.withDoc, readWorkspaceSummary: mocks.readSummary,
-    validateAuthorizedWorkspace: mocks.validateAuthorizedWorkspace,
+    validateAuthorizedWorkspace: mocks.validateAuthorizedWorkspace, readWorkspaceOwner: mocks.readOwner,
     subscribeLocalChanges: () => () => {} }) }
 })
 
@@ -68,20 +66,18 @@ it("Given a generic byte-only export caller, when no scope ID is supplied, then 
   } finally { scope.stop() }
 })
 
-it("Given a failed owner lookup during peer synchronization, when the caller retries, then return the verified owner from the worker", async () => {
+it("Given a failed owner lookup during peer synchronization, when the caller retries, then read the current owner without checking the full board role", async () => {
   const scope = effectScope()
-  const profile = { identity: { personId: "person" }, device: { deviceId: "device" }, certificate: {} }
-  mocks.bootstrap.mockResolvedValue(profile)
   mocks.withDoc.mockClear()
   mocks.withDoc.mockRejectedValue(new Error("Owner lookup opened the document on the window"))
-  mocks.readAccess.mockReset()
-  mocks.readAccess.mockRejectedValueOnce(new Error("Workspace document worker stopped"))
-    .mockResolvedValueOnce({ role: "editor", ownerPersonId: "current-owner" })
+  mocks.readAccess.mockReset().mockRejectedValue(new Error("Owner lookup checked the full board role"))
+  mocks.readOwner.mockReset().mockRejectedValueOnce(new Error("Workspace owner unavailable")).mockResolvedValueOnce("current-owner")
   try {
     scope.run(() => useAppCore())
-    await expect(mocks.workspaceOwner!("board")).rejects.toThrow("Workspace document worker stopped")
+    await expect(mocks.workspaceOwner!("board")).rejects.toThrow("Workspace owner unavailable")
     await expect(mocks.workspaceOwner!("board")).resolves.toBe("current-owner")
-    expect(mocks.readAccess.mock.calls).toEqual([["board", profile], ["board", profile]])
+    expect(mocks.readOwner.mock.calls).toEqual([["board"], ["board"]])
+    expect(mocks.readAccess).not.toHaveBeenCalled()
     expect(mocks.withDoc).not.toHaveBeenCalled()
   } finally { scope.stop() }
 })

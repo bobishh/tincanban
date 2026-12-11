@@ -4,10 +4,15 @@ import { assertWorkspaceNotDeparting } from "./storageWorkspaceDeparture"
 import { workspaceWritesBlocked } from "./sync/changeAuthorization"
 import { peerStore } from "./sync/peerStore"
 
-export function assertWorkspaceAdmissionReady(workspaceId: string): void {
-  if (stateRuntime.workspaceAdmissionChecks.has(workspaceId)) {
-    throw new Error("Saved board is still being checked. Try again when checks finish.")
+export class WorkspaceAdmissionInProgress extends Error {
+  constructor(readonly checking: Promise<void>) {
+    super("Saved board is still being checked. Try again when checks finish.")
   }
+}
+
+export function assertWorkspaceAdmissionReady(workspaceId: string): void {
+  const checking = stateRuntime.workspaceAdmissionChecks.get(workspaceId)
+  if (checking) throw new WorkspaceAdmissionInProgress(checking)
 }
 
 export function checkWorkspaceCommandAdmission(workspaceId: string, profile: LocalProfile, followsSelection: boolean): void | Promise<void> {

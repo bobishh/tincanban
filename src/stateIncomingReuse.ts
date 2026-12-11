@@ -10,7 +10,8 @@ type Context = Awaited<ReturnType<typeof localWorkspaceAdmissionAuthority>>
 const maximumBytes = 32 * 1024 * 1024
 
 /** Only successfully committed, privately copied packets can authorize a no-op. */
-export async function reuseIncomingPacket(id: string, packet: IncomingPacket, transaction: WorkspaceTransactionContext, profile?: LocalProfile) {
+export async function reuseIncomingPacket(id: string, packet: IncomingPacket, transaction: WorkspaceTransactionContext,
+  profile?: Pick<LocalProfile, "identity" | "certificate">) {
   const entry = recentIncomingPackets.get(id)
   if (!entry || entry.policy !== admissionPolicy() || entry.baselineId !== transaction.capturedBaselineId ||
       entry.bytes.length !== packet.bytes.length) return false
@@ -36,16 +37,17 @@ export function copyIncomingPacket(bytes: Uint8Array, authorization: unknown): I
   return { bytes: bytes.slice(), authorization: structuredClone(authorization) }
 }
 
-export type IncomingPacketBinding = Omit<IncomingPacketEntry, keyof IncomingPacket>
+type IncomingPacketBinding = Omit<IncomingPacketEntry, keyof IncomingPacket>
 
 export async function rememberIncomingPacket(packet: IncomingPacket, doc: IncomingPacketBinding["root"], storage: WorkspaceStorage,
-  credentialFingerprint: string, profile?: LocalProfile, admission?: VerifiedIncomingAdmission, baselineId?: string | null,
+  credentialFingerprint: string, profile?: Pick<LocalProfile, "identity" | "certificate">,
+  admission?: VerifiedIncomingAdmission, baselineId?: string | null,
   boundRevision?: string) {
   const binding = await incomingPacketBinding(packet, doc, storage, credentialFingerprint, profile, admission, baselineId, boundRevision)
   if (binding) rememberIncomingPacketBinding(packet, binding)
 }
 
-export async function incomingPacketBinding(packet: IncomingPacket, doc: Pick<WorkspaceDocumentV2, "id" | "ownerPersonId">,
+async function incomingPacketBinding(packet: IncomingPacket, doc: Pick<WorkspaceDocumentV2, "id" | "ownerPersonId">,
   storage: WorkspaceStorage, credentialFingerprint: string, profile?: Pick<LocalProfile, "identity" | "certificate">,
   admission?: VerifiedIncomingAdmission, baselineId?: string | null, boundRevision?: string): Promise<IncomingPacketBinding | undefined> {
   let context: Context
@@ -70,7 +72,7 @@ export async function incomingPacketBinding(packet: IncomingPacket, doc: Pick<Wo
     authority: context.fingerprint, revision, generation, baselineId: baselineId ?? null, weight }
 }
 
-export function rememberIncomingPacketBinding(packet: IncomingPacket, binding: IncomingPacketBinding) {
+function rememberIncomingPacketBinding(packet: IncomingPacket, binding: IncomingPacketBinding) {
   recentIncomingPackets.delete(binding.root.id)
   recentIncomingPackets.set(binding.root.id, { ...packet, ...binding })
   while (recentIncomingPackets.size > 8 || [...recentIncomingPackets.values()].reduce((sum, entry) => sum + entry.weight, 0) > maximumBytes)

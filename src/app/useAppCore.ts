@@ -1,7 +1,6 @@
 import { computed, onScopeDispose, ref, watch } from "vue"
 import { exportAuthorizationBundle, exportDocumentAuthorizationBundle } from "../sync/changeAuthorization"
 import { canWorkspace, type WorkspaceRole } from "../domain/permissions"
-import { bootstrapIdentity } from "../domain/identity"
 import { useTincanban } from "../state"
 import { type Column, type Item } from "../domain/model"
 import { configureChat, exportChat, receiveChat, subscribeChat } from "../chat/service"
@@ -148,7 +147,11 @@ function useAppCollaboration(tincanban: ReturnType<typeof useTincanban>, ui: Ret
     origin: () => window.location.origin,
     availableWorkspaces: tincanban.availableWorkspaces,
     activeWorkspaceId: () => tincanban.activeWorkspace.id || "default",
-    workspaceOwner: id => timedWorkspaceStoreStage("owner-check", id, () => resolveWorkspaceOwner(id)),
+    workspaceOwner: id => timedWorkspaceStoreStage("owner-check", id, async () => {
+      const owner = await tincanban.readWorkspaceOwner(id)
+      if (!owner) throw new WorkspaceUnavailableError()
+      return owner
+    }),
   })
   const policy = useWorkspacePolicy(tincanban, ui, sync)
   const blindReplication = useBlindReplication(tincanban)
@@ -203,13 +206,6 @@ async function timedWorkspaceStoreStage<T>(stage: string, workspaceId: string, o
       stage, workspaceId: workspaceId, elapsedMs,
     }, "warn")
   }
-}
-
-async function resolveWorkspaceOwner(id: string) {
-  const { readStoredWorkspaceAccess } = await import("../sync/workspaceDocumentWorkerClient")
-  const access = await readStoredWorkspaceAccess(id, await bootstrapIdentity("My Device"))
-  if (!access) throw new WorkspaceUnavailableError()
-  return access.ownerPersonId
 }
 
 async function readPeerWorkspaceAuthorization(app: ReturnType<typeof useTincanban>, bytes: Uint8Array, id?: string) {

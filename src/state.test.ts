@@ -481,6 +481,46 @@ describe("Repository-backed state and projections (Requirement 1.8)", () => {
     }
   })
 
+  it.each([false, true])("Given browser save started before reclassification, when the check overlaps the write and board switch is %s, then retry only on the same board", async switchBoard => {
+    const app = useTincanban()
+    const workspaceId = app.activeWorkspace.id
+    const other = await app.createWorkspaceAsync("Another workspace", "blank")
+    await app.switchWorkspace(workspaceId)
+    const check = Promise.withResolvers<void>()
+    const blocked = Promise.withResolvers<void>()
+    const client = await import("./sync/workspaceDocumentWorkerClient")
+    const write = vi.spyOn(client, "executeWorkspaceCommandInWorker")
+      .mockImplementationOnce(async (_request, guard) => {
+        await guard(false)
+        void causalAdmission.trackWorkspaceAdmission(workspaceId, check.promise)
+        try { await guard(true) }
+        finally { blocked.resolve() }
+        throw new Error("Expected the in-flight write to be fenced")
+      })
+      .mockImplementationOnce(async (_request, guard) => ({
+        heads: (await guard(true))!, revision: await defaultStorage.readWorkspaceRevision(workspaceId),
+      }))
+    const { persistBrowserCommand } = await import("./stateBrowserCommand")
+    const saving = persistBrowserCommand(workspaceId, { command: { kind: "renameWorkspace", title: "Save through check" } },
+      app.getCurrentProfile()!, defaultStorage, { publish: vi.fn(), reconcile: vi.fn(), notify: vi.fn() }, true)
+    void saving.catch(() => {})
+    try {
+      await blocked.promise
+      if (switchBoard) await app.switchWorkspace(other.id)
+      expect(write).toHaveBeenCalledOnce()
+      check.resolve()
+
+      if (switchBoard) {
+        await expect(saving).rejects.toThrow("Workspace or Identity changed")
+        expect(write).toHaveBeenCalledOnce()
+      } else {
+        await expect(saving).resolves.toBeUndefined()
+        expect(write).toHaveBeenCalledTimes(2)
+        expect(write.mock.calls[1][0].transactionId).toBe(write.mock.calls[0][0].transactionId)
+      }
+    } finally { check.resolve(); write.mockRestore() }
+  })
+
   it("rejects an invalid configured workspace before durable or active-state changes", async () => {
     const tincanban = useTincanban()
     const activeId = tincanban.activeWorkspace.id

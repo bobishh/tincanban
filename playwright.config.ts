@@ -1,6 +1,7 @@
 import { defineConfig } from "@playwright/test"
 
 const port = Number(process.env.TINCANBAN_E2E_PORT ?? 4244)
+const server = process.env.TINCANBAN_E2E_PREVIEW === "1" ? "preview" : "dev"
 
 const identitySpecs = ["**/identity-profile-signin.spec.ts", "**/identity-rusty-connection.spec.ts", "**/identity-browser-signin.spec.ts", "**/enrollment-identity-reconnect.spec.ts", "**/identity-phone-board-discovery.spec.ts", "**/identity-onboarding.spec.ts", "**/identity-board-restore.spec.ts"]
 
@@ -58,7 +59,7 @@ export default defineConfig({
   ],
   use: { baseURL: `http://127.0.0.1:${port}`, trace: "retain-on-failure" },
   webServer: {
-    command: `npm run dev -- --host 127.0.0.1 --port ${port}`,
+    command: `npm run ${server} -- --host 127.0.0.1 --port ${port}`,
     port,
     reuseExistingServer: false,
     // Tests intercept diagnostic intake; never depend on a developer's .env

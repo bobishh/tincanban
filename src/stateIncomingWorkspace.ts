@@ -4,7 +4,7 @@ import { assertWorkspaceCapability } from "./domain/permissions"
 import { validateWorkspaceDoc, type WorkspaceDocumentV2 } from "./domain/model"
 import { receivedHistoryBasisIdentity } from "./product-replica/receivedHistoryBasisIdentity"
 import { stateRuntime } from "./stateContext"
-import { recentIncomingPackets, type IncomingPacket } from "./stateIncomingPacketCache"
+import type { IncomingPacket } from "./stateIncomingPacketCache"
 import { publishCommittedWorkspace, refreshAvailableWorkspaces, refreshCausalReview } from "./statePersistence"
 import { addWorkspaceToPersonalRoot, requireProfile, switchWorkspace } from "./stateWorkspaceActions"
 import { checkStorageFailureHook, defaultStorage, type WorkspaceStorage } from "./storage"
@@ -98,16 +98,9 @@ async function commitIncomingWorkspaceInBrowser(id: string, packet: IncomingPack
   receivedBasis?: ReceivedWorkspaceBasis, ensureCurrent?: () => Promise<void>): Promise<ReceivedWorkspaceCommit> {
   const started = performance.now()
   const profile = stateRuntime.currentProfile
-  const incoming = await loadIncomingReuse()
-  if (!receivedBasis && recentIncomingPackets.has(id) && await storage.withWorkspaceTransaction(id,
-    transaction => incoming.reuseIncomingPacket(id, packet, transaction, profile ?? undefined))) {
-    await ensureCurrent?.()
-    return { phase: "committed" }
-  }
   const basis = receivedBasis && incomingWorkerBasis(id, receivedBasis, profile ?? undefined)
   const { commitIncomingWorkspaceInWorker } = await import("./sync/workspaceDocumentWorkerClient")
-  const captured = incoming.copyIncomingPacket(packet.bytes, packet.authorization)
-  const result = await commitIncomingWorkspaceInWorker({ workspaceId: id, packet: captured, basis,
+  const result = await commitIncomingWorkspaceInWorker({ workspaceId: id, packet, basis,
     profile: profile ? { identity: profile.identity, certificate: profile.certificate } : undefined }, async writing => {
     await ensureCurrent?.()
     if (stateRuntime.currentProfile !== profile) throw new Error("Identity changed during workspace admission")
@@ -117,11 +110,11 @@ async function commitIncomingWorkspaceInBrowser(id: string, packet: IncomingPack
   })
   if (result.phase === "unadmitted") return { phase: "unadmitted",
     cause: result.boundaryPending ? new WorkspaceBoundaryPendingError() : new Error(result.error) }
-  if (stateRuntime.currentProfile === profile && (result.binding || result.projection)) {
+  const projection = result.projection
+  if (stateRuntime.currentProfile === profile && projection) {
     await storage.withWorkspaceTransaction(id, async transaction => {
       if (transaction.capturedRevision !== result.revision || stateRuntime.currentProfile !== profile) return
-      if (result.binding) incoming.rememberIncomingPacketBinding(captured, result.binding)
-      if (result.projection) await publishIncomingProjection(id, result.projection, storage)
+      await publishIncomingProjection(id, projection, storage)
     })
   }
   meshTrace("workspace.sync.profile", { workspaceId: id, elapsedMs: Math.round(performance.now() - started) })
@@ -156,8 +149,8 @@ function traceNewRemoteChanges(id: string, heads: string[], hashes: string[]) {
 export async function validateAuthorizedWorkspace(id: string, bytes: Uint8Array, authorization: unknown,
   storage = defaultStorage, receivedBasis?: ReceivedWorkspaceBasis): Promise<void> {
   const profile = stateRuntime.currentProfile ?? undefined
-  const { reuseIncomingPacket } = await loadIncomingReuse()
   if (typeof window === "undefined") {
+    const { reuseIncomingPacket } = await loadIncomingReuse()
     if (receivedBasis instanceof PeerHistoryReceiveTicket) throw new WorkspaceBoundaryPendingError()
     const { prepareAuthorizedWorkspace, releaseAdmissionDocuments } = await import("./sync/workspaceIncomingAdmission")
     await storage.withWorkspaceTransaction(id, async transaction => {
@@ -167,8 +160,6 @@ export async function validateAuthorizedWorkspace(id: string, bytes: Uint8Array,
     })
     return
   }
-  if (!receivedBasis && recentIncomingPackets.has(id) && await storage.withWorkspaceTransaction(id,
-    transaction => reuseIncomingPacket(id, { bytes, authorization }, transaction, profile))) return
   const { preflightIncomingWorkspaceInWorker } = await import("./sync/workspaceDocumentWorkerClient")
   const basis = receivedBasis && incomingWorkerBasis(id, receivedBasis, profile)
   await preflightIncomingWorkspaceInWorker(id, bytes, authorization,

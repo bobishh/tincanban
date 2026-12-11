@@ -49,8 +49,9 @@ test.describe("Rusty-only archived history", () => {
         if (request.method() === "GET" && url.pathname.endsWith("/authority/status")) scopeChecks++
       })
       await addJobSearchLead(page, "Rusty history card")
-      await archiveFixtureRole(page, "Engineer", "Second version")
-      await archiveFixtureRole(page, "Second version", "Latest version")
+      const fixture = { workspaceId: board.workspaceId, origin: rusty.origin }
+      await archiveFixtureRole(page, fixture, "Engineer", "Second version")
+      await archiveFixtureRole(page, fixture, "Second version", "Latest version")
       await expect.poll(() => historyFixtureGenerations(page, board.workspaceId, rusty.origin, true), { timeout: 90_000 }).toBe(2)
       expect(archiveUploads).toBeGreaterThan(20)
       expect(scopeChecks).toBeLessThan(archiveUploads)
@@ -156,14 +157,27 @@ async function historyFixtureGenerations(page: Page, workspaceId: string, origin
   }, { workspaceId, origin, requireUpload })
 }
 
-async function archiveFixtureRole(page: Page, from: string, to: string) {
+async function archiveFixtureRole(page: Page, fixture: { workspaceId: string; origin: string }, from: string, to: string) {
   await page.getByRole("button", { name: `Open Rusty history card — ${from}`, exact: true }).click()
   const detail = page.getByRole("dialog", { name: "Item overview", exact: true })
   await detail.getByRole("button", { name: "Edit", exact: true }).click()
   const edit = page.getByRole("dialog", { name: "Edit item", exact: true })
   await edit.getByLabel("Role *").fill(to)
   await edit.getByRole("button", { name: "Save changes", exact: true }).click()
+  await expect(edit).toBeHidden()
   await detail.getByRole("button", { name: "Close detail", exact: true }).click()
+  await expect(page.getByRole("button", { name: `Open Rusty history card — ${to}`, exact: true })).toBeVisible()
+  await expect.poll(() => page.evaluate(async ({ workspaceId, origin }) => {
+    const { useTincanban } = await import("/src/test/stateFixture.ts")
+    const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
+    const { createWorkspaceMirrorReplica } = await import("/src/sync/workspaceMirrorReplica.ts")
+    const app = useTincanban()
+    const config = (await getReplicaConfigurations(app.getCurrentProfile()!.identity.personId))
+      .find(candidate => candidate.workspaceId === workspaceId && candidate.origin === origin)
+    if (!config) throw new Error("Missing Rusty connection for archive fixture")
+    const mirror = await createWorkspaceMirrorReplica(app, config, () => {})
+    return mirror.sync()
+  }, fixture), { timeout: 30_000 }).toBe(true)
   await page.getByRole("button", { name: "Settings", exact: true }).click()
   const settings = page.getByRole("dialog", { name: "Settings", exact: true })
   await settings.getByRole("tab", { name: "Workspace", exact: true }).click()

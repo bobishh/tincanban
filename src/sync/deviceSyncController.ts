@@ -196,7 +196,7 @@ export class DeviceSyncController {
     const mesh = this.durableMesh
     if (!mesh || (intent && !intent.workspaceId)) return
     const task = Promise.all([
-      this.workspacePeers?.publish(intent?.workspaceId),
+      mesh.publishJournalWorkspace(intent?.workspaceId),
       intent ? mesh.publishWorkspace(intent.workspaceId, intent.changed) : mesh.publishAll(),
     ])
     void task.catch(error => { this.state.meshDiagnostic.value = userMessage(error, "Board delivery failed") })

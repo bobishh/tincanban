@@ -25,9 +25,18 @@ test("Given a committed peer snapshot and an unsaved card, when duplicate prefli
     const app = (await import("/src/test/stateFixture.ts")).useTincanban()
     const { clearMeshTrace } = await import("/src/sync/meshTrace.ts")
     clearMeshTrace()
+    const packet = (window as unknown as { quietPacket: { id: string; bytes: Uint8Array; authorization: unknown } }).quietPacket
+    const get = IDBObjectStore.prototype.get
     const state = { stopped: false, repeats: 0, errors: [] as string[], paints: [] as number[], events: [] as number[],
+      mainThreadCheckpointReads: 0, restoreCheckpointRead: () => { IDBObjectStore.prototype.get = get },
       eventDetails: [] as Array<{ name: string; startTime: number; duration: number; processingStart: number; processingEnd: number }>,
       version: app.docVersion.value, finished: Promise.resolve() }
+    IDBObjectStore.prototype.get = function(query) {
+      if (this.transaction.db.name === "tincanban-workspace-state" && this.name === "revisions" && query === packet.id) {
+        state.mainThreadCheckpointReads++
+      }
+      return get.call(this, query)
+    }
     const observer = new PerformanceObserver(list => {
       for (const entry of list.getEntries() as PerformanceEventTiming[]) {
         if (entry.interactionId && ["keydown", "keyup"].includes(entry.name)) {
@@ -42,7 +51,6 @@ test("Given a committed peer snapshot and an unsaved card, when duplicate prefli
       const started = performance.now()
       requestAnimationFrame(() => requestAnimationFrame(() => state.paints.push(performance.now() - started)))
     })
-    const packet = (window as unknown as { quietPacket: { id: string; bytes: Uint8Array; authorization: unknown } }).quietPacket
     state.finished = (async () => {
       while (!state.stopped) {
         try {
@@ -61,12 +69,15 @@ test("Given a committed peer snapshot and an unsaved card, when duplicate prefli
   const measured = await page.evaluate(async () => {
     const app = (await import("/src/test/stateFixture.ts")).useTincanban()
     const { meshTraceSnapshot } = await import("/src/sync/meshTrace.ts")
-    const state = (window as unknown as { quietReceive: { stopped: boolean; repeats: number; errors: string[]; paints: number[]; events: number[]; version: number; eventDetails: unknown[]; finished: Promise<void> } }).quietReceive
+    const state = (window as unknown as { quietReceive: { stopped: boolean; repeats: number; errors: string[]; paints: number[]; events: number[];
+      version: number; eventDetails: unknown[]; finished: Promise<void>; mainThreadCheckpointReads: number; restoreCheckpointRead(): void } }).quietReceive
     state.stopped = true
     await state.finished
+    state.restoreCheckpointRead()
     await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
     ;(window as unknown as { quietObserver: PerformanceObserver }).quietObserver.disconnect()
     return { repeats: state.repeats, errors: state.errors, paints: state.paints, events: state.events, eventDetails: state.eventDetails,
+      mainThreadCheckpointReads: state.mainThreadCheckpointReads,
       unchangedVersion: state.version === app.docVersion.value,
       admissionRuns: meshTraceSnapshot().filter(event => event.event === "workspace.admission.started").length }
   })
@@ -75,6 +86,7 @@ test("Given a committed peer snapshot and an unsaved card, when duplicate prefli
   expect(measured.errors).toEqual([])
   expect(measured.repeats).toBeGreaterThan(5)
   expect(measured.admissionRuns).toBe(0)
+  expect(measured.mainThreadCheckpointReads).toBe(0)
   expect(measured.unchangedVersion).toBe(true)
   expect(measured.paints).toHaveLength(text.length)
   expect(Math.max(...measured.paints)).toBeLessThan(200)

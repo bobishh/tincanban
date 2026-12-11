@@ -2,7 +2,7 @@ import * as Automerge from "@automerge/automerge/slim"
 import { requestWorkspaceCommitGuard } from "./workspaceCommitGuard"
 import { validateWorkspaceDoc, type WorkspaceDocumentV2 } from "../domain/model"
 import { receivedHistoryBasisIdentity } from "../product-replica/receivedHistoryBasisIdentity"
-import { incomingPacketBinding, type IncomingPacketBinding } from "../stateIncomingReuse"
+import { rememberIncomingPacket } from "../stateIncomingReuse"
 import type { VerifiedIncomingAdmission } from "../stateIncomingReuseEquality"
 import type { WorkspaceTransactionContext } from "../storage"
 import { WorkspaceBoundaryPendingError, WorkspaceDocumentRejectedError } from "../workspaceAvailability"
@@ -23,7 +23,7 @@ export type IncomingWorkspaceCommitRequest = Omit<IncomingWorkspacePreflight, "k
 type IncomingProjection = { heads: string[]; hashes: string[]; editor?: WorkspaceEditorUpdate }
 export type IncomingWorkspaceCommitResult =
   | { phase: "unadmitted"; error: string; boundaryPending: boolean }
-  | { phase: "committed"; revision: string | null; binding?: IncomingPacketBinding; projection?: IncomingProjection }
+  | { phase: "committed"; revision: string | null; projection?: IncomingProjection }
 
 type CommitDocument = Automerge.Doc<WorkspaceDocumentV2>
 type CommittedWorkspace = { doc: CommitDocument; credentialFingerprint: string; replay: VerifiedIncomingAdmission;
@@ -116,15 +116,19 @@ export async function commitStoredIncomingWorkspace(request: IncomingWorkspaceCo
   try {
     return await withStoredIncomingWorkspace(request, async (prepared, storage, transaction) => {
       admitted = true
+      if (!prepared) {
+        await requestWorkspaceCommitGuard(request.guard, false)
+        return { phase: "committed", revision: transaction.capturedRevision }
+      }
       let activeHeads: string[] | null = null
       let result: IncomingWorkspaceCommitResult = { phase: "committed", revision: null }
       await persistPreparedIncomingWorkspace(prepared, transaction, async writing => {
         activeHeads = await requestWorkspaceCommitGuard(request.guard, writing)
       }, async committed => {
         const revision = await storage.readWorkspaceRevision(request.workspaceId) ?? null
-        const binding = await incomingPacketBinding(request.packet, committed.doc, storage, committed.credentialFingerprint,
+        await rememberIncomingPacket(request.packet, committed.doc, storage, committed.credentialFingerprint,
           request.profile, committed.replay, transaction.capturedBaselineId, committed.priorRevision ?? revision ?? undefined).catch(() => undefined)
-        result = { phase: "committed", revision, binding, projection: committedProjection(committed, activeHeads, revision ?? undefined) }
+        result = { phase: "committed", revision, projection: committedProjection(committed, activeHeads, revision ?? undefined) }
       }, request.profile)
       return result
     })

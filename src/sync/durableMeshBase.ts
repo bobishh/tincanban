@@ -109,7 +109,7 @@ export type SessionEntry = {
 
 export type DurableMeshOptions = {
   transport: SyncTransport
-  workspacePeers?: Pick<WorkspacePeerHost, "attach" | "accept" | "flushPeer" | "persistBlob" | "stop">
+  workspacePeers?: Pick<WorkspacePeerHost, "attach" | "accept" | "has" | "publish" | "flushPeer" | "persistBlob" | "stop">
   workspaceStore: WorkspaceSetStore
   workspace: WorkspaceReplica
   getProfile: () => Promise<LocalProfile>

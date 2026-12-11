@@ -1,6 +1,5 @@
 import { expect, test } from "./support/coverage"
 import { launchRelayPhone } from "./support/irohRelay"
-import { ensureJobSearchWorkspace } from "./support/workspaces"
 
 test("Given an enrolled mobile owner device with large history, when desktop photo changes while mobile is closed, then cold reopening receives the photo without another upload", async ({ page, playwright }, info) => {
   test.setTimeout(120_000)
@@ -11,13 +10,25 @@ test("Given an enrolled mobile owner device with large history, when desktop pho
   const phone = await context.newPage()
   info.annotations.push({ type: "mobile-browser", description: name })
   try {
+    await Promise.all([page, phone].map(device =>
+      device.route("**/v1/{logs,traces}", route => route.fulfill({ json: {} }))))
     await page.goto("/")
-    await ensureJobSearchWorkspace(page)
-    await page.evaluate(async () => {
-      const app = (await import("/src/test/stateFixture.ts")).useTincanban()
-      const column = Object.values(app.getActiveDoc()!.entities).find(entity => entity.kind === "column" && entity.title === "Lead")!
-      await app.executeCommandAsync({ kind: "createItem", parentId: column.id, title: "Mobile profile history", body: "Description line.\n".repeat(18400) })
+    await page.getByRole("button", { name: "Open workspaces" }).click()
+    await page.getByRole("button", { name: "New workspace" }).click()
+    const workspace = page.getByRole("dialog", { name: "Create workspace" })
+    await workspace.getByLabel("Title", { exact: true }).fill("Mobile profile board")
+    await workspace.getByRole("button", { name: "Create", exact: true }).click()
+    await page.getByRole("button", { name: "Add item to To do", exact: true }).click()
+    const item = page.getByRole("dialog", { name: "Item details" })
+    await item.getByLabel("Title *", { exact: true }).fill("Mobile profile history")
+    await item.getByPlaceholder("Description or notes...").evaluate(element => {
+      const body = element as HTMLTextAreaElement
+      body.value = "Description line.\n".repeat(18400)
+      body.dispatchEvent(new Event("input", { bubbles: true }))
     })
+    await item.getByRole("button", { name: "Save item", exact: true }).click()
+    await expect(item).toBeHidden({ timeout: 30_000 })
+    await expect(page.getByRole("button", { name: "Open Mobile profile history", exact: true })).toBeVisible()
     await page.getByRole("button", { name: "Sync", exact: true }).click()
     const host = page.getByRole("dialog", { name: "Device sync" })
     await host.getByRole("button", { name: "Add someone", exact: true }).click()
@@ -28,8 +39,11 @@ test("Given an enrolled mobile owner device with large history, when desktop pho
     await join.getByRole("button", { name: "Add this device", exact: true }).waitFor({ state: "visible" })
     if (await replace.count()) await replace.check()
     await join.getByRole("button", { name: "Add this device", exact: true }).click()
+    await expect(join.getByText("Waiting for approval", { exact: true })).toBeVisible()
     await host.getByRole("button", { name: "Approve device", exact: true }).click()
-    await expect(join.getByText("Device enrolled", { exact: true })).toBeVisible({ timeout: 30_000 })
+    const enrolled = join.getByText("Device enrolled", { exact: true })
+    await expect(enrolled.or(join.getByRole("alert"))).toBeVisible({ timeout: 30_000 })
+    await expect(enrolled).toBeVisible()
     await join.getByRole("button", { name: "Close", exact: true }).click()
     await host.getByRole("button", { name: "Close", exact: true }).click()
     await phone.goto("about:blank")

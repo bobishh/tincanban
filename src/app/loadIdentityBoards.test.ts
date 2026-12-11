@@ -362,9 +362,14 @@ it("Given an unavailable catalog and only the untouched starter retained, when p
   } finally { Automerge.free(empty) }
 })
 
-it("Given a stored board arrives while another board's P2P recovery stays pending, when its Rusty pull completes, then open the available board before waiting for that peer", async () => {
+it("Given the last board arrives from Rusty while P2P recovery is pending, when its pull completes, then sign-in finishes without waiting for the peer", async () => {
   const state = app()
   state.availableWorkspaces.value = []
+  const read = state.readWorkspaceDoc.getMockImplementation()!
+  state.readWorkspaceDoc.mockImplementation(async id => {
+    if (!state.availableWorkspaces.value.some(workspace => workspace.id === id)) throw new Error("Board not retained")
+    return read(id)
+  })
   f.workspacePull.mockImplementationOnce(async () => { state.availableWorkspaces.value = [{ id: "job-search" }]; return true })
   let release!: () => void
   const recover = vi.fn(async (_ids: string[], options?: { routesOnly?: boolean }) => {
@@ -374,6 +379,7 @@ it("Given a stored board arrives while another board's P2P recovery stays pendin
   try {
     await vi.waitFor(() => expect(state.switchWorkspace).toHaveBeenCalledWith("job-search"))
     expect(recover).toHaveBeenCalledOnce()
+    await vi.waitFor(() => expect(f.signIn).toHaveBeenCalledWith("boards", "completed", expect.anything()), { timeout: 350 })
   } finally { release(); await loading }
 })
 

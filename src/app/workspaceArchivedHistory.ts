@@ -58,11 +58,22 @@ export async function createWorkspaceArchivedHistorySession(app: ReturnType<type
     await signing.requireCurrent()
     ensureCurrent()
   }
+  // Recheck the full workspace role at each operation boundary. Individual
+  // object reads within that operation need the admitted authority revision.
+  const authorityRevision = await signing.requireCurrent()
+  const guardSource = async () => {
+    ensureCurrent()
+    const stored = await readWorkspaceSigningAuthority(workspaceId)
+    if (stored.invalid || authorityValidationFingerprint(stored.authority) !== authorityRevision) {
+      throw new Error("Workspace signing authority changed")
+    }
+    ensureCurrent()
+  }
   const repository = createReceivedHistoryBaselineRepository(workspaceId, ensureCurrent)
   const activeRead = repository.readActive()
   const backup = createPeerHistoryBackupReader({ workspaceId, personId: profile.identity.personId,
-    activeId: activeRead.then(row => row?.baselineId), ensureCurrent, guard,
-    download: createWorkspaceArchiveDownloader(app, profile, workspaceId, ensureCurrent, guard),
+    activeId: activeRead.then(row => row?.baselineId), ensureCurrent, guard: guardSource,
+    download: createWorkspaceArchiveDownloader(app, profile, workspaceId, ensureCurrent, guardSource),
   })
   const readObject: PeerHistoryRemoteRead = async (target, baselineId, objectId, binding) => {
     if (target !== workspaceId) throw new Error("Archived history belongs to another workspace")
@@ -70,18 +81,18 @@ export async function createWorkspaceArchivedHistorySession(app: ReturnType<type
       const bytes = await backup.readObject(baselineId, objectId, binding)
       if (bytes) return bytes
     } catch (error) { if (!remote) throw error }
-    await guard()
+    await guardSource()
     return remote?.(target, baselineId, objectId, binding)
   }
   const [stored, current, peerSources, active] = await Promise.all([
     repository.readArchiveRecords(),
     readWorkspaceSigningAuthority(workspaceId),
-    workspacePeerHistoryRecoverySources(profile.identity.personId, workspaceId, guard, readObject),
+    workspacePeerHistoryRecoverySources(profile.identity.personId, workspaceId, guardSource, readObject),
     activeRead,
   ])
   const archive: ArchiveSources = stored.length && stored.every(row => row.scopeId === undefined)
     ? { sources: [], download: async () => undefined }
-    : await loadStorageHistory(app, workspaceId, profile, guard, ensureCurrent)
+    : await loadStorageHistory(app, workspaceId, profile, guardSource, ensureCurrent)
   await guard()
   if (current.invalid) throw new Error("Workspace permissions could not be verified")
   const admittedScope = current.authority?.scopeAuthoritySnapshot
@@ -111,7 +122,7 @@ export async function createWorkspaceArchivedHistorySession(app: ReturnType<type
   const first = selectActiveHistoryRoute(availableRoutes.map(route => ({ baselineId: route.envelope.payload.baselineId,
     signedJson: route.source.signedJson, route })), active)
   const sources: HistoryRoute[] = first ? [first] : []
-  const access = createHistoryRouteAccess({ workspaceId, sources, availableRoutes, archive, trustedScopeAuthority, ensureCurrent, guard,
+  const access = createHistoryRouteAccess({ workspaceId, sources, availableRoutes, archive, trustedScopeAuthority, ensureCurrent, guard: guardSource,
     remote, readRemoteBaseline, readRemoteDocument, backup })
   return createHistorySessionApi({ entityId, sources, guard, ...access, onDispose: () => {
     disposed = true
@@ -253,8 +264,8 @@ function createHistorySessionApi(input: { entityId: string; sources: HistoryRout
       while (sourceIndex < sources.length && result.length === 0) {
         const route = sources[sourceIndex]!
         const { page, previousBaselineId } = await worker.list(route.source.id, entityId, after)
-        await guard()
         if (previousBaselineId) await advance(route, previousBaselineId)
+        await guard()
         for (const entry of page.entries) {
           if (entries.has(entry.hash)) continue
           const item: HistoryEntry = { hash: entry.hash, time: entry.time, actor: entry.actor, action: entry.action,

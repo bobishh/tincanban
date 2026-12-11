@@ -89,9 +89,8 @@ async function checkDeltaAdmissionInWorker(transaction: WorkspaceTransactionCont
   ensureSession()
   ensureClaim?.()
   if (!result) return
-  if (result.installed) bindIncomingPacketDeltaBasis(workspaceId, revision, result.frontier)
-  rememberDeltaAdmission(result.frontier)
-  return result.frontier
+  rememberDeltaAdmission(result)
+  return result
 }
 
 /** Open the committed journal under the authority that originally admitted it. */

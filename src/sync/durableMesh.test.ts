@@ -17,7 +17,7 @@ import { mergeSuccessionState, persistScopeAuthoritySnapshot } from "./durableMe
 import { clearMeshTrace, meshTraceSnapshot } from "./meshTrace"
 import { WorkspaceConnectionConflict } from "./identityWorkspaceRouteRecovery"
 import { WorkspaceBoundaryPendingError } from "../workspaceAvailability"
-import type { SyncConnection, SyncNode } from "./transport"
+import { openWorkspaceHandshakeStream, type SyncConnection, type SyncNode } from "./transport"
 import type { WorkspaceMeshCredential, WorkspacePeerRecord } from "./peerStore"
 import type { LocalProfile } from "../domain/identity"
 import type { SessionEntry } from "./durableMeshBase"
@@ -54,6 +54,7 @@ type TestSession = Omit<Partial<SessionEntry>, "connection" | "session"> & {
 }
 type MeshTestHooks = {
   prepareOwnedWorkspaces: (ids: string[], node: SyncNode, profile: LocalProfile) => Promise<WorkspaceMeshCredential[]>
+  announceWorkspaceRoute: (credential: WorkspaceMeshCredential, profile: LocalProfile) => Promise<void>
   installInvitationWorkspace: (workspaceId: string, envelope: object, profile: LocalProfile, grant?: unknown) => Promise<void>
   node?: unknown
   acceptor?: unknown
@@ -722,6 +723,50 @@ describe("DurableMesh peer catalog gossip", () => {
     } finally {
       internal.node = undefined
       await mesh.dispose()
+    }
+  })
+
+  it("Given an established transport whose handshake stream stalls, when the dial deadline passes, then release the route and prefer relay on retry", async () => {
+    const mesh = new DurableMesh({ transport: {} as never, workspace: {} as never, workspaceStore: {} as never,
+      getProfile: async () => ({} as never),
+      store: { getWorkspaceCredential: async () => ({ workspaceId: "workspace", transportSecret: "secret" }),
+        listPeers: async () => [], listWorkspaceCredentials: async () => [], listWorkspaceAuthorities: async () => [] } as never })
+    const internal = meshHooks(mesh) as MeshTestHooks & { openPeerConnection: () => Promise<Partial<SyncConnection>> }
+    const stalled = Promise.withResolvers<never>()
+    const connection = { openStream: vi.fn(() => stalled.promise), close: vi.fn(async () => {}) }
+    internal.node = {}
+    internal.openPeerConnection = async () => connection
+    const peer = { workspaceId: "workspace", deviceId: "remote-device", instanceId: "slot-0" }
+    vi.useFakeTimers()
+    try {
+      const dial = internal.connectPeer(peer, {}, new AbortController().signal, new AbortController().signal)
+      const result = dial.catch(error => error)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(connection.close).toHaveBeenCalledOnce()
+      expect(await result).toMatchObject({ message: "Workspace handshake stream timed out" })
+      expect(internal.reconnectPolicy.mode({ dialRelay: async () => ({}) }, "workspace:remote-device:slot-0")).toBe("relay")
+    } finally {
+      stalled.reject(new MeshNetworkError("Closed stalled stream"))
+      vi.useRealTimers()
+      internal.node = undefined
+      await mesh.dispose()
+    }
+  })
+
+  it("Given an open handshake stream, when the peer never replies, then its response wait expires", async () => {
+    const reply = Promise.withResolvers<never>()
+    const connection = { openStream: async () => ({ read: () => reply.promise }) } as unknown as SyncConnection
+    vi.useFakeTimers()
+    try {
+      const stream = await openWorkspaceHandshakeStream(connection)
+      const result = stream.read().catch(error => error)
+      const settled = vi.fn()
+      void result.then(settled)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(settled).toHaveBeenCalledWith(expect.objectContaining({ message: "Workspace handshake response timed out" }))
+    } finally {
+      reply.reject(new MeshNetworkError("Closed stalled stream"))
+      vi.useRealTimers()
     }
   })
 
@@ -1890,6 +1935,27 @@ describe("DurableMesh peer catalog gossip", () => {
 })
 
 describe("durable runtime cleanup", () => {
+  it("Given a recovered board arrives while the mesh is running, when it publishes, then attach its journal once before delivery", async () => {
+    const profile = await bootstrapIdentity("Owner")
+    const credential = { version: 1, workspaceId: "recovered", ownerPersonId: profile.identity.personId,
+      ownerPublicKey: profile.identity.publicKey, ownerCertificates: [profile.certificate],
+      transportSecret: "mesh-secret", epoch: 1, updatedAt: new Date().toISOString() }
+    const has = vi.fn(() => false), publish = vi.fn(async () => {})
+    const mesh = new DurableMesh({ transport: {} as never, workspace: {} as never,
+      workspaceStore: {} as never, getProfile: async () => profile,
+      workspacePeers: { has, publish } as never,
+      store: { getWorkspaceCredential: async () => credential } as never })
+    const internal = meshHooks(mesh)
+    internal.node = { endpointId: "running" }
+    const announce = vi.fn(async () => { has.mockReturnValue(true) })
+    internal.announceWorkspaceRoute = announce
+
+    await Promise.all([mesh.publishJournalWorkspace("recovered"), mesh.publishJournalWorkspace("recovered")])
+    expect(announce).toHaveBeenCalledExactlyOnceWith(credential, profile)
+    expect(publish.mock.calls).toEqual([["recovered"], ["recovered"]])
+    expect(announce.mock.invocationCallOrder[0]).toBeLessThan(publish.mock.invocationCallOrder[0]!)
+  })
+
   it("Given one unavailable saved connection and another owned board, when the mesh starts automatically, then keep preparing the other board without resetting either connection", async () => {
     const profile = await bootstrapIdentity("Owner")
     const mesh = new DurableMesh({ transport: {} as never, workspace: {} as never,

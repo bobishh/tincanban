@@ -9,7 +9,7 @@ import { defaultProofStore } from "../domain/proofs"
 import { verifyWorkspaceMemberBundle, type WorkspaceMemberBundle } from "./meshRecords"
 import { type WorkspaceMeshCredential, type WorkspacePeerRecord } from "./peerStore"
 import { workspaceAuthorityFingerprint } from "./authorityFingerprint"
-import type { SyncConnection, SyncNode } from "./transport"
+import { openWorkspaceHandshakeStream, type SyncConnection, type SyncNode } from "./transport"
 import { type LiveWorkspaceSync, type PeerHistoryBaselineDescriptor} from "./workspaceSet"
 import { DurableMeshBase, MeshDialCancelled, MeshNodeRestart, CAUSAL_WRITE_ADMISSION_CAPABILITY, uniqueCertificates, ownershipTransfers, successionPolicy, successionVotes, successionClaims, ownerAuthorities, revocations,
   departures, hasLeftWorkspace, deviceRevocations, type MeshSuccessionView, type SessionEntry } from "./durableMeshBase"
@@ -30,6 +30,7 @@ function isCleanConnectionClose(error: unknown): boolean {
 export class DurableMeshSessions extends DurableMeshHandshake {
   private readonly rustyAccessMaintenance = new WeakMap<SyncConnection, ReturnType<typeof participantWorkspaceSession>["maintenance"]>()
   private readonly workspacePublishTasks = new Map<string, Promise<void>>()
+  private readonly journalAttachments = new Map<string, Promise<void>>()
   private readonly dirtyWorkspacePublishes = new Set<string>()
   private readonly dialingDevices = new Set<string>()
   private authorityReadFailure = 0
@@ -234,7 +235,10 @@ export class DurableMeshSessions extends DurableMeshHandshake {
 
   protected async exchangeOutgoingHandshake(connection: SyncConnection, peer: WorkspacePeerRecord,
     credential: WorkspaceMeshCredential, connectionId: string) {
-    return this.outgoingHandshake.exchange(connection, credential, connectionId, peer.deviceId, peer)
+    return this.outgoingHandshake.exchange({
+      remoteEndpointId: connection.remoteEndpointId,
+      openStream: () => openWorkspaceHandshakeStream(connection),
+    }, credential, connectionId, peer.deviceId, peer)
   }
 
   protected async outgoingRequest(credential: WorkspaceMeshCredential, peer: WorkspacePeerRecord) {
@@ -309,7 +313,7 @@ export class DurableMeshSessions extends DurableMeshHandshake {
           }
         }, {
           onOwnershipTransfer: (catalog, guard) => this.receiveOwnershipTransfer(input.workspaceId, input.remotePersonId, catalog, guard),
-          onDepartureDelivery: (delivery, guard) => this.receiveDepartureDelivery(input.workspaceId, input.remotePersonId, delivery, guard),
+          onDepartureDelivery: (delivery, guard) => this.receiveDepartureDelivery(input.workspaceId, input.remotePersonId, input.remoteEndpoint, delivery, guard),
           ownerWorkspaceOfferFrame: input.ownerWorkspaceOfferFrame,
           onOwnerWorkspaceOffer: input.ownerWorkspaceOfferFrame && input.remotePersonId === input.profile.identity.personId
             ? bytes => this.receiveOwnerWorkspaceOffer(bytes, input.remotePersonId,
@@ -392,6 +396,28 @@ export class DurableMeshSessions extends DurableMeshHandshake {
       const networkFailure = this.recordRouteFailure(key, error)
       if (!networkFailure) this.report(`Publish ${entry.deviceId.slice(0, 6)}`, error)
       await entry.evict(failureCause)
+    }
+  }
+
+  async publishJournalWorkspace(workspaceId?: string): Promise<void> {
+    const peers = this.options.workspacePeers
+    const node = this.node
+    if (!peers) return
+    if (node && workspaceId && !peers.has(workspaceId)) {
+      const ready = this.journalAttachments.get(workspaceId) ?? this.attachInstalledJournal(workspaceId, node)
+        .finally(() => { this.journalAttachments.delete(workspaceId) })
+      this.journalAttachments.set(workspaceId, ready)
+      await ready
+    }
+    await peers.publish(workspaceId)
+  }
+
+  private async attachInstalledJournal(workspaceId: string, node: SyncNode) {
+    const credential = await this.store.getWorkspaceCredential(workspaceId)
+    if (!credential) return
+    const profile = await this.options.getProfile()
+    if (await this.credentialBelongsToProfile(credential, profile) && this.node === node) {
+      await this.announceWorkspaceRoute(credential, profile)
     }
   }
 

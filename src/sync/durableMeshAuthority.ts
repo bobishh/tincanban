@@ -499,12 +499,12 @@ export abstract class DurableMeshAuthority extends DurableMeshCredentials {
       reason: error instanceof Error ? error.message : String(error) }),
   })
 
-  protected async receiveDepartureDelivery(workspaceId: string, remotePersonId: string, delivery: unknown,
+  protected async receiveDepartureDelivery(workspaceId: string, remotePersonId: string, endpoint: string, delivery: unknown,
     ensureCurrent: () => Promise<void>): Promise<void> {
     await receiveDepartureFiles(delivery, workspaceId, remotePersonId, () => this.options.workspaceStore.read(workspaceId),
       async descriptor => {
         if (!this.options.workspacePeers) throw new Error("Workspace attachment transport is unavailable")
-        await this.options.workspacePeers.persistBlob(workspaceId, descriptor, ensureCurrent)
+        await this.options.workspacePeers.persistBlob(workspaceId, descriptor, ensureCurrent, endpoint)
       })
   }
 

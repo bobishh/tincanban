@@ -84,7 +84,7 @@ export async function loadIdentityBoards(app: App, returnPath = "/", recoverPeer
     if (!entitled) throw new Error("Your board catalog is unavailable")
     const ids = new Set(entitled)
     const byWorkspace = await configuredWorkspaceCopies(profile.identity.personId, ids)
-    const peers = peerRecovery.finish([...ids], !catalogFailure)
+    const peers = peerRecovery.finish([...ids], !catalogFailure).catch((cause: unknown) => ({ cause }))
 
     const pulls = [...byWorkspace.values()].map(async configs => {
       let failure: unknown
@@ -108,18 +108,21 @@ export async function loadIdentityBoards(app: App, returnPath = "/", recoverPeer
       }
       return failure
     })
-    const [peerResult, ...storageResults] = await Promise.allSettled([peers, ...pulls])
+    const storageResults = await Promise.allSettled(pulls)
     guard()
     const rejected = storageResults.find(pull => pull.status === "rejected")
     if (rejected) throw rejected.reason
     const storageFailure = storageResults.flatMap(pull => pull.status === "fulfilled" ? [pull.value] : [])
       .find(failure => failure !== undefined)
-    const missing = recoverPeers ? await missingWorkspaceIds(app, [...ids], guard) : []
+    let missing = recoverPeers ? await missingWorkspaceIds(app, [...ids], guard) : []
+    // Rusty may have admitted every entitled board while peer recovery was running.
+    const peerFailure = missing.length ? await peers : undefined
+    if (missing.length) missing = await missingWorkspaceIds(app, missing, guard)
     await refreshAvailableWorkspaces()
     if (!catalogFailure || ids.size) await restoreBoardSelection(app, returnPath, !catalogFailure && ids.size === 0, initialSelection, guard, !!catalogFailure)
     if (missing.length) {
       throw new IdentityBoardLoadPending(`${missing.length} ${missing.length === 1 ? "board is" : "boards are"} not saved on this device; waiting for an available peer or stored copy.`,
-        storageFailure ?? (peerResult?.status === "rejected" ? peerResult.reason : undefined))
+        storageFailure ?? peerFailure?.cause)
     }
   })
   if (catalogFailure) throw catalogFailure.cause

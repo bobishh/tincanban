@@ -184,7 +184,7 @@ export async function commitAndPersist(
   if (admission) await admission
   const finishWrite = startPendingWrite(stateRuntime.activeDoc?.id === workspaceId ? stateRuntime.activeDoc : null, command);
   try {
-    await persistWorkspaceWrite(workspaceId, { command }, profile, storage);
+    await persistWorkspaceWrite(workspaceId, { command }, profile, storage, targetWorkspaceId === undefined);
   } catch (error) {
     stateRuntime.batchSaveFailed = true;
     throw error;
@@ -325,6 +325,7 @@ async function persistWorkspaceWrite(
   write: WorkspaceWrite,
   profile: LocalProfile,
   storage: WorkspaceStorage,
+  followsSelection = true,
 ): Promise<void> {
   if (typeof window === "undefined") {
     const { commitWorkspaceWrite } = await import("./stateLocalChangePersistence")
@@ -353,7 +354,7 @@ async function persistWorkspaceWrite(
     const { persistBrowserCommand } = await import("./stateBrowserCommand")
     return persistBrowserCommand(workspaceId, write, profile, storage, {
       publish: updateReactiveState, reconcile: () => reconcile(storage), notify: notifyLocalChanges,
-    })
+    }, followsSelection)
   }
 }
 

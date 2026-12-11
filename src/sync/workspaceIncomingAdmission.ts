@@ -8,6 +8,7 @@ import { admissionAuthorityIdentity } from "../product-replica/workspaceAdmissio
 import { receivedHistoryBasisIdentity } from "../product-replica/receivedHistoryBasisIdentity"
 import { hasUnresolvedCausalChanges } from "../stateCausalReviewMetadata"
 import { retainedWorkspaceDeltaBase, reusableDeltaAdmission } from "../stateDeltaAdmission"
+import { reuseIncomingPacket } from "../stateIncomingReuse"
 import { fullyVerifiedIncomingInput, type VerifiedIncomingAdmission } from "../stateIncomingReuseEquality"
 import { WorkspaceIdentityStorage, type WorkspaceStorage, type WorkspaceTransactionContext } from "../storage"
 import type { StoredCausalEvidence } from "../storageJournal"
@@ -33,16 +34,21 @@ export type PreparedWorkspace =
       receivedBasis?: WasmVerifiedReceivedHistoryBaseline }
 
 export async function checkStoredIncomingWorkspace(request: IncomingWorkspacePreflight) {
-  await withStoredIncomingWorkspace(request, async prepared => { releaseAdmissionDocuments(prepared.remote, prepared.local) })
+  await withStoredIncomingWorkspace(request, async prepared => {
+    if (prepared) releaseAdmissionDocuments(prepared.remote, prepared.local)
+  })
 }
 
 export async function withStoredIncomingWorkspace<T>(request: Omit<IncomingWorkspacePreflight, "kind">,
-  operation: (prepared: PreparedWorkspace, storage: WorkspaceStorage, transaction: WorkspaceTransactionContext) => Promise<T>): Promise<T> {
+  operation: (prepared: PreparedWorkspace | null, storage: WorkspaceStorage, transaction: WorkspaceTransactionContext) => Promise<T>): Promise<T> {
   if (typeof window === "undefined") {
     const storage = new WorkspaceIdentityStorage(request.profile?.identity.personId)
     return storage.withWorkspaceTransaction(request.workspaceId, async transaction => {
-      await verifyLocalReceivedHistory(storage, transaction, request.profile)
       const basis = request.basis
+      if (!basis && await reuseIncomingPacket(request.workspaceId, request.packet, transaction, request.profile)) {
+        return operation(null, storage, transaction)
+      }
+      await verifyLocalReceivedHistory(storage, transaction, request.profile)
       const received = basis && (basis.peerReceiveId
         ? (await import("./peerHistoryReceiveWorkerOperation")).borrowPeerHistoryReceive(request.workspaceId, basis)
         : await (await import("./workspaceBasisAdmission")).openWorkerHistoryBasis(request.workspaceId, basis))

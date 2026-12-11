@@ -299,7 +299,12 @@ export abstract class DurableMeshHandshake extends DurableMeshAuthority {
     const node = this.node
     const peers = this.options.workspacePeers
     if (!node || !peers || typeof window === "undefined") return
+    const journalKey = (route: WorkspacePeerRecord) => `journal:${this.peerKey(route.workspaceId, route.deviceId, route.instanceId)}`
     await peers.attach({ node, credential, profile, peer: await this.ownBundle(credential),
+      dialBrowserPeer: route => this.reconnectPolicy.dial(node, journalKey(route), route.endpoint),
+      recordBrowserPeerFailure: route => {
+        if (this.node === node && !this.stopped) this.reconnectPolicy.recordFailure(journalKey(route), true)
+      },
       peers: () => this.peerInstances(credential.workspaceId), ensureCurrent: () => {
         if (this.stopped || this.node !== node) throw new Error("Workspace transport changed")
       } })

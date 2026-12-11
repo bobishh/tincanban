@@ -7,7 +7,7 @@ import { readWorkspaceSnapshot } from "./storageJournal"
 import { stateRuntime } from "./stateContext"
 import { refreshCausalReview } from "./stateCausalReviewLoader"
 import type { WorkspaceView } from "./stateProjection"
-import { assertWorkspaceAdmissionReady } from "./stateWorkspaceWriteGuard"
+import { assertWorkspaceAdmissionReady, WorkspaceAdmissionInProgress } from "./stateWorkspaceWriteGuard"
 import { inheritLocalMoveAccess } from "./sync/workspaceAccess"
 import type { WorkspaceEditorUpdate } from "./sync/workspaceEditorUpdate"
 import { withWorkspaceMutation } from "./workspaceMutation"
@@ -19,13 +19,19 @@ export async function persistBrowserCommand(workspaceId: string, write: Workspac
   publish(doc: Doc<WorkspaceDocumentV2>, view?: WorkspaceView): Promise<void>
   reconcile(): Promise<void>
   notify(workspaceId: string): void
-}) {
+}, followsSelection: boolean) {
   const { executeWorkspaceCommandInWorker } = await import("./sync/workspaceDocumentWorkerClient")
   const transactionId = crypto.randomUUID()
   const request = { ...copyCommandData(write), workspaceId, transactionId, profile: captureIdentityProfile(profile) }
   const selection = stateRuntime.workspaceSelectionVersion
-  const run = () => executeWorkspaceCommandInWorker(request, async writing => {
+  const ensureSelection = () => {
+    if (followsSelection && selection !== stateRuntime.workspaceSelectionVersion) {
+      throw new Error("Workspace or Identity changed. Retry the edit.")
+    }
+  }
+  const run = (retrying = false) => executeWorkspaceCommandInWorker(request, async writing => {
     if (stateRuntime.currentProfile !== profile) throw new Error("Identity changed during local workspace commit")
+    if (retrying) ensureSelection()
     assertWorkspaceAdmissionReady(workspaceId)
     assertClientReleaseWritable("workspace-changes")
     if (writing) {
@@ -36,6 +42,12 @@ export async function persistBrowserCommand(workspaceId: string, write: Workspac
     return active?.id === workspaceId ? workspaceEditorHeads(active).sort() : null
   })
   const committed = await run().catch(async error => {
+    if (error instanceof WorkspaceAdmissionInProgress) {
+      // Reclassification can need the same workspace lock. Wait after the worker releases it.
+      await error.checking
+      ensureSelection()
+      return run(true)
+    }
     const receipt = await withWorkspaceMutation(workspaceId, () => storage.getReceipt(workspaceId, transactionId)).catch(() => null)
     if (!receipt || stateRuntime.currentProfile !== profile) throw error
     return run()

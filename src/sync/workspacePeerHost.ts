@@ -1,5 +1,5 @@
 import type { BlobDescriptor } from "@meta-uber/mesh-blob"
-import { meshNetworkConnection } from "@meta-uber/mesh-transport"
+import { isMeshNetworkFailure, meshNetworkConnection } from "@meta-uber/mesh-transport"
 import { BrowserWorkspaceRuntime, readWorkspacePeerOrPairing } from "@meta-uber/mesh-workspace"
 import type { LocalProfile } from "../domain/identity"
 import type { WorkspaceDocumentV2 } from "../domain/model"
@@ -29,25 +29,36 @@ export type WorkspacePeerRoute = {
   profile: LocalProfile
   peer: WorkspaceMemberBundle
   peers(): Promise<WorkspacePeerRecord[]>
+  dialBrowserPeer?(route: WorkspacePeerRecord): ReturnType<SyncNode["dial"]>
+  recordBrowserPeerFailure?(route: WorkspacePeerRecord): void
   ensureCurrent(): void
 }
 
 const capabilities = ["iroh-gossip-v1", "automerge-sync-v1", "device-revocation-v1"]
 
 /** Journal sends use one request and one durable acknowledgement per connection. */
-async function openJournalStream(node: SyncNode, endpoint: string, ensureCurrent: () => void, done: () => void): Promise<DuplexStream> {
-  const dial = node.dialRelay ?? node.dial
-  const connection = meshNetworkConnection(await dial.call(node, endpoint), meshIngressBudgetProfile())
+async function openJournalStream(dial: SyncNode["dial"], endpoint: string, ensureCurrent: () => void, done: () => void,
+  recordBrowserFailure?: () => void): Promise<DuplexStream> {
+  const connection = meshNetworkConnection(await dial(endpoint), meshIngressBudgetProfile())
   const close = () => connection.close().catch(() => undefined).finally(done)
+  const transfer = async <T>(operation: () => Promise<T>): Promise<T> => {
+    try { return await operation() }
+    catch (error) {
+      if (connection.transport === "webrtc" && isMeshNetworkFailure(error)) recordBrowserFailure?.()
+      throw error
+    }
+  }
   try {
     ensureCurrent()
     if (connection.remoteEndpointId !== endpoint) throw new Error("Workspace peer endpoint mismatch")
-    const stream = await connection.openStream()
+    const stream = await transfer(() => connection.openStream())
     ensureCurrent()
     return {
       ...stream,
+      send: bytes => transfer(() => stream.send(bytes)),
+      closeSend: () => transfer(() => stream.closeSend()),
       async readRaw(...args) {
-        try { return await stream.readRaw!(...args) }
+        try { return await transfer(() => stream.readRaw!(...args)) }
         finally { void close() }
       },
       async reset() {
@@ -63,6 +74,7 @@ async function openJournalStream(node: SyncNode, endpoint: string, ensureCurrent
 
 export class WorkspacePeerHost {
   private readonly journalSends = new Map<string, Promise<void>>()
+  private readonly attachments = new Map<string, Promise<void>>()
   private readonly copies = new Map<string, {
     runtime: BrowserWorkspaceRuntime<WorkspaceDocumentV2>
     refreshRoutes(): Promise<void>
@@ -72,7 +84,18 @@ export class WorkspacePeerHost {
 
   constructor(private readonly options: Options) {}
 
-  async attach({ node, credential, profile, peer, peers, ensureCurrent }: WorkspacePeerRoute): Promise<void> {
+  async attach(route: WorkspacePeerRoute): Promise<void> {
+    const workspace = route.credential.workspaceId
+    const previous = this.attachments.get(workspace)
+    const attached = Promise.resolve(previous).catch(() => undefined).then(() => this.attachRuntime(route))
+    this.attachments.set(workspace, attached)
+    try { await attached }
+    finally { if (this.attachments.get(workspace) === attached) this.attachments.delete(workspace) }
+  }
+
+  private async attachRuntime({ node, credential, profile, peer, peers, dialBrowserPeer, recordBrowserPeerFailure,
+    ensureCurrent }: WorkspacePeerRoute): Promise<void> {
+    ensureCurrent()
     const workspace = credential.workspaceId
     let active = true
     const assertActive = () => {
@@ -91,7 +114,14 @@ export class WorkspacePeerHost {
       assertActive, handshake: () => handshake,
       connect: async endpoint => ({
         remoteEndpointId: endpoint,
-        openStream: () => this.openJournalPeer(node, endpoint, assertActive),
+        openStream: async () => {
+          const route = await findRoute(endpoint)
+          if (route && isNativeKeeperRoute(route)) {
+            return this.openJournalPeer(endpoint, remote => (node.dialRelay ?? node.dial).call(node, remote), assertActive)
+          }
+          const dial = route && dialBrowserPeer ? () => dialBrowserPeer(route) : (remote: string) => node.dial(remote)
+          return this.openJournalPeer(endpoint, dial, assertActive, route && (() => recordBrowserPeerFailure?.(route)))
+        },
         async acceptStream() { throw new Error("A journal sender cannot accept streams") },
         async close() {},
       }),
@@ -148,7 +178,7 @@ export class WorkspacePeerHost {
     runtime.start()
   }
 
-  private async openJournalPeer(node: SyncNode, endpoint: string, ensureCurrent: () => void) {
+  private async openJournalPeer(endpoint: string, dial: SyncNode["dial"], ensureCurrent: () => void, recordBrowserFailure?: () => void) {
     while (this.journalSends.has(endpoint)) await this.journalSends.get(endpoint)
     ensureCurrent()
     const { promise, resolve } = Promise.withResolvers<void>()
@@ -157,7 +187,7 @@ export class WorkspacePeerHost {
       if (this.journalSends.get(endpoint) === promise) this.journalSends.delete(endpoint)
       resolve()
     }
-    try { return await openJournalStream(node, endpoint, ensureCurrent, done) }
+    try { return await openJournalStream(dial, endpoint, ensureCurrent, done, recordBrowserFailure) }
     catch (error) { done(); throw error }
   }
 
@@ -169,6 +199,8 @@ export class WorkspacePeerHost {
     await BrowserWorkspaceRuntime.receiveRoutedPeer(connection, find, first)
     while (!signal?.aborted) await BrowserWorkspaceRuntime.receiveRoutedPeer(connection, find)
   }
+
+  has(workspace: string): boolean { return this.copies.has(workspace) }
 
   async publish(workspace?: string): Promise<void> {
     if (workspace) await this.copies.get(workspace)?.publish()
@@ -216,7 +248,7 @@ export class WorkspacePeerHost {
     return bytes
   }
 
-  async persistBlob(workspace: string, descriptor: BlobDescriptor, ensureCurrent: () => Promise<void>): Promise<void> {
+  async persistBlob(workspace: string, descriptor: BlobDescriptor, ensureCurrent: () => Promise<void>, sourceEndpoint: string): Promise<void> {
     const copy = this.copies.get(workspace)
     if (!copy) throw new Error("Workspace attachment route is unavailable")
     const { readStoredAttachmentStream, writeStoredAttachmentStream } = await import("../attachments")
@@ -229,7 +261,7 @@ export class WorkspacePeerHost {
     const source = copy.runtime.readPeerBlobRange(descriptor, 0, descriptor.size, async () => {
       assertActive()
       await ensureCurrent()
-    })
+    }, sourceEndpoint)
     await writeStoredAttachmentStream(descriptor, source, assertActive)
     await ensureCurrent()
   }
