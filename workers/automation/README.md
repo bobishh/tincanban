@@ -2,7 +2,7 @@
 
 The production Worker forwards the signed public HTTP API and Email Routing
 events to Reflux. Reflux reactions own classification, participant identity,
-state and retryable writes. The Durable Object adapter runs in isolated tests.
+state and retryable writes. Isolated tests run a local participant.
 The production configuration keeps the original SQLite class migration so its
 stored data remains available for recovery.
 
@@ -21,8 +21,7 @@ When `REFLUX_ORIGIN` is configured, email ingress sends the normalized event and
 retained MIME to Reflux over the authenticated private ingress route. The stable
 event ID and raw-MIME digest support exact retries; Reflux owns durable queuing and
 deduplication. Only a durable event-ID conflict rejects mail permanently. Gateway,
-timeout and malformed-outcome failures throw so the mail platform can retry; the
-email path never falls back to Durable Object processing.
+timeout and malformed-outcome failures throw so the mail platform can retry.
 
 Reflux routes these signals to the **Job search automation** reflex, with its own
 workflow and run history. The reflex references the existing board participant;
@@ -143,7 +142,7 @@ composes previously issued receipts; it does not promise availability after late
 storage corruption.
 
 The preparation journal persists `captured`, `archived` and `covered` phases. Its
-[Durable Object storage adapter](src/historyPreparationStorage.ts) encrypts SQL
+[SQLite storage adapter](src/historyPreparationStorage.ts) encrypts SQL
 values with context-bound AES-GCM, rechecks ciphertext and the live guard inside
 `transactionSync`, and scans bounded pages. The adapter's CAS, interrupted-resume,
 rollback and context-substitution cases run in
@@ -216,7 +215,10 @@ EVENT_STORAGE_SECRET=replace-with-at-least-32-random-bytes
 TELEMETRY_TOKEN=project-server-write-key
 ```
 
-Do not commit these values. `IDENTITY_STORAGE_SECRET` encrypts the automation identity seed and device entropy before Durable Object storage. `EVENT_STORAGE_SECRET` encrypts accepted website payloads and both parsed email fields and original MIME bytes before storage. Rotating either secret without re-encrypting the stored value prevents it from loading.
+Keep these values private. `IDENTITY_STORAGE_SECRET` encrypts the automation
+identity seed and device entropy in the local test store. `EVENT_STORAGE_SECRET`
+encrypts accepted website payloads, parsed email fields and original MIME bytes.
+Rotate a secret together with the encrypted records it protects.
 
 When `OTEL_EXPORTER_OTLP_ENDPOINT` and the project-scoped server
 `TELEMETRY_TOKEN` are configured, the Worker emits standard OTLP/HTTP JSON logs

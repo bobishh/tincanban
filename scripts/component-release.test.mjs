@@ -15,7 +15,7 @@ const listFiles = directory => readdirSync(directory, { withFileTypes: true }).f
   return entry.isDirectory() ? listFiles(path) : [path];
 });
 
-test('production Automation exposes Reflux ingress without a local Durable Object binding', () => {
+test('production Automation forwards requests to Reflux without a local participant binding', () => {
   const config = JSON.parse(readFileSync(new URL('../workers/automation/wrangler.jsonc', import.meta.url), 'utf8'));
   assert.equal(config.vars.REFLUX_ORIGIN, 'https://reflux.meta-uber-engineer.dev');
   assert.deepEqual(config.durable_objects?.bindings ?? [], []);

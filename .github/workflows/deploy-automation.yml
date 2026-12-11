@@ -82,7 +82,7 @@ jobs:
           WRANGLER_OUTPUT_FILE_PATH="$output" workers/frontend/node_modules/.bin/wrangler versions upload --config .release/deploy/automation/wrangler.json --no-bundle --keep-vars --tag "$RELEASE_SHA" "${secret_args[@]}"
           version="$(node workers/frontend/release.mjs uploaded-version "$output")"
           echo "AUTOMATION_VERSION=$version" >> "$GITHUB_ENV"
-          workers/frontend/node_modules/.bin/wrangler versions deploy --config .release/deploy/automation/wrangler.json "$version@100" --yes --durable-objects-code-update-mode immediate
+          workers/frontend/node_modules/.bin/wrangler versions deploy --config .release/deploy/automation/wrangler.json "$version@100" --yes
       - name: Confirm automation artifact and active reader floors
         run: node scripts/component-release.mjs verify .release/deploy/automation/expected.json "$AUTOMATION_VERSION"
       - uses: actions/upload-artifact@v6

@@ -221,7 +221,7 @@ export type AutomationActivationPacket = {
   grant: AutomationExecutionGrant;
   bindings: AutomationReplicaBindings;
   initial: AutomationInitialSnapshot;
-  /** Durable Object callback; awaited before any outbound network upload. */
+  /** The caller awaits this callback before any outbound network upload. */
   persist?: (serialized: string) => Promise<void>;
   /** Injectable only for local acceptance tests. Receipt validation remains in this adapter. */
   transport?: ReplicaTransport;

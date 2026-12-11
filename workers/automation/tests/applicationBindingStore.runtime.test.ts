@@ -143,7 +143,7 @@ describe("durable application binding store", () => {
     });
   });
 
-  it("Given committed bindings and a fresh Durable Object handle, When reading storage again, Then complete history and current head survive restart-like reload", async () => {
+  it("Given committed bindings and a fresh storage handle, When reading storage again, Then complete history and current head survive reload", async () => {
     const id = `application-binding-${crypto.randomUUID()}`;
     const first = input("event_abcdefghijklmnopqrst");
     const second = input(first.eventId, { previousBindingId: first.bindingId });

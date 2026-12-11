@@ -6,6 +6,16 @@ source_dir="$apt_root/sources.list.d"
 source_files=()
 targets=()
 
+edit_source() {
+  local target=$1
+  shift
+  if [[ -w "$target" ]]; then
+    perl "$@" "$target"
+  else
+    sudo perl "$@" "$target"
+  fi
+}
+
 for candidate in "$apt_root/sources.list" "$source_dir"/*.list "$source_dir"/*.sources; do
   [[ -f "$candidate" ]] || continue
   source_files+=("$candidate")
@@ -18,6 +28,26 @@ if ((${#source_files[@]} == 0)); then
 fi
 
 for source in "${source_files[@]}"; do
+  # Chromium's dependencies come from Ubuntu. A failure at the runner's
+  # Microsoft repository must not prevent APT from installing those packages.
+  if grep -Fq 'packages.microsoft.com/ubuntu/24.04/prod' "$source"; then
+    case "$source" in
+      *.sources)
+        edit_source "$source" -00 -pi -e '
+          if (m{^URIs:[ \t]+https?://packages\.microsoft\.com/ubuntu/24\.04/prod/?[ \t]*$(?!\n[ \t])}mi) {
+            unless (s/^Enabled:.*$/Enabled: no/mi) {
+              s/(\n*)\z/\nEnabled: no$1/;
+            }
+          }
+        '
+        ;;
+      *)
+        edit_source "$source" -pi -e '
+          s{^(\s*deb(?:-src)?\s+(?:\[[^\]]+\]\s+)?https?://packages\.microsoft\.com/ubuntu/24\.04/prod/?\s)}{# $1};
+        '
+        ;;
+    esac
+  fi
   while IFS= read -r mirror_uri; do
     mirror_path="${mirror_uri#mirror+file:}"
     [[ "$mirror_path" == /* && -f "$mirror_path" ]] || continue
@@ -35,11 +65,7 @@ for target in "${targets[@]}"; do
   [[ "$duplicate" == true ]] && continue
   seen+=("$target")
   if grep -Fq 'azure.archive.ubuntu.com' "$target"; then
-    if [[ -w "$target" ]]; then
-      perl -pi -e 's/azure\.archive\.ubuntu\.com/archive.ubuntu.com/g' "$target"
-    else
-      sudo perl -pi -e 's/azure\.archive\.ubuntu\.com/archive.ubuntu.com/g' "$target"
-    fi
+    edit_source "$target" -pi -e 's/azure\.archive\.ubuntu\.com/archive.ubuntu.com/g'
   fi
   if grep -Fq 'azure.archive.ubuntu.com' "$target"; then
     printf 'Azure Ubuntu mirror remains in %s\n' "$target" >&2

@@ -50,7 +50,7 @@ async function recoverFixtureAdmission(state: { workspaceId: string; authority: 
 /** Domain test seams use the local adapter; production requests execute in Reflux. */
 function executionFixture(instance: object): ExecutionCoordinator {
   const execution = Reflect.get(instance, "instance");
-  if (!execution || typeof execution !== "object") throw new Error("Durable Object has no shared execution coordinator");
+  if (!execution || typeof execution !== "object") throw new Error("Local participant has no execution coordinator");
   return execution as ExecutionCoordinator;
 }
 function setExecutionFixture(instance: object, key: PropertyKey, value: unknown): void {
@@ -433,7 +433,7 @@ it("Given retained unbound mail on a legacy route, When the owner retries it, Th
   await runInDurableObject(stub, async (instance, ctx) => {
     setExecutionFixture(instance, "env", testEnv);
     setExecutionFixture(instance, "refreshReplica", async () => replica);
-    // Durable Objects may begin the queued alarm before this final read. Both states
+    // Workerd may begin the queued alarm before this final read. Both states
     // mean the signed retry was enqueued exactly once and not lost.
     expect(["pending", "processing"]).toContain((await instance.getEvent(unboundEventId))?.status);
     expect((await instance.getEvent(boundEventId))?.status).toBe("review");
@@ -734,7 +734,7 @@ it("Given a retained application receipt for an already Applied card, When owner
       setExecutionFixture(instance, "env", testEnv);
       setExecutionFixture(instance, "refreshReplica", async () => replica);
       const schedule = Reflect.get(executionFixture(instance), "scheduleEarlierAlarm");
-      if (typeof schedule !== "function") throw new Error("Durable Object alarm scheduler is unavailable");
+      if (typeof schedule !== "function") throw new Error("Local alarm scheduler is unavailable");
       scheduleEarlierAlarm = schedule as (time: number) => Promise<void>;
       setExecutionFixture(instance, "scheduleEarlierAlarm", async (time: number) => {
         await ctx.storage.setAlarm(Math.max(time, Date.now() + 10 * 60_000));

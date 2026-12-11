@@ -85,7 +85,7 @@ describe("automation OpenTelemetry producers", () => {
     vi.unstubAllGlobals();
   });
 
-  it("flushes Durable Object telemetry after work settles without replacing its outcome", async () => {
+  it("flushes local telemetry after work settles and preserves its outcome", async () => {
     let finish!: () => void;
     const work = new Promise<void>(resolve => { finish = resolve; });
     const pending: Promise<unknown>[] = [];

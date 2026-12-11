@@ -1,5 +1,6 @@
 import type { HistoryPreparationPersistence } from "@meta-uber/mesh-replication/history-preparation-journal"
 import { canonicalizeJson, fromBase64Url, toBase64Url } from "@meta-uber/mesh-identity"
+import type { ExecutionSqlTransactionPort } from "./executionPorts"
 
 const MAX_RECORD_BYTES = 360 * 1024
 const MAX_ENCODED_BYTES = Math.ceil((MAX_RECORD_BYTES + 16) / 3) * 4 + 17
@@ -14,7 +15,7 @@ function value(value: unknown): asserts value is string {
 }
 
 /** Encrypted records with synchronous SQL CAS. Cursors are consumed before crypto awaits. */
-export function createHistoryPreparationStorage(storage: DurableObjectStorage, secret: string,
+export function createHistoryPreparationStorage(storage: ExecutionSqlTransactionPort, secret: string,
   contextId: string): HistoryPreparationPersistence {
   if (typeof secret !== "string" || secret.length > 4096 || encoder.encode(secret).length < 32 ||
       typeof contextId !== "string" || !/^[A-Za-z0-9_.:-]{1,256}$/.test(contextId)) fail()

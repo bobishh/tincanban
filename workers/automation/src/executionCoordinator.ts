@@ -272,7 +272,7 @@ export class ExecutionCoordinator {
       "SELECT owner_id, workspace_id, integration_id FROM automation_registration WHERE singleton = 1").toArray()[0];
   }
 
-  /** The Durable Object name is the integration scope; optional owner enrollment must agree with it. */
+  /** The coordinator name is the integration scope. Owner enrollment must match that scope. */
   private integrationScope(): string {
     const integrationId = this.ctx.id.name;
     if (!integrationId) throw new Error("Automation instance has no integration identity");

@@ -87,7 +87,7 @@ export function automationTelemetry(): WorkerTelemetry {
   return configuredTelemetry ?? { enabled: false, flush: async () => {} };
 }
 
-/** Flush logs and spans after Durable Object work settles, without changing its result. */
+/** Flush logs and spans after the operation settles, preserving its result. */
 export function flushAutomationTelemetryAfter(
   ctx: { waitUntil(promise: Promise<unknown>): void },
   operation: Promise<unknown>,
@@ -97,7 +97,7 @@ export function flushAutomationTelemetryAfter(
   catch { /* Telemetry lifecycle support is optional and must not affect the operation. */ }
 }
 
-/** Carry this operation's parent explicitly across Durable Object boundaries. */
+/** Pass the parent span to downstream work. */
 export function automationDiagnosticContext(span?: Span): Context | undefined {
   return span ? trace.setSpan(ROOT_CONTEXT, span) : undefined;
 }

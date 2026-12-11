@@ -121,7 +121,7 @@ describe("automation Worker", () => {
     expect(operations.at(-1)?.sql).toContain("DELETE FROM automation_replica_chunks");
   });
 
-  it("Given serialized replica state larger than 2 MiB, When saved and loaded by the Durable Object, Then the full state survives encryption and chunking", async () => {
+  it("Given serialized replica state larger than 2 MiB, When saved and loaded by the test participant, Then the full state survives encryption and chunking", async () => {
     const coordinator = testEnv.AUTOMATION.getByName("oversized-state");
     const secret = "test-only-replica-storage-secret-with-at-least-thirty-two-bytes";
     const serialized = JSON.stringify({ payload: "x".repeat(2_500_000) });
@@ -400,7 +400,7 @@ describe("automation Worker", () => {
     expect(await testEnv.AUTOMATION.getByName("test-integration").getEvent(eventId)).toMatchObject({ source: "email", status: "pending" });
   });
 
-  it("Given a lost Reflux email-ingress response, When the same MIME is retried, Then retain the event identity and exact source evidence without using the Durable Object", async () => {
+  it("Given a lost Reflux email-ingress response, When the same MIME is retried, Then retain the event identity and exact source evidence at Reflux", async () => {
     const raw = [
       "From: recruiter@example.test",
       "To: owner@example.test",
@@ -419,7 +419,7 @@ describe("automation Worker", () => {
       if (requests.length === 1) throw new Error("Reflux accepted the event but response was lost");
       return Response.json({ eventId: requests[1]!.body.eventId, durable: true, status: "pending", duplicate: true }, { status: 202 });
     });
-    const getByName = vi.fn(() => { throw new Error("Durable Object fallback must not run"); });
+    const getByName = vi.fn(() => { throw new Error("Local fallback must not run"); });
     const refluxEnv = { ...testEnv, REFLUX_ORIGIN: "https://reflux.example.test",
       REFLUX_SERVICE_TOKEN: "test-only-reflux-service-token-with-enough-entropy", EVENT_STORAGE_SECRET: undefined,
       AUTOMATION: { getByName } } as unknown as WorkerEnv;
@@ -507,8 +507,8 @@ describe("automation Worker", () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
-  it("Given invalid Reflux email ingress, When recipient, sender or MIME limits fail, Then reject before contacting Reflux or the Durable Object", async () => {
-    const getByName = vi.fn(() => { throw new Error("Durable Object fallback must not run"); });
+  it("Given invalid Reflux email ingress, When recipient, sender or MIME limits fail, Then reject before forwarding or opening local state", async () => {
+    const getByName = vi.fn(() => { throw new Error("Local fallback must not run"); });
     const refluxEnv = { ...testEnv, REFLUX_ORIGIN: "https://reflux.example.test",
       REFLUX_SERVICE_TOKEN: "test-only-reflux-service-token-with-enough-entropy",
       EMAIL_ROUTES_JSON: JSON.stringify([{ id: "test-integration", address: `jobs-${"a".repeat(32)}@example.test`, mailbox: "owner@example.test" }]),
@@ -535,7 +535,7 @@ describe("automation Worker", () => {
   });
 
   it("Given Reflux reports a conflict, When email ingress runs, Then reject only the exact content-conflict code", async () => {
-    const getByName = vi.fn(() => { throw new Error("Durable Object fallback must not run"); });
+    const getByName = vi.fn(() => { throw new Error("Local fallback must not run"); });
     const refluxEnv = { ...testEnv, REFLUX_ORIGIN: "https://reflux.example.test",
       REFLUX_SERVICE_TOKEN: "test-only-reflux-service-token-with-enough-entropy", EVENT_STORAGE_SECRET: undefined,
       AUTOMATION: { getByName } } as unknown as WorkerEnv;
@@ -564,7 +564,7 @@ describe("automation Worker", () => {
 
   it("Given the private Reflux email-ingress route, When called through the public Worker fetch API, Then keep it private", async () => {
     const fetchMock = vi.fn(async () => Response.json({ eventId: "unexpected", durable: true, status: "pending", duplicate: false }));
-    const getByName = vi.fn(() => { throw new Error("Durable Object fallback must not run"); });
+    const getByName = vi.fn(() => { throw new Error("Local fallback must not run"); });
     const refluxEnv = { ...testEnv, REFLUX_ORIGIN: "https://reflux.example.test",
       REFLUX_SERVICE_TOKEN: "test-only-reflux-service-token-with-enough-entropy", OTEL_EXPORTER_OTLP_ENDPOINT: undefined,
       TELEMETRY_TOKEN: undefined, AUTOMATION: { getByName } } as unknown as WorkerEnv;
