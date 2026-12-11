@@ -540,6 +540,33 @@ describe("DurableMesh peer catalog gossip", () => {
     await mesh.dispose()
   })
 
+  it("Given an owner enabling quorum, when compatible authority arrives during signing, then save the policy once", async () => {
+    resetIdentityStorageForTest()
+    const owner = await bootstrapIdentity("Owner")
+    const workspaceId = crypto.randomUUID()
+    let credential: WorkspaceMeshCredential = { version: 1, workspaceId, ownerPersonId: owner.identity.personId,
+      ownerPublicKey: owner.identity.publicKey, ownerCertificates: [owner.certificate],
+      transportSecret: "mesh-secret", epoch: 1, updatedAt: new Date().toISOString() }
+    let authorityReads = 0
+    const persist = vi.fn(async (next: WorkspaceMeshCredential) => { credential = next })
+    const mesh = new DurableMesh({ transport: {} as never, workspace: {} as never, workspaceStore: {} as never,
+      getProfile: async () => owner, store: {
+        getWorkspaceCredential: async () => credential,
+        listWorkspaceCredentials: async () => [credential],
+        getWorkspaceAuthority: async () => ++authorityReads <= 3 ? null : credential,
+        listWorkspaceAuthorities: async () => [],
+        listPeers: async () => [{ personId: "editor", deviceId: "editor-device", role: "editor" }],
+        putWorkspaceCredential: persist,
+      } as never })
+    try {
+      await mesh.setSuccessor(workspaceId, null)
+      expect(persist).toHaveBeenCalledOnce()
+      expect(persist.mock.calls[0]?.[0].catalog).toMatchObject({
+        successionPolicy: { payload: { successorPersonId: null, eligibleEditorPersonIds: ["editor"] } },
+      })
+    } finally { await mesh.dispose() }
+  })
+
   it.each(["compatible", "superseded"] as const)("Given a named successor, when authority refreshes during signing and is %s on retry, then persist only a current claim", async mode => {
     resetIdentityStorageForTest()
     const owner = await bootstrapIdentity("Owner")

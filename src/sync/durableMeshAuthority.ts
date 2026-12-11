@@ -158,8 +158,9 @@ export abstract class DurableMeshAuthority extends DurableMeshCredentials {
       successorPersonId: personId, eligibleEditorPersonIds: eligible })
     let policy!: WorkspaceSuccessionPolicy
     for (const action of actions) {
-      if (action === "createPolicy") policy = await createWorkspaceSuccessionPolicy(profile, workspaceId, personId, eligible, credential!.epoch,
-        new Date().toISOString(), await meshRecordSigning(profile, credential!, { kind: "owner" }, this.store))
+      if (action === "createPolicy") policy = await retryWorkspaceRecordSigning(async () =>
+        createWorkspaceSuccessionPolicy(profile, workspaceId, personId, eligible, credential!.epoch,
+          new Date().toISOString(), await meshRecordSigning(profile, credential!, { kind: "owner" }, this.store)))
       if (action === "setPolicy") await defaultStorage.withWorkspaceAuthorityMutation(workspaceId,
         context => context.write(() => this.store.putWorkspaceCredential({ ...credential!, updatedAt: new Date().toISOString(),
             catalog: { ...meshCatalog(credential!), successionPolicy: policy, successionVotes: [] } })
@@ -177,8 +178,9 @@ export abstract class DurableMeshAuthority extends DurableMeshCredentials {
     const eligible = meshRustRuntime().state.eligibleEditorPersonIds(await this.store.listPeers(workspaceId))
     const refresh = meshRustRuntime().state.planSuccessionPolicyRefresh(current, eligible, credential.epoch)
     if (!refresh.changed) return
-    const policy = await createWorkspaceSuccessionPolicy(profile, workspaceId, refresh.successorPersonId, eligible, credential.epoch,
-      new Date().toISOString(), await meshRecordSigning(profile, credential, { kind: "owner" }, this.store))
+    const policy = await retryWorkspaceRecordSigning(async () =>
+      createWorkspaceSuccessionPolicy(profile, workspaceId, refresh.successorPersonId, eligible, credential.epoch,
+        new Date().toISOString(), await meshRecordSigning(profile, credential, { kind: "owner" }, this.store)))
     const persist = () => this.store.putWorkspaceCredential({ ...credential, updatedAt: new Date().toISOString(),
       catalog: { ...meshCatalog(credential), successionPolicy: policy, successionVotes: [] } })
     if (authorityContext) {
@@ -207,9 +209,10 @@ export abstract class DurableMeshAuthority extends DurableMeshCredentials {
 
   private async applySuccessionVoteAction(action: string, input: { profile: LocalProfile; credential: WorkspaceMeshCredential;
     policy: WorkspaceSuccessionPolicy; grant: WorkspaceGrant; candidatePersonId: string; vote?: WorkspaceSuccessionVote }) {
-    if (action === "createVote") return createWorkspaceSuccessionVote(input.profile, input.policy, input.candidatePersonId, input.grant,
-      new Date().toISOString(), uniqueCertificates(input.profile, await defaultProofStore.listCertificates()),
-      await meshRecordSigning(input.profile, input.credential, { kind: "vote", candidatePersonId: input.candidatePersonId }, this.store))
+    if (action === "createVote") return retryWorkspaceRecordSigning(async () =>
+      createWorkspaceSuccessionVote(input.profile, input.policy, input.candidatePersonId, input.grant,
+        new Date().toISOString(), uniqueCertificates(input.profile, await defaultProofStore.listCertificates()),
+        await meshRecordSigning(input.profile, input.credential, { kind: "vote", candidatePersonId: input.candidatePersonId }, this.store)))
     if (action === "mergeVote") await this.mergeSuccessionState(input.credential, input.policy, [input.vote!], [])
     if (action === "notify") await this.notify()
     if (action === "publish") await this.publishAll()
