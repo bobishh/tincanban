@@ -196,6 +196,40 @@ async function participantReconnectSourceReadyWithoutRusty(page: Page, workspace
   }, workspaceId)
 }
 
+async function observeParticipantMirrorReceipts(page: Page, scopeId: string) {
+  await page.evaluate(scope => {
+    type MirrorWrite = { type: string; id: string; changeHashes?: string[] }
+    const uploads = new Map<string, string[]>()
+    const confirmed = new Set<string>()
+    Object.defineProperty(window, "confirmedReconnectChanges", { value: confirmed })
+    const post = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+      const { id, request } = message as { id?: number; request?: { kind?: string; config?: string; action?: string } }
+      if (request?.kind === "workspace-engine" && request.config && request.action && JSON.parse(request.config).mirror?.scopeId === scope) {
+        const event = JSON.parse(request.action).event as { type?: string; id?: string } | undefined
+        if (event?.type === "tickMirror" || event?.type === "mirrorStored") {
+          const receive = (reply: MessageEvent<{ id: number; result?: string }>) => {
+            if (reply.data.id !== id) return
+            this.removeEventListener("message", receive)
+            if (typeof reply.data.result !== "string") return
+            if (event.type === "mirrorStored" && event.id) {
+              for (const hash of uploads.get(event.id) ?? []) confirmed.add(hash)
+            } else {
+              const { effects } = JSON.parse(reply.data.result) as { effects: MirrorWrite[] }
+              for (const effect of effects) {
+                if (effect.type === "putObject" && effect.changeHashes) uploads.set(effect.id, effect.changeHashes)
+              }
+            }
+          }
+          this.addEventListener("message", receive)
+        }
+      }
+      return Reflect.apply(post, this, [message, ...args])
+    }
+  }, scopeId)
+  return () => page.evaluate(() => [...(window as Window & { confirmedReconnectChanges: Set<string> }).confirmedReconnectChanges])
+}
+
 for (const withRusty of [true, false]) {
 const storageDescription = withRusty ? "with Rusty storage" : "without Rusty storage"
 test(`Given a participant copy and a current owner Identity device ${storageDescription}, when owner reconnect is offered, then wrong identities write nothing and the owner restores the same board`, async ({ page, browser, baseURL }) => {
@@ -343,19 +377,27 @@ test(`Given a participant copy and a current owner Identity device ${storageDesc
 
     if (rusty) {
       const ownerWorkspaceUrl = ownerDevice.url()
+      const participantWorkspaceUrl = participant.url()
+      const scopeId = await participant.evaluate(async ({ workspaceId, personId }) => {
+        const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
+        const scope = (await getReplicaConfigurations(personId)).find(config =>
+          config.workspaceId === workspaceId && config.boardAccess?.mode === "write" && !config.removalPending)
+        if (!scope) throw new Error("Participant has no writable Rusty scope for the restored board")
+        return scope.scopeId
+      }, { workspaceId: originalWorkspaceId, personId: participantProfile.identity.personId })
       await ownerDevice.goto("about:blank")
+      const confirmed = await observeParticipantMirrorReceipts(participant, scopeId)
       await addLead(participant, "Ray sync after owner offline")
+      const savedHeads = await participant.evaluate(async workspaceId => {
+        const { readFixtureWorkspace } = await import("/e2e/support/nativeDocument.ts")
+        return (await readFixtureWorkspace(workspaceId))?.heads ?? []
+      }, originalWorkspaceId)
+      expect(savedHeads.length).toBeGreaterThan(0)
       await participant.getByRole("button", { name: "Sync", exact: true }).click()
-      const participantSync = participant.getByRole("dialog", { name: "Device sync" })
-      const rayRustyPanel = participantSync.getByRole("region", { name: "Rusty", exact: true })
-      const rayBoardStatus = rayRustyPanel.locator(".rusty-connection").getByRole("status")
-      const rayBoardLastSync = rayRustyPanel.locator("time")
-      const requestedAt = Date.now()
-      await rayRustyPanel.getByRole("button", { name: "Sync now", exact: true }).click()
-      await expect(rayBoardStatus).toHaveText("Synced", { timeout: 30_000 })
-      await expect.poll(async () => Date.parse(await rayBoardLastSync.getAttribute("datetime") ?? ""),
-        { timeout: 30_000 }).toBeGreaterThanOrEqual(requestedAt)
-      await participantSync.getByRole("button", { name: "Close", exact: true }).click()
+      await participant.getByRole("region", { name: "Rusty", exact: true })
+        .getByRole("button", { name: "Sync now", exact: true }).click()
+      await expect.poll(confirmed, { timeout: 30_000 }).toEqual(expect.arrayContaining(savedHeads))
+      await participant.goto("about:blank")
 
       await ownerDevice.goto(ownerWorkspaceUrl)
       await expect(ownerDevice.getByRole("region", { name: "Original board", exact: true })).toBeVisible({ timeout: 30_000 })
@@ -366,6 +408,7 @@ test(`Given a participant copy and a current owner Identity device ${storageDesc
       await expect(ownerDevice.getByRole("button", { name: "Open Ray sync after owner offline — Engineer" }))
         .toBeVisible({ timeout: 30_000 })
       await returningOwnerSync.getByRole("button", { name: "Close", exact: true }).click()
+      await participant.goto(participantWorkspaceUrl)
     }
 
     await participant.getByRole("button", { name: "Sync", exact: true }).click()
