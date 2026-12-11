@@ -1,6 +1,6 @@
 import { assertWorkspaceNotDeparting } from "../storageWorkspaceDeparture"
 import { captureIdentityProfile } from "../domain/identity"
-import type { WorkspaceRecordSigner } from "@meta-uber/mesh-workspace"
+import { createWorkspaceSuccessionPolicy, type WorkspaceRecordSigner } from "@meta-uber/mesh-workspace"
 import { type LocalProfile } from "../domain/identity"
 import { resolveLocalSigningContext } from "../domain/localSigningContext"
 import { assertSigningContextCurrent, signingEvidence, signWithContext } from "../domain/signingContext"
@@ -80,6 +80,13 @@ export async function ownerWorkspaceRecordSigning(profile: LocalProfile, workspa
 }
 
 type RecordStore = Pick<PeerStore, "getWorkspaceCredential" | "getWorkspaceAuthority" | "listPeers">
+
+export function signWorkspaceSuccessionPolicy(profile: LocalProfile, credential: WorkspaceMeshCredential,
+  successorPersonId: string | null, eligibleEditorPersonIds: string[], store: RecordStore) {
+  return retryWorkspaceRecordSigning(async () =>
+    createWorkspaceSuccessionPolicy(profile, credential.workspaceId, successorPersonId, eligibleEditorPersonIds, credential.epoch,
+      new Date().toISOString(), await meshRecordSigning(profile, credential, { kind: "owner" }, store)))
+}
 
 /** Keep each existing operation's rights; participants do not acquire an Owner requirement. */
 export async function meshRecordSigning(profile: LocalProfile, expected: WorkspaceMeshCredential,

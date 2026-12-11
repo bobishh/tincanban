@@ -7,7 +7,7 @@ import type { DeviceCertificate, WorkspaceGrant } from "../domain/model"
 import { defaultProofStore, createWorkspaceGrant } from "../domain/proofs"
 import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
 import { type WorkspaceDeparture, createWorkspaceDeviceRevocation, type WorkspaceDeviceRevocation,
-  createWorkspaceRevocation, createWorkspaceSuccessionPolicy, createWorkspaceSuccessionVote, createWorkspaceSuccessionClaim,
+  createWorkspaceRevocation, createWorkspaceSuccessionVote, createWorkspaceSuccessionClaim,
   type WorkspaceMemberBundle, type WorkspaceOwnershipTransfer, type WorkspaceSuccessionPolicy,
   type WorkspaceSuccessionVote, type WorkspaceSuccessionClaim } from "./meshRecords"
 import { type WorkspaceMeshCredential, type WorkspacePeerRecord } from "./peerStore"
@@ -19,7 +19,7 @@ import { assertKeeperGrantGeneration, emptyRevocationGeneration, reconcilePriorP
 import { runKeeperRevocationActions } from "./keeperRevocationActions"
 import { nextKeeperRevocationEpoch } from "./keeperGrantEpoch"
 import { workspaceOwnerSigningContext } from "./workspaceOwnerSigning"
-import { meshRecordSigning, retryWorkspaceRecordSigning } from "./meshRecordSigning"
+import { meshRecordSigning, retryWorkspaceRecordSigning, signWorkspaceSuccessionPolicy } from "./meshRecordSigning"
 import { persistVerifiedPeerBundle, persistWorkspaceParticipantGrant, renewWorkspaceParticipantAccess } from "./durableMeshPeerAdmission"
 import { recoverScopeAuthority, createOwnershipProposal, mergeSuccessionState as mergeSuccessionStateInScope,
   ownershipTransfersWithPending, persistScopeAuthoritySnapshot, planOwnershipMerge, preflightScopeAuthoritySnapshot,
@@ -158,9 +158,7 @@ export abstract class DurableMeshAuthority extends DurableMeshCredentials {
       successorPersonId: personId, eligibleEditorPersonIds: eligible })
     let policy!: WorkspaceSuccessionPolicy
     for (const action of actions) {
-      if (action === "createPolicy") policy = await retryWorkspaceRecordSigning(async () =>
-        createWorkspaceSuccessionPolicy(profile, workspaceId, personId, eligible, credential!.epoch,
-          new Date().toISOString(), await meshRecordSigning(profile, credential!, { kind: "owner" }, this.store)))
+      if (action === "createPolicy") policy = await signWorkspaceSuccessionPolicy(profile, credential!, personId, eligible, this.store)
       if (action === "setPolicy") await defaultStorage.withWorkspaceAuthorityMutation(workspaceId,
         context => context.write(() => this.store.putWorkspaceCredential({ ...credential!, updatedAt: new Date().toISOString(),
             catalog: { ...meshCatalog(credential!), successionPolicy: policy, successionVotes: [] } })
@@ -178,9 +176,7 @@ export abstract class DurableMeshAuthority extends DurableMeshCredentials {
     const eligible = meshRustRuntime().state.eligibleEditorPersonIds(await this.store.listPeers(workspaceId))
     const refresh = meshRustRuntime().state.planSuccessionPolicyRefresh(current, eligible, credential.epoch)
     if (!refresh.changed) return
-    const policy = await retryWorkspaceRecordSigning(async () =>
-      createWorkspaceSuccessionPolicy(profile, workspaceId, refresh.successorPersonId, eligible, credential.epoch,
-        new Date().toISOString(), await meshRecordSigning(profile, credential, { kind: "owner" }, this.store)))
+    const policy = await signWorkspaceSuccessionPolicy(profile, credential, refresh.successorPersonId, eligible, this.store)
     const persist = () => this.store.putWorkspaceCredential({ ...credential, updatedAt: new Date().toISOString(),
       catalog: { ...meshCatalog(credential), successionPolicy: policy, successionVotes: [] } })
     if (authorityContext) {
