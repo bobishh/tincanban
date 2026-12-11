@@ -7,7 +7,7 @@ import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
 import { encodePairingFrame, inspectPairingFrame } from "@meta-uber/mesh-pairing"
 import { adoptEnrolledIdentity, bootstrapIdentity, resetIdentityStorageForTest, sha256Base64Url, signEnvelope, toBase64Url } from "../domain/identity"
 import { certHashDefault, createDelegatedCertificate, createWorkspaceGrant, defaultProofStore } from "../domain/proofs"
-import { createWorkspaceOwnershipTransfer, keyId, verifyWorkspaceGrant } from "./meshRecords"
+import { createWorkspaceOwnershipTransfer, createWorkspaceSuccessionPolicy, keyId, verifyWorkspaceGrant } from "./meshRecords"
 import { assertRequiredMeshCapabilities, DurableMesh, isMeshDialNetworkFailure } from "./durableMesh"
 import { isNativeKeeperRoute } from "./nativeKeeperRoute"
 import { workspaceRecordSigning } from "./meshRecordSigning"
@@ -538,6 +538,44 @@ describe("DurableMesh peer catalog gossip", () => {
       store: { getWorkspaceCredential: async () => ({ localGrant: { payload: { role: "editor" } } }) } as never })
     await expect(mesh.voteForSuccessor("workspace", "editor")).rejects.toThrow("The owner has not enabled ownership recovery")
     await mesh.dispose()
+  })
+
+  it.each(["compatible", "superseded"] as const)("Given a named successor, when authority refreshes during signing and is %s on retry, then persist only a current claim", async mode => {
+    resetIdentityStorageForTest()
+    const owner = await bootstrapIdentity("Owner")
+    resetIdentityStorageForTest()
+    const editor = await bootstrapIdentity("Named successor")
+    const workspaceId = crypto.randomUUID()
+    const localGrant = await createWorkspaceGrant(owner, workspaceId, editor.identity.personId, "editor")
+    const policy = await createWorkspaceSuccessionPolicy(owner, workspaceId, editor.identity.personId, [editor.identity.personId], 1)
+    let credential: WorkspaceMeshCredential = { version: 1, workspaceId, ownerPersonId: owner.identity.personId,
+      ownerPublicKey: owner.identity.publicKey, ownerCertificates: [owner.certificate], localGrant,
+      transportSecret: "mesh-secret", epoch: 1, updatedAt: new Date().toISOString(), catalog: { successionPolicy: policy } }
+    const refreshed = { ...credential, catalog: { successionPolicy: policy, departures: [] } }
+    let authorityReads = 0
+    const readAuthority = async () => {
+      authorityReads++
+      if (authorityReads <= 3) return null
+      return mode === "superseded" && authorityReads > 4 ? { ...refreshed, epoch: refreshed.epoch + 1 } : refreshed
+    }
+    const transfer = vi.fn(async (_previousOwner: string, next: WorkspaceMeshCredential) => { credential = next })
+    const mesh = new DurableMesh({ transport: {} as never, workspace: {} as never,
+      workspaceStore: { readAuthorityHeads: async () => ["head"] } as never, getProfile: async () => editor,
+      store: { getWorkspaceCredential: async () => credential, getWorkspaceAuthority: readAuthority,
+        listWorkspaceCredentials: async () => [credential], listWorkspaceAuthorities: async () => [],
+        listPeers: async () => [], transferWorkspaceCredential: transfer,
+        putWorkspaceCredential: async (next: WorkspaceMeshCredential) => { credential = next },
+      } as never })
+    try {
+      if (mode === "superseded") {
+        await expect(mesh.claimSuccession(workspaceId)).rejects.toThrow("Workspace record authority does not match current membership")
+        expect(transfer).not.toHaveBeenCalled()
+        return
+      }
+      await mesh.claimSuccession(workspaceId)
+      expect(transfer).toHaveBeenCalledOnce()
+      expect(credential).toMatchObject({ ownerPersonId: editor.identity.personId, epoch: 2 })
+    } finally { await mesh.dispose() }
   })
 
   it("refuses to start ownership transfer to a peer without durable receipt support", async () => {
