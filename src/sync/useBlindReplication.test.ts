@@ -516,6 +516,29 @@ it("Given the full pass is still checking the profile, when the owner clicks Syn
   } finally { profile.resolve(true); board.resolve(true); await action }
 })
 
+it("Given profile sync is stalled and the board already started a read, when the owner clicks Sync now, then read the board again after that read finishes", async () => {
+  const f = await fixture()
+  await setReplicaPreference(f.personId, f.identity)
+  await setReplicaPreference(f.personId, f.workspace)
+  const profile = Promise.withResolvers<boolean>()
+  const board = Promise.withResolvers<boolean>()
+  runtime.identitySync.mockReturnValueOnce(profile.promise)
+  runtime.workspaceSync.mockResolvedValueOnce(true).mockReturnValueOnce(board.promise)
+  const controller = f.start()
+  let action: Promise<void> | undefined
+  try {
+    await vi.waitFor(() => expect(runtime.identitySync).toHaveBeenCalledOnce())
+    void controller.syncWorkspace({ workspaceId: f.workspace.workspaceId, changed: false })
+    await vi.waitFor(() => expect(runtime.workspaceSync).toHaveBeenCalledTimes(2))
+
+    action = controller.syncNow()
+    board.resolve(true)
+
+    await vi.waitFor(() => expect(runtime.workspaceSync).toHaveBeenCalledTimes(3), { timeout: 500 })
+    expect(controller.statuses.value[replicaKey(f.identity)]?.phase).toBe("syncing")
+  } finally { board.resolve(true); profile.resolve(true); await action }
+})
+
 it("Given one board's mirror is held, when another board is active, then its mirror still syncs", async () => {
   const f = await fixture()
   const other: BlindReplicaConfig = { ...f.workspace, workspaceId: "workspace-held", scopeId: `held-${crypto.randomUUID()}` }

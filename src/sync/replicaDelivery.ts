@@ -111,7 +111,7 @@ export function createReplicaDelivery(host: ReplicaDeliveryHost, backgroundLimit
     if (!scoped.canContinue()) return
     const failures: string[] = []
     const jobs = host.workspaceJobs(session).filter(job => job.workspaceId === workspaceId && job.selectable)
-    await Promise.all(jobs.map(job => enqueueBinding(scoped, failures, session, job, false)))
+    await Promise.all(jobs.map(job => enqueueBinding(scoped, failures, session, job, false, true)))
     if (scoped.canContinue() && failures.length) host.report(failures, true)
   }
 
