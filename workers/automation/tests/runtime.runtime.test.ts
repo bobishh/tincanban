@@ -475,11 +475,10 @@ describe("automation Worker", () => {
   it("Given a private route for a Reflux-owned participant, When its UUID mail recipient arrives without local integration storage, Then submit directly to Reflux", async () => {
     const integrationId = crypto.randomUUID();
     const address = `jobs-${"b".repeat(32)}@example.test`;
-    const getByName = vi.fn(() => { throw new Error("Reflux email ingress must not consult the Durable Object"); });
     const refluxEnv = { ...testEnv, INTEGRATIONS_JSON: "[]", EVENT_STORAGE_SECRET: undefined,
       REFLUX_ORIGIN: "https://reflux.example.test", REFLUX_SERVICE_TOKEN: "test-only-reflux-service-token-with-enough-entropy",
       EMAIL_ROUTES_JSON: JSON.stringify([{ id: integrationId, address, mailbox: "owner@example.test" }]),
-      AUTOMATION: { getByName } } as unknown as WorkerEnv;
+      AUTOMATION: undefined };
     const urls: string[] = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = new Request(input, init);
@@ -505,7 +504,6 @@ describe("automation Worker", () => {
       await deliver(`jobs-${"c".repeat(32)}@example.test`, unknownRoute);
       expect(unknownRoute).toEqual(["Unknown automation forwarding address"]);
       expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(getByName).not.toHaveBeenCalled();
     } finally { vi.unstubAllGlobals(); }
   });
 
@@ -587,6 +585,15 @@ describe("automation Worker", () => {
       expect(fetchMock).not.toHaveBeenCalled();
       expect(getByName).not.toHaveBeenCalled();
     } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("Given a Worker without local state, when Reflux is unavailable, then return a retryable error", async () => {
+    const request = new Request("https://automation.example.test/v2/capabilities");
+    const productionEnv = { ...testEnv, AUTOMATION: undefined, REFLUX_ORIGIN: undefined,
+      REFLUX_SERVICE_TOKEN: undefined };
+    const response = await worker.fetch(request, productionEnv, createExecutionContext());
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "Reflux processing is not configured" });
   });
 
   it("Given a clear vacancy decision, When Clef classifies intake, Then it records a review instead of claiming a board write", async () => {

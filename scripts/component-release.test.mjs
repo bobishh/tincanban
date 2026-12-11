@@ -15,6 +15,13 @@ const listFiles = directory => readdirSync(directory, { withFileTypes: true }).f
   return entry.isDirectory() ? listFiles(path) : [path];
 });
 
+test('production Automation exposes Reflux ingress without a local Durable Object binding', () => {
+  const config = JSON.parse(readFileSync(new URL('../workers/automation/wrangler.jsonc', import.meta.url), 'utf8'));
+  assert.equal(config.vars.REFLUX_ORIGIN, 'https://reflux.meta-uber-engineer.dev');
+  assert.deepEqual(config.durable_objects?.bindings ?? [], []);
+  assert.ok(config.migrations.every(migration => !migration.deleted_classes?.length));
+});
+
 test('frontend compatibility metadata stays on the legacy frontend-only contract', () => {
   const value = frontendReleaseMetadata(artifact);
   assert.equal(value.kind, 'tincanban-release-cohort');

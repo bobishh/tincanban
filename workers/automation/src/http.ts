@@ -32,7 +32,7 @@ export async function readJson(request: Request, maximumBytes = maxJsonBytes): P
   return value as JsonObject;
 }
 
-export function corsHeaders(request: Request, env: WorkerEnv): Headers {
+export function corsHeaders(request: Request, env: Pick<WorkerEnv, "CORS_ORIGINS" | "PUBLIC_ORIGIN">): Headers {
   const headers = new Headers({ "cache-control": "no-store", "x-content-type-options": "nosniff" });
   const origin = request.headers.get("origin");
   if (!origin) return headers;

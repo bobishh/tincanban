@@ -11,6 +11,7 @@ export default defineConfig({
     remoteBindings: false,
     miniflare: {
       bindings: { REFLUX_ORIGIN: "" },
+      durableObjects: { AUTOMATION: { className: "AutomationCoordinator", useSQLite: true } },
       // Workerd can load the captured bundle directly as a native module.
       // Sending it through Vite's WebSocket RPC also inlines its large source map.
       ...(artifactConfig ? { modulesRules: [{ type: "ESModule", include: ["**/bundle/index.js"], fallthrough: true }] } : {}),

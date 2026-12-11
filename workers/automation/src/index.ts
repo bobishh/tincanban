@@ -48,11 +48,16 @@ export interface WorkerEnv {
   CF_VERSION_METADATA?: WorkerReleaseBindings["CF_VERSION_METADATA"];
 }
 
+type WorkerBindings = Omit<WorkerEnv, "AUTOMATION"> & Partial<Pick<WorkerEnv, "AUTOMATION">>;
 type JsonObject = Record<string, unknown>;
+
+function hasLocalAutomation(env: WorkerBindings): env is WorkerEnv {
+  return !env.REFLUX_ORIGIN && env.AUTOMATION !== undefined;
+}
 
 const maxActivationJsonBytes = 24 * 1024 * 1024;
 const defaultHandler = {
-  async fetch(request: Request, env: WorkerEnv, executionCtx?: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: WorkerBindings, executionCtx?: ExecutionContext): Promise<Response> {
     const telemetry = configureAutomationTelemetry(env);
     let response: Response = json({ error: "Automation request failed" }, 500);
     try {
@@ -81,7 +86,7 @@ const defaultHandler = {
     return response;
   },
 
-  async email(message: ForwardableEmailMessage, env: WorkerEnv, executionCtx?: ExecutionContext): Promise<void> {
+  async email(message: ForwardableEmailMessage, env: WorkerBindings, executionCtx?: ExecutionContext): Promise<void> {
     const telemetry = configureAutomationTelemetry(env);
     try {
       await withAutomationSpan(telemetry, "automation.email.ingress", {
@@ -94,12 +99,13 @@ const defaultHandler = {
           message.setReject(reason);
         };
         try {
-          const route = await findEmailIntegration(env, message.to);
+          const local = hasLocalAutomation(env) ? env : undefined;
+          const route = await findEmailIntegration(env, message.to, local);
           if (!route) {
             reject("Unknown automation forwarding address");
             return;
           }
-          if (!env.REFLUX_ORIGIN) {
+          if (local) {
             if (!route.integration) {
               reject("Unknown automation forwarding address");
               return;
@@ -132,7 +138,7 @@ const defaultHandler = {
           const stableSourceId = parsed.messageId ?? `sha256:${rawHash}`;
           const eventId = await digestId(`${route.integrationId}:email:${stableSourceId}`);
           const payload: AutomationEvent = { source: "email", receivedAt: new Date().toISOString(), message: parsed, rawMime: encodeBase64Url(new Uint8Array(bytes)) };
-          if (env.REFLUX_ORIGIN) {
+          if (!local) {
             const result = await forwardRefluxEmailIngress(route.integrationId, {
               eventId,
               sourceId: stableSourceId,
@@ -151,7 +157,7 @@ const defaultHandler = {
             reject("Automation event storage is not configured");
             return;
           }
-          const result = await coordinator(env, route.integrationId).enqueueEmail({
+          const result = await coordinator(local, route.integrationId).enqueueEmail({
             eventId,
             sourceId: stableSourceId,
             bodyHash: rawHash,
@@ -170,17 +176,17 @@ const defaultHandler = {
       catch { /* Telemetry lifecycle support must not alter email delivery. */ }
     }
   },
-} satisfies ExportedHandler<WorkerEnv>;
+} satisfies ExportedHandler<WorkerBindings>;
 
 export default defaultHandler;
 
-async function handleFetch(request: Request, env: WorkerEnv): Promise<Response> {
+async function handleFetch(request: Request, env: WorkerBindings): Promise<Response> {
   const url = new URL(request.url);
   const cors = corsHeaders(request, env);
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
   if (request.method === "GET" && url.pathname === "/health") return json({ status: "ready", ...workerReleaseIdentity(env) }, 200, cors);
   if (isPrivateEmailIngressPath(url.pathname)) return json({ error: "Not found" }, 404, cors);
-  if (env.REFLUX_ORIGIN) return forwardRefluxRequest(request, env, cors);
+  if (!hasLocalAutomation(env)) return forwardRefluxRequest(request, env, cors);
   if (url.pathname.startsWith("/v2/application-review/")) return handleApplicationReviewApi(request, env, cors);
   if (url.pathname.startsWith("/v2/automation-instances/")) return handleAutomationInstanceApi(request, env, cors);
   if (url.pathname.startsWith("/v2/")) return handleOwnerApi(request, env, cors);
@@ -358,12 +364,12 @@ type EmailIntegrationRoute =
   | { integrationId: string; privateRecipient: true; integration?: AutomationIntegration }
   | { integrationId: string; privateRecipient: false; integration: AutomationIntegration };
 
-async function findEmailIntegration(env: WorkerEnv, recipient: string): Promise<EmailIntegrationRoute | null> {
+async function findEmailIntegration(env: WorkerBindings, recipient: string, local?: WorkerEnv): Promise<EmailIntegrationRoute | null> {
   const address = normalizeEmail(recipient);
   const route = privateEmailRoutes(env).find(value => constantTimeEqual(value.address, address));
   if (route) {
-    if (env.REFLUX_ORIGIN) return { integrationId: route.id, privateRecipient: true };
-    const integration = await getIntegration(env, route.id);
+    if (!local) return { integrationId: route.id, privateRecipient: true };
+    const integration = await getIntegration(local, route.id);
     return { integrationId: route.id, integration, privateRecipient: true };
   }
   const integration = parseIntegrations(env).find((candidate) => candidate.emailAddress === address);

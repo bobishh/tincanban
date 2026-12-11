@@ -1,10 +1,10 @@
 # Cloudflare automation worker
 
-Production Worker preserves the signed public HTTP API and forwards requests to
-Reflux. Reflux reactions own classification, participant identity, state and
-retryable writes. The Worker has no production execution fallback. Its Durable
-Object adapter remains for isolated domain tests and local development; with
-`REFLUX_ORIGIN` configured, it neither opens participant state nor processes alarms.
+The production Worker forwards the signed public HTTP API and Email Routing
+events to Reflux. Reflux reactions own classification, participant identity,
+state and retryable writes. The Durable Object adapter runs in isolated tests.
+The production configuration keeps the original SQLite class migration so its
+stored data remains available for recovery.
 
 `REFLUX_SERVICE_TOKEN` authenticates this HTTP bridge. Owner signatures and the
 configured public origin remain required by the existing domain handlers. Gateway
@@ -201,9 +201,12 @@ pnpm test:runtime
 
 `pnpm dev:e2e` starts the local-only browser-test Worker on Wrangler's default local port. Its separate `wrangler.e2e.jsonc` config exposes `POST /__test/configure` and `POST /__test/email` and contains test-only secrets; never deploy it.
 
-`pnpm dev` runs local Wrangler. The AI binding reaches Cloudflare Workers AI and may incur usage charges when an event alarm performs classification.
+`pnpm dev` runs the Reflux bridge under local Wrangler. Configure an authorized
+Reflux endpoint with `REFLUX_ORIGIN` and an ignored `REFLUX_SERVICE_TOKEN` to
+exercise forwarding. Use `pnpm dev:e2e` to run the local test participant.
 
-Set local secrets in an ignored `.dev.vars` file:
+For a local test participant with custom credentials, set its secrets in an
+ignored `.dev.vars` file:
 
 ```dotenv
 HUMAN_CHECK_SECRET=replace-with-at-least-32-random-bytes
@@ -392,14 +395,16 @@ evidence; they do not imply a coordinated frontend or Rusty release.
 - `GET /health` reports Worker readiness.
 - `POST /v1/challenge` with `{ "integrationId": "applications" }` returns an HMAC-signed arithmetic challenge.
 - `POST /v1/intake/{integrationId}` accepts the bounded website submission plus `humanCheckToken` and `humanCheckAnswer`. Optional `Idempotency-Key` makes client retries return the original event; distinct keys remain distinct events. A challenge nonce can be used once.
-- `POST /v1/integrations/{integrationId}/identity` requires the operator bearer token and returns an independent automation identity's public keys and device certificate. Private seeds stay encrypted in that integration's Durable Object.
-- `PUT /v1/integrations/{integrationId}/activation` requires the operator bearer token and a signed, scope-matched grant plus admitted snapshot.
-- `GET /v1/integrations/{integrationId}/events/{eventId}` requires the operator bearer token and returns redacted event status and decision summary.
 - `POST /v2/integrations/{uuid}/email`: signed owner request with the dedicated `email` action; returns private forwarding address, Gmail confirmation link and redacted recent event status. A public status observation cannot be replayed to retrieve this private setup.
-- `GET /v1/integrations/{integrationId}/email`: equivalent operator-authenticated setup/status endpoint.
 - Cloudflare's `email()` accepts either a private capability recipient or a legacy recipient with an approved outer sender. It never trusts mail header target IDs.
 
-New intake returns HTTP 202 after the Durable Object has stored the event. Clef or page-fetch failures stay retryable and move to `failed` after eight attempts. Unrelated, ambiguous, or not-yet-authorable decisions remain `review`; no response calls those events applied.
+The local test adapter also exposes the operator-authenticated
+`/v1/integrations/{integrationId}` identity, activation, email and event
+endpoints. Its stored identity seeds and event payloads are encrypted.
+
+Production intake returns HTTP 202 after Reflux durably stores the event. Clef
+or page-fetch failures stay retryable and move to `failed` after eight attempts.
+Unrelated, ambiguous, or not-yet-authorable decisions remain `review`.
 
 ## Production deployment
 
