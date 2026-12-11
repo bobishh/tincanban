@@ -15,7 +15,7 @@ import { receiveWorkspaceEngineBootstrap } from "./workspaceEngineJournal"
 import { createReceivedHistoryBaselineRepository } from "./receivedHistoryBaselineRepository"
 import { workspaceEngineHistoryLineage } from "./workspaceEngineHistory"
 
-export type IncomingWorkspaceCommitRequest = Omit<IncomingWorkspacePreflight, "kind"> & {
+export type IncomingWorkspaceCommitRequest = Omit<IncomingWorkspacePreflight, "kind" | "reuseGuard"> & {
   kind: "incoming-workspace-commit"
   guard: MessagePort
 }
@@ -23,7 +23,7 @@ export type IncomingWorkspaceCommitRequest = Omit<IncomingWorkspacePreflight, "k
 type IncomingProjection = { heads: string[]; hashes: string[]; editor?: WorkspaceEditorUpdate }
 export type IncomingWorkspaceCommitResult =
   | { phase: "unadmitted"; error: string; boundaryPending: boolean }
-  | { phase: "committed"; revision: string | null; projection?: IncomingProjection }
+  | { phase: "committed"; revision: string | null; projection?: IncomingProjection; packetReusable?: boolean }
 
 type CommitDocument = Automerge.Doc<WorkspaceDocumentV2>
 type CommittedWorkspace = { doc: CommitDocument; credentialFingerprint: string; replay: VerifiedIncomingAdmission;
@@ -118,7 +118,7 @@ export async function commitStoredIncomingWorkspace(request: IncomingWorkspaceCo
       admitted = true
       if (!prepared) {
         await requestWorkspaceCommitGuard(request.guard, false)
-        return { phase: "committed", revision: transaction.capturedRevision }
+        return { phase: "committed", revision: transaction.capturedRevision, packetReusable: true }
       }
       let activeHeads: string[] | null = null
       let result: IncomingWorkspaceCommitResult = { phase: "committed", revision: null }
@@ -126,9 +126,10 @@ export async function commitStoredIncomingWorkspace(request: IncomingWorkspaceCo
         activeHeads = await requestWorkspaceCommitGuard(request.guard, writing)
       }, async committed => {
         const revision = await storage.readWorkspaceRevision(request.workspaceId) ?? null
-        await rememberIncomingPacket(request.packet, committed.doc, storage, committed.credentialFingerprint,
+        const remembered = await rememberIncomingPacket(request.packet, committed.doc, storage, committed.credentialFingerprint,
           request.profile, committed.replay, transaction.capturedBaselineId, committed.priorRevision ?? revision ?? undefined).catch(() => undefined)
-        result = { phase: "committed", revision, projection: committedProjection(committed, activeHeads, revision ?? undefined) }
+        result = { phase: "committed", revision, packetReusable: remembered === true,
+          projection: committedProjection(committed, activeHeads, revision ?? undefined) }
       }, request.profile)
       return result
     })

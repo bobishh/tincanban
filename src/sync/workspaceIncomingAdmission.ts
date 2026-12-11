@@ -20,12 +20,13 @@ import type { RemoteCausalSourceRequest } from "./workspaceCausalSource"
 import { matchesWorkspaceAdmissionAuthority, packetMatchingVerifiedAuthority } from "./authorityFingerprint"
 import { hasOnlyStoredAdmissionProofs } from "./workspaceAdmissionCheckpoint"
 import type { WorkerHistoryBasis } from "./workspaceBasisAdmission"
+import { requestWorkspaceCommitGuard } from "./workspaceCommitGuard"
 
 type AdmissionProfile = Pick<LocalProfile, "identity" | "certificate">
 
 type WorkspaceAdmission = Awaited<ReturnType<typeof evaluateIncomingWorkspaceAdmission>>
 export type IncomingWorkspacePreflight = { kind: "incoming-workspace-preflight"; workspaceId: string;
-  packet: { bytes: Uint8Array; authorization: unknown }; profile?: AdmissionProfile; basis?: WorkerHistoryBasis }
+  packet: { bytes: Uint8Array; authorization: unknown }; profile?: AdmissionProfile; basis?: WorkerHistoryBasis; reuseGuard?: MessagePort }
 export type PreparedWorkspace =
   | { phase: "ready"; remote: Automerge.Doc<WorkspaceDocumentV2>; local: Automerge.Doc<WorkspaceDocumentV2> | undefined;
       admission: WorkspaceAdmission; receivedBasis?: WasmVerifiedReceivedHistoryBaseline }
@@ -34,9 +35,26 @@ export type PreparedWorkspace =
       receivedBasis?: WasmVerifiedReceivedHistoryBaseline }
 
 export async function checkStoredIncomingWorkspace(request: IncomingWorkspacePreflight) {
+  if (request.reuseGuard) return checkStoredIncomingPacketReuse(request, request.reuseGuard)
   await withStoredIncomingWorkspace(request, async prepared => {
     if (prepared) releaseAdmissionDocuments(prepared.remote, prepared.local)
   })
+}
+
+async function checkStoredIncomingPacketReuse({ workspaceId, packet, profile }: IncomingWorkspacePreflight, guard: MessagePort) {
+  if (typeof window !== "undefined") throw new Error("Incoming workspace reuse requires a worker")
+  let matched = false
+  try {
+    const storage = new WorkspaceIdentityStorage(profile?.identity.personId)
+    await storage.withWorkspaceTransaction(workspaceId, async transaction => {
+      const revision = transaction.capturedRevision
+      matched = Boolean(revision) && await reuseIncomingPacket(workspaceId, packet, transaction, profile)
+      if (matched && revision) await requestWorkspaceCommitGuard(guard, false, undefined, revision)
+    })
+  } catch (error) {
+    // Let the commit path report storage and admission errors. Preserve guard rejection on a hit.
+    if (matched) throw error
+  } finally { guard.close() }
 }
 
 export async function withStoredIncomingWorkspace<T>(request: Omit<IncomingWorkspacePreflight, "kind">,

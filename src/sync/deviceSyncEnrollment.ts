@@ -493,8 +493,12 @@ async function receiveEnrollmentApproval(context: EnrollmentContext, run: number
   await context.identityChanged?.()
   await context.durableMesh!.receiveInvitation(enrolled.meshWorkspaces, ids, enrolled.profile, enrolled.grants)
   await traceEnrollmentOperation(invite, "guest.receive-workspaces", () => replica.receive(snapshot, true, historyReader))
-  const ownerIds = enrolled.meshWorkspaces.filter(item => item.ownerPersonId === enrolled.profile.identity.personId).map(item => item.workspaceId)
-  await context.durableMesh!.ensureOwnerWorkspaces(ownerIds, node.endpointId, enrolled.profile)
+  // A first-copy ACK echoes the offer. The adopted node prepares its local
+  // routes during mesh startup; only a newly exported ACK needs them here.
+  if (!firstCopy) {
+    const ownerIds = enrolled.meshWorkspaces.filter(item => item.ownerPersonId === enrolled.profile.identity.personId).map(item => item.workspaceId)
+    await context.durableMesh!.ensureOwnerWorkspaces(ownerIds, node.endpointId, enrolled.profile)
+  }
   await context.workspaceStore!.activate(enrolled.activeWorkspaceId)
   await acknowledgeEnrolledWorkspaces(connection, replica, invite.secret, firstCopy ?? await replica.snapshot(), () => {
     if (!isCurrent(context, run)) throw new Error("Device enrollment was cancelled")

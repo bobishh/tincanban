@@ -12,7 +12,7 @@ import type { WorkspaceExportProgress, WorkspaceExportSummary } from "../domain/
 import type { WorkspaceRecoveryRequest } from "./workspaceRecoveryWorkerOperations"
 import type { RemoteCausalSourceRequest } from "./workspaceCausalSource"
 import type { IncomingWorkspacePreflight } from "./workspaceIncomingAdmission"
-import type { IncomingWorkspaceCommitRequest } from "./workspaceIncomingCommit"
+import type { IncomingWorkspaceCommitRequest, IncomingWorkspaceCommitResult } from "./workspaceIncomingCommit"
 import type { WorkspaceReclassificationRequest } from "./workspaceStartupAdmission"
 import type { StoredDeltaAdmissionRequest, StoredRetainedDeltaBaseRequest } from "./workspaceDeltaAdmissionOperation"
 import type { PeerHistoryReceiveInput, PeerHistoryReceiveOperation, PeerReceiveHostCall } from "./peerHistoryReceiveWorkerOperation"
@@ -45,6 +45,8 @@ let unwatchTelemetry: (() => void) | undefined
 let idleTimer: ReturnType<typeof setTimeout> | undefined
 let nextId = 0
 let selectedWorkspace: (() => string) | undefined
+// Only a routing hint. The worker verifies every reuse against its current storage basis.
+let lastReusableIncomingPacket: { workspaceId: string; byteLength: number } | undefined
 
 export function keepWorkspaceDocumentWorkerReady(readWorkspaceId: () => string) {
   selectedWorkspace = readWorkspaceId
@@ -70,6 +72,7 @@ function retire(target: Worker, error?: Error): void {
   unwatchTelemetry?.()
   unwatchTelemetry = undefined
   worker = undefined
+  lastReusableIncomingPacket = undefined
   for (const job of pending.values()) {
     clearTimeout(job.timer)
     job.reject(error ?? new Error("Workspace document worker stopped"))
@@ -156,12 +159,28 @@ export async function preflightIncomingWorkspaceInWorker(workspaceId: string, by
 }
 
 export async function commitIncomingWorkspaceInWorker(request: Omit<IncomingWorkspaceCommitRequest, "kind" | "guard">,
-  guard: (writing: boolean) => Promise<string[] | null>) {
-  const copy = request.packet.bytes.slice()
+  guard: (writing: boolean) => Promise<string[] | null>): Promise<IncomingWorkspaceCommitResult> {
+  const { workspaceId, profile, basis, packet: { bytes, authorization } } = request
+  const recent = lastReusableIncomingPacket
+  if (!basis && recent?.workspaceId === workspaceId && recent.byteLength === bytes.byteLength) {
+    const copy = bytes.slice()
+    let revision: string | undefined
+    await withWorkspaceCommitGuard(async (writing, _purpose, reusedRevision) => {
+      revision = reusedRevision
+      return guard(writing)
+    }, port => runDocumentJob({ kind: "incoming-workspace-preflight", workspaceId, profile,
+      packet: { bytes: copy, authorization }, reuseGuard: port }, undefined, [port, copy.buffer]))
+    if (revision !== undefined) return { phase: "committed", revision }
+  }
+  const copy = bytes.slice()
   const result = await withWorkspaceCommitGuard(guard, port => runDocumentJob({ ...request, kind: "incoming-workspace-commit", guard: port,
     packet: { ...request.packet, bytes: copy } }, undefined, [port, copy.buffer]))
-  if (result && typeof result === "object" && "incomingCommit" in result) return result.incomingCommit
-  throw new Error("Workspace commit worker returned an unexpected result")
+  if (!result || typeof result !== "object" || !("incomingCommit" in result)) {
+    throw new Error("Workspace commit worker returned an unexpected result")
+  }
+  const commit = result.incomingCommit
+  if (!basis && commit.phase === "committed" && commit.packetReusable) lastReusableIncomingPacket = { workspaceId, byteLength: bytes.byteLength }
+  return commit
 }
 
 export async function executeWorkspaceCommandInWorker(request: WorkspaceCommandInput,

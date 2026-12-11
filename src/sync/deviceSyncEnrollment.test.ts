@@ -1,8 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { DeviceEnrollmentInvitation } from "@meta-uber/mesh-pairing"
 import { decodePairingFrame, encodePairingFrame } from "@meta-uber/mesh-pairing"
-import { dialEnrollmentPeer, sendEnrollmentRejection } from "./deviceSyncEnrollment"
+import { dialEnrollmentPeer, requestDeviceEnrollment, sendEnrollmentRejection, type EnrollmentContext } from "./deviceSyncEnrollment"
 import type { SyncConnection, SyncNode } from "./transport"
+import { bootstrapIdentity, toBase64Url } from "../domain/identity"
+import { defaultStorage } from "../storage"
+import * as enrollment from "./enrollment"
+import * as workspaceSets from "./workspaceSet"
+import * as acknowledgements from "./enrollmentAcknowledgement"
+import * as persistentNode from "./persistentNode"
 import { meshTraceSnapshot } from "./meshTrace"
 import * as telemetry from "./telemetry"
 
@@ -15,6 +21,68 @@ const connection = (): SyncConnection => ({
 const invitation = {
   issuerEndpoint: "owner-endpoint",
 } as DeviceEnrollmentInvitation
+
+it("Given a first workspace copy, when route preparation is busy, then acknowledge the installed copy and hand off to the durable mesh", async () => {
+  const profile = await bootstrapIdentity()
+  const invite = { ...invitation, invitationId: crypto.randomUUID(), secret: "first-copy-secret" }
+  const workspaces = [{ id: "board", title: "Large board" }]
+  const meshWorkspaces = [{ workspaceId: "board", ownerPersonId: profile.identity.personId }]
+  const offered = new Uint8Array([1, 2, 3])
+  const replica = {
+    resolveProofs: vi.fn(async () => offered), validate: vi.fn(async () => {}), receive: vi.fn(async () => {}),
+    snapshot: vi.fn(),
+  }
+  const route = Promise.withResolvers<void>()
+  const mesh = {
+    validateInvitation: vi.fn(async () => new Map()), receiveInvitation: vi.fn(async () => {}),
+    ensureOwnerWorkspaces: vi.fn(() => route.promise), waitUntilListening: vi.fn(async () => {}),
+  }
+  const readApproval = async () => encodePairingFrame("enroll-approved", invite.secret, new Uint8Array())
+  const approval = {
+    send: vi.fn(async () => {}), closeSend: vi.fn(async () => {}),
+    read: readApproval, readPairingFrame: readApproval,
+  }
+  const pairing = { openStream: async () => approval, acceptStream: vi.fn(), close: vi.fn(async () => {}) }
+  const activate = vi.fn(async () => {})
+  const handoffNode = vi.fn(async () => {})
+  const context = {
+    state: { step: { value: "" }, error: { value: "" }, authCode: { value: "" }, replacementPersonId: { value: "" } },
+    getProfile: async () => profile, pauseMesh: async () => {}, stopNode: async () => {}, setNode: vi.fn(), handoffNode,
+    currentRun: () => 1, nextRun: () => 1, workspaceStore: { activate }, durableMesh: mesh,
+  } as unknown as EnrollmentContext
+  const spies = [
+    vi.spyOn(persistentNode, "startPersistentNode").mockResolvedValue({
+      dial: async () => pairing, endpointId: "guest-endpoint",
+      accept: vi.fn(), createGossipEngine: vi.fn(), close: vi.fn(async () => {}),
+    }),
+    vi.spyOn(enrollment, "createEnrollmentRequest").mockResolvedValue(new Uint8Array()),
+    vi.spyOn(enrollment, "preflightEnrollment").mockResolvedValue({
+      profile, payload: { workspaces, meshWorkspaces, snapshot: toBase64Url(offered), grants: [] },
+    } as never),
+    vi.spyOn(enrollment, "installEnrollment").mockResolvedValue({
+      profile, meshWorkspaces, grants: [], activeWorkspaceId: "board",
+    } as never),
+    vi.spyOn(workspaceSets, "workspaceSet").mockReturnValue(replica as never),
+    vi.spyOn(defaultStorage, "readWorkspaceRevision").mockResolvedValue(undefined),
+    vi.spyOn(acknowledgements, "sendEnrollmentHandoffConfirmation").mockResolvedValue(),
+  ]
+  const acknowledge = vi.spyOn(acknowledgements, "acknowledgeEnrolledWorkspaces").mockResolvedValue()
+  const request = requestDeviceEnrollment(context, invite)
+  try {
+    await vi.waitFor(() => expect(context.state.step.value).toBe("enroll-guest-done"))
+    expect(replica.receive).toHaveBeenCalledOnce()
+    expect(activate).toHaveBeenCalledWith("board")
+    expect(acknowledge).toHaveBeenCalledWith(expect.anything(), replica, invite.secret, offered, expect.any(Function))
+    expect(handoffNode).toHaveBeenCalledWith("Enrollment finished")
+    expect(mesh.ensureOwnerWorkspaces).not.toHaveBeenCalled()
+    expect(replica.snapshot).not.toHaveBeenCalled()
+  } finally {
+    route.resolve()
+    await request
+    acknowledge.mockRestore()
+    for (const spy of spies) spy.mockRestore()
+  }
+})
 
 describe("device enrollment dialing", () => {
   afterEach(() => vi.useRealTimers())

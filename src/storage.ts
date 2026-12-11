@@ -30,12 +30,15 @@ import {
   readWorkspaceSnapshot,
   type StoredWorkspaceSnapshot,
   openWorkspaceJournal,
+  requestResult,
+  transactionDone,
   readLocalJournal,
   recordsForWorkspace,
   type StoredChange,
   type StoredProofRecord,
   type StoredReceiptRecord,
   type StoredCausalEvidence,
+  type StoredWorkspaceRevision,
   type WorkspaceEngineCheckpoint,
 } from "./storageJournal"
 import { withWorkspaceMutation } from "./workspaceMutation"
@@ -326,8 +329,22 @@ export class WorkspaceStorage extends StorageTransactionAccess {
   private async loadWorkspaceEngineDocument(workspaceId: string): Promise<LoadedWorkspaceDocument | undefined> {
     if (typeof window === "undefined") {
       if (typeof indexedDB === "undefined") return
-      const stored = await this.readRevisionRecord(workspaceId)
+      const transaction = (await openWorkspaceJournal()).transaction(["revisions", "snapshots"])
+      const done = transactionDone(transaction)
+      const stored = await requestResult(transaction.objectStore("revisions").get(workspaceId)) as StoredWorkspaceRevision | undefined
+      // Only a writer that commits the admitted snapshot with the engine marks this revision.
+      const snapshot = stored?.workspaceEngine && stored.editorRevision === stored.revision
+        ? await requestResult(transaction.objectStore("snapshots").get(workspaceId)) as StoredWorkspaceSnapshot | undefined
+        : undefined
+      await done
       if (!stored?.workspaceEngine) return
+      if (snapshot) {
+        let doc: Automerge.Doc<WorkspaceDocumentV2> | undefined
+        try { doc = Automerge.load<WorkspaceDocumentV2>(snapshot.bytes) }
+        catch { /* Recover an unreadable projection from the checkpoint. */ }
+        if (doc && canReuseDocument(doc, workspaceId, snapshot.heads)) return { doc, heads: [...snapshot.heads].sort() }
+        if (doc) Automerge.free(doc)
+      }
       const { readWorkspaceEngineDocument } = await import("./sync/workspaceEngineCheckpoint")
       const doc = Automerge.load<WorkspaceDocumentV2>(readWorkspaceEngineDocument(stored.workspaceEngine))
       const heads = Automerge.getHeads(doc).sort()

@@ -1,4 +1,4 @@
-import { clone, free, getHeads, hasHeads, load, view, type Doc } from "@automerge/automerge/slim"
+import { clone, free, hasHeads, view, type Doc } from "@automerge/automerge/slim"
 import { openWorkspaceControlGraph } from "@meta-uber/mesh-replication/open-workspace-history"
 import type { WorkspaceDocumentV2 } from "../domain/model"
 import type { WorkspaceExportProgress } from "../domain/workspaceBundle"
@@ -6,8 +6,7 @@ import { initializeAutomerge } from "../crdt"
 import { createEntityHistoryProjection } from "../domain/history"
 import { initializePolicyBrowserRuntime } from "../iroh"
 import { defaultStorage } from "../storage"
-import { openWorkspaceJournal, readWorkspaceBasisSnapshot, readWorkspaceSnapshot, requestResult, transactionDone,
-  type StoredWorkspaceRevision, type StoredWorkspaceSnapshot } from "../storageJournal"
+import { readWorkspaceBasisSnapshot, readWorkspaceSnapshot } from "../storageJournal"
 import { WorkspaceBoundaryPendingError, WorkspaceDocumentRejectedError } from "../workspaceAvailability"
 import { readStoredAdmittedWorkspaceBytes, readStoredWorkspaceBytes } from "./historyCheckpointVerification"
 import { listWorkspaceAttachments } from "./workspaceAttachments"
@@ -251,7 +250,11 @@ function isEditorRead(request: WorkspaceDocumentOperation): request is EditorRea
 }
 
 function readEditor(request: EditorRead) {
-  if (request.kind === "stored-editor-update") return readStoredEditorUpdate(request.workspaceId, request.heads)
+  if (request.kind === "stored-editor-update") {
+    return withSavedEditor(request.workspaceId, (doc, revision) => ({
+      editorUpdate: createWorkspaceEditorUpdate(doc, revision, request.heads),
+    }), "editor-heads")
+  }
   return withSavedEditor(request.workspaceId, (doc, revision) => ({ editorSnapshot: createWorkspaceEditorSnapshot(doc, revision) }), "revision")
 }
 
@@ -270,32 +273,6 @@ async function readStoredControlGraph({ workspaceId, heads, snapshot }: Extract<
       return openWorkspaceControlGraph(view(admitted, heads), snapshot)
     } finally { free(admitted) }
   } finally { free(saved.doc) }
-}
-
-async function readStoredEditorUpdate(workspaceId: string, heads: string[]) {
-  const projection = await readCommittedEditorProjection(workspaceId)
-  if (projection) {
-    const doc = load<WorkspaceDocumentV2>(projection.snapshot.bytes)
-    try {
-      if (doc.id === workspaceId && getHeads(doc).sort().join() === projection.snapshot.heads.join()) {
-        return { editorUpdate: createWorkspaceEditorUpdate(doc, projection.revision, heads) }
-      }
-    } finally { free(doc) }
-  }
-  return withSavedEditor(workspaceId, (doc, revision) => ({ editorUpdate: createWorkspaceEditorUpdate(doc, revision, heads) }),
-    "editor-heads")
-}
-
-async function readCommittedEditorProjection(workspaceId: string) {
-  const transaction = (await openWorkspaceJournal()).transaction(["revisions", "snapshots"])
-  const done = transactionDone(transaction)
-  const revision = await requestResult(transaction.objectStore("revisions").get(workspaceId)) as StoredWorkspaceRevision | undefined
-  // Only a writer that stores the SDK checkpoint and its admitted snapshot together marks this revision.
-  const snapshot = revision?.workspaceEngine && revision.editorRevision === revision.revision
-    ? await requestResult(transaction.objectStore("snapshots").get(workspaceId)) as StoredWorkspaceSnapshot | undefined
-    : undefined
-  await done
-  if (revision && snapshot) return { revision: revision.revision, snapshot }
 }
 
 async function withSavedEditor<T extends WorkspaceDocumentResult>(workspaceId: string,

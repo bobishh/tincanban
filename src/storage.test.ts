@@ -399,6 +399,38 @@ describe("Document & Change-hash persistence (Requirement 1.7)", () => {
     }
   })
 
+  it("Given a committed engine projection, when enrollment reads the board, then reuse it until a revision change invalidates it", async () => {
+    const previousIndexedDb = globalThis.indexedDB
+    const previousNavigator = globalThis.navigator
+    const doc = Automerge.from(createWorkspaceDoc(crypto.randomUUID(), "Enrolled board", profile.identity.personId, "blank"))
+    const bytes = Automerge.save(doc)
+    const engine = { configuration: "{}", bytes: "checkpoint", authorityFingerprint: "authority" }
+    const materialize = vi.spyOn(await import("./sync/workspaceEngineCheckpoint"), "readWorkspaceEngineDocument").mockReturnValue(bytes)
+    vi.stubGlobal("navigator", { locks: { request: async (_name: string, operation: () => Promise<unknown>) => operation() } })
+    vi.stubGlobal("indexedDB", new IDBFactory())
+    try {
+      await storage.withWorkspaceTransaction(doc.id, transaction =>
+        transaction.commitWorkspace(doc, bytes, [], undefined, undefined, undefined, undefined, undefined, engine))
+      const admitted = await storage.loadWorkspaceDoc(doc.id)
+      try {
+        expect(admitted?.heads).toEqual(Automerge.getHeads(doc).sort())
+        expect(materialize).not.toHaveBeenCalled()
+      } finally { if (admitted) Automerge.free(admitted.doc) }
+
+      await storage.withWorkspaceAuthorityMutation(doc.id, context => context.write(async () => {}))
+      const reopened = await storage.loadWorkspaceDoc(doc.id)
+      try {
+        expect(reopened?.heads).toEqual(Automerge.getHeads(doc).sort())
+        expect(materialize).toHaveBeenCalledExactlyOnceWith(engine)
+      } finally { if (reopened) Automerge.free(reopened.doc) }
+    } finally {
+      materialize.mockRestore()
+      Automerge.free(doc)
+      vi.stubGlobal("indexedDB", previousIndexedDb)
+      vi.stubGlobal("navigator", previousNavigator)
+    }
+  })
+
   it("Given a cross-database authority mutation, When its write fails, Then the admission revision was invalidated first", async () => {
     const doc = Automerge.from<WorkspaceDocumentV2>(createWorkspaceDoc(crypto.randomUUID(), "Authority ordering", profile.identity.personId, "blank"))
     try {

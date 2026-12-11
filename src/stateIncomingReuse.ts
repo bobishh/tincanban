@@ -42,9 +42,11 @@ type IncomingPacketBinding = Omit<IncomingPacketEntry, keyof IncomingPacket>
 export async function rememberIncomingPacket(packet: IncomingPacket, doc: IncomingPacketBinding["root"], storage: WorkspaceStorage,
   credentialFingerprint: string, profile?: Pick<LocalProfile, "identity" | "certificate">,
   admission?: VerifiedIncomingAdmission, baselineId?: string | null,
-  boundRevision?: string) {
+  boundRevision?: string): Promise<true | void> {
   const binding = await incomingPacketBinding(packet, doc, storage, credentialFingerprint, profile, admission, baselineId, boundRevision)
-  if (binding) rememberIncomingPacketBinding(packet, binding)
+  if (!binding) return
+  rememberIncomingPacketBinding(packet, binding)
+  return true
 }
 
 async function incomingPacketBinding(packet: IncomingPacket, doc: Pick<WorkspaceDocumentV2, "id" | "ownerPersonId">,
