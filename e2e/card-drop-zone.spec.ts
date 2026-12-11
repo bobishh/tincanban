@@ -1,13 +1,19 @@
-import { expect, test } from "./support/coverage"
+import { expect, test as base, type Page } from "./support/coverage"
 import { populatedBoard } from "./support/detailedBoard"
 import { writeFile } from "node:fs/promises"
+
+const test = base.extend<{ boardPage: Page }>({
+  boardPage: [async ({ page }, use) => {
+    await populatedBoard(page, true)
+    await use(page)
+  }, { timeout: 60_000 }],
+})
 
 test.use({ trace: "off", reducedMotion: "no-preference" })
 
 for (const targetHasCard of [false, true]) {
-  test(`Given a tall source and ${targetHasCard ? "short" : "empty"} destination, when dropping near the column bottom, then card moves and survives reload`, async ({ page }) => {
+  test(`Given a tall source and ${targetHasCard ? "short" : "empty"} destination, when dropping near the column bottom, then card moves and survives reload`, async ({ boardPage: page }) => {
     test.setTimeout(120_000)
-    await populatedBoard(page, true)
     if (targetHasCard) await page.evaluate(async () => {
       const state = (await import("/src/test/stateFixture.ts")).useTincanban()
       const destination = state.genericColumns.value.find(column => column.title === "Applied")!
@@ -32,8 +38,7 @@ for (const targetHasCard of [false, true]) {
   })
 }
 
-test("Given storage failure, when dropping near an empty column bottom, then card returns and retry moves it", async ({ page }) => {
-  await populatedBoard(page, true)
+test("Given storage failure, when dropping near an empty column bottom, then card returns and retry moves it", async ({ boardPage: page }) => {
   await page.evaluate(() => { (window as unknown as { __TINCANBAN_INJECT_STORAGE_FAILURE__: boolean }).__TINCANBAN_INJECT_STORAGE_FAILURE__ = true })
   await dropNearBottom(page)
   await expect(page.getByRole("status").filter({ hasText: "Move failed" })).toContainText("Move failed", { timeout: 15_000 })
@@ -45,8 +50,7 @@ test("Given storage failure, when dropping near an empty column bottom, then car
   await expect(page.getByRole("status").filter({ hasText: "Item moved" })).toContainText("Item moved", { timeout: 15_000 })
 })
 
-test("Given 55 detailed leads, when a card drops into blank column space, then pointer response and main-thread work stay below 200ms", async ({ page }, testInfo) => {
-  await populatedBoard(page, true)
+test("Given 55 detailed leads, when a card drops into blank column space, then pointer response and main-thread work stay below 200ms", async ({ boardPage: page }, testInfo) => {
   const destinationId = await page.getByRole("region", { name: "Applied", exact: true }).getAttribute("data-column-id")
   const source = page.getByRole("button", { name: "Open Performance card 54", exact: true })
   await source.hover()
@@ -109,7 +113,7 @@ test("Given 55 detailed leads, when a card drops into blank column space, then p
   await expect(page.getByRole("region", { name: "Applied", exact: true }).getByRole("button", { name: "Open Performance card 54", exact: true })).toBeVisible()
 })
 
-async function dropNearBottom(page: import("@playwright/test").Page) {
+async function dropNearBottom(page: Page) {
   const source = page.getByRole("button", { name: "Open Performance card 54", exact: true })
   await source.hover()
   const sourceBounds = (await source.boundingBox())!
@@ -131,7 +135,7 @@ async function dropNearBottom(page: import("@playwright/test").Page) {
   await page.mouse.up()
 }
 
-async function blankColumnPoint(page: import("@playwright/test").Page) {
+async function blankColumnPoint(page: Page) {
   // Starting a drag can scroll and reveal virtualized cards; use current column bounds.
   const column = page.getByRole("region", { name: "Applied", exact: true })
   const bounds = (await column.boundingBox())!
