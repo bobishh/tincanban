@@ -265,6 +265,29 @@ describe("live mesh heartbeat", () => {
 })
 
 describe("incremental workspace control plane", () => {
+  it("Given an authenticated workspace session with stale control state, when anti-entropy runs, then send updated preferences without rereading the board", async () => {
+    const sent: Uint8Array[] = []
+    const read = vi.fn()
+    let mesh = { preferences: "old" }
+    const session = liveWorkspaceControl({
+      openStream: async () => ({ send: async frame => { sent.push(frame) }, closeSend: async () => {}, read: async () => new Uint8Array() }),
+      acceptStream: () => new Promise(() => {}), close: vi.fn(async () => {}),
+    }, "secret", { read, merge: vi.fn(), activate: vi.fn(), readMesh: async () => mesh }, "workspace", "remote")
+    try {
+      await session.publish()
+      expect(sent).toHaveLength(1)
+      mesh = { preferences: "current" }
+      await session.reconcile?.()
+      expect(sent).toHaveLength(2)
+      const current = decodePairingFrame(sent[1]!, "mesh-control-sync", "secret")
+      expect(JSON.parse(new TextDecoder().decode(current))).toMatchObject({ workspaceId: "workspace", mesh })
+
+      await session.reconcile?.()
+      expect(sent).toHaveLength(2)
+      expect(read).not.toHaveBeenCalled()
+    } finally { await session.close() }
+  })
+
   it("Given control history exceeds 256 KiB, when published, then bounded frames deliver the complete state once", async () => {
     const sent: Uint8Array[] = []
     const mesh = { signedCatalog: "s".repeat(300_000) }

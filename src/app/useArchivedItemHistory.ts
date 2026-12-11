@@ -13,10 +13,14 @@ export function useArchivedItemHistory(core: Pick<AppBoardContext, "tincanban" |
   const archivedHistoryLoading = ref(false), archivedHistoryError = ref(""), archivedHistoryNotice = ref("")
   const archivedHistoryHasMore = ref(true)
   let generation = 0, session: Promise<Session> | undefined
+  const releaseSession = () => {
+    const previous = session
+    session = undefined
+    void previous?.then(value => value.dispose(), () => {})
+  }
   const reset = () => {
     generation++
-    const previous = session; session = undefined
-    void previous?.then(value => value.dispose(), () => {})
+    releaseSession()
     archivedItemHistory.value = []; archivedHistoryLoading.value = false; archivedHistoryHasMore.value = true
     archivedHistoryError.value = ""; archivedHistoryNotice.value = ""
   }
@@ -47,7 +51,10 @@ export function useArchivedItemHistory(core: Pick<AppBoardContext, "tincanban" |
       archivedHistoryHasMore.value = page.hasMore
       if (!page.entries.length && !page.hasMore) archivedHistoryNotice.value = "No earlier archived versions"
     } catch (error) {
-      if (captured === generation) archivedHistoryError.value = error instanceof Error ? error.message : "Could not read earlier history"
+      if (captured !== generation) return
+      archivedHistoryError.value = error instanceof Error ? error.message : "Could not read earlier history"
+      if (archivedHistoryError.value === "Workspace signing authority changed") archivedItemHistory.value = []
+      if (!archivedItemHistory.value.length) releaseSession()
     } finally { if (captured === generation) archivedHistoryLoading.value = false }
   }
   const readArchivedItemVersion = async (hash: string) => {

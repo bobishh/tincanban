@@ -319,8 +319,9 @@ export function createLiveWorkspaceControl(
     readHistoryDocument: (descriptor, workspaceId) => peerHistory.readDocument(descriptor, workspaceId),
     async reconcile() {
       if (stopped) return
+      // The workspace journal reconciles documents separately from this control session.
       try { await measureScopePhase("scope.reconcile-total", workspaceId, remoteDeviceId,
-        () => scope.reconcile(sendFrame)) }
+        () => scope.publish(sendFrame)) }
       catch (error) { if (!stopped) throw error }
     },
     async publish() {

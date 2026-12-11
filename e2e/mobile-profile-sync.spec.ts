@@ -46,6 +46,9 @@ test("Given an enrolled mobile owner device with large history, when desktop pho
     await expect(enrolled).toBeVisible()
     await join.getByRole("button", { name: "Close", exact: true }).click()
     await host.getByRole("button", { name: "Close", exact: true }).click()
+    // Close a device that has finished enrollment and exchanged durable peer routes.
+    await Promise.all([page, phone].map(device =>
+      expect(device.getByRole("img", { name: "Mesh connected", exact: true })).toBeVisible({ timeout: 45_000 })))
     await phone.goto("about:blank")
     await page.getByRole("button", { name: "Settings", exact: true }).click()
     const data = await page.evaluate(() => {
@@ -63,7 +66,9 @@ test("Given an enrolled mobile owner device with large history, when desktop pho
     await expect(photo).toBeVisible()
     const source = await photo.getAttribute("src")
     await phone.goto(new URL("/", page.url()).href)
-    await expect(phone.getByLabel("Workspace role: owner")).toBeVisible()
+    await expect(phone.getByLabel("Workspace role: owner")).toBeVisible({ timeout: 30_000 })
+    await expect(phone.getByRole("region", { name: "Mobile profile board", exact: true })
+      .getByRole("button", { name: "Open Mobile profile history", exact: true })).toBeVisible()
     await phone.getByRole("button", { name: "Menu", exact: true }).click()
     await phone.getByRole("button", { name: "Sync", exact: true }).click()
     await expect(phone.getByRole("tab")).toHaveCount(0)
