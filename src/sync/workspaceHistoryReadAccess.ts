@@ -6,6 +6,45 @@ import { createRustyIdentityProfileScopeFetcher, ensureRustyWorkspaceScopeAuthor
 import { assertParticipantStorageAccess } from "./workspaceRustyGuard"
 import { createArchiveRemote } from "@meta-uber/mesh-replication/history-archive-remote"
 import { getPrivateReplicaProgress, privateReplicaBinding } from "./privateReplicaRepository"
+import { readAuthorizedWorkspaceAuthority, type WorkspaceSigningPorts } from "./workspaceSigning"
+import type { WorkspaceDocumentV2 } from "../domain/model"
+
+type HistoryReadDocument = Pick<WorkspaceDocumentV2, "id" | "ownerPersonId">
+
+export async function createWorkspaceArchiveReadGuard(doc: HistoryReadDocument, profile: LocalProfile, ensureCurrent: () => void,
+  ports: WorkspaceSigningPorts<HistoryReadDocument>) {
+  const authorize = async () => {
+    ensureCurrent()
+    const read = () => readAuthorizedWorkspaceAuthority(doc, profile, "history-recovery-read", ports)
+    try { return await read() }
+    catch (error) {
+      if (!(error instanceof Error) || error.message !== "Workspace signing authority changed") throw error
+      return await read()
+    } finally { ensureCurrent() }
+  }
+  const initial = await authorize()
+  const scopeGenesis = initial?.scopeAuthoritySnapshot?.genesis
+  const genesisBinding = canonicalizeJson(scopeGenesis ?? null)
+  let authorityRevision = ports.authorityFingerprint(initial)
+  const guard = async () => {
+    const current = await authorize()
+    if (canonicalizeJson(current?.scopeAuthoritySnapshot?.genesis ?? null) !== genesisBinding) {
+      throw new Error("Workspace signing authority changed")
+    }
+    authorityRevision = ports.authorityFingerprint(current)
+  }
+  return {
+    scopeGenesis,
+    guard,
+    guardSource: async () => {
+      ensureCurrent()
+      const stored = await ports.readAuthority()
+      ensureCurrent()
+      // Recheck the live role if peers publish new policy or certificate evidence.
+      if (stored.invalid || ports.authorityFingerprint(stored.authority) !== authorityRevision) await guard()
+    },
+  }
+}
 
 /** Bind each old archive download to the original connection and the current signed workspace authority. */
 export function createWorkspaceArchiveDownloader(app: ReturnType<typeof useTincanban>, profile: LocalProfile,

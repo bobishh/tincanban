@@ -3,7 +3,6 @@ import { canonicalizeJson, fromBase64Url, isCurrentIdentityProfile, toBase64Url 
 import type { HistoryEntry } from "../domain/history"
 import { exportPrivateReplicaState } from "../sync/privateReplicaRepository"
 import { authorityValidationFingerprint, readWorkspaceSigningAuthority } from "../sync/changeAuthorization"
-import { workspaceSigningContext } from "../sync/workspaceSigning"
 import { workspaceHistoryRecoverySources } from "../sync/workspaceHistoryRecoverySources"
 import { createReceivedHistoryBaselineRepository } from "../sync/receivedHistoryBaselineRepository"
 import { parseWireHistoryBaseline, type WireHistoryBaseline } from "../product-replica"
@@ -12,7 +11,7 @@ import type { PeerHistoryBaselineDescriptor } from "../sync/workspaceSetHistory"
 import { capturePeerHistoryBaselineDescriptor } from "../sync/workspaceSetHistory"
 import type { ArchiveObjectReadBinding } from "@meta-uber/mesh-replication/history-archive"
 import { selectActiveHistoryRoute } from "./workspaceActiveHistoryRoute"
-import { archiveScopeFetch, createWorkspaceArchiveDownloader } from "../sync/workspaceHistoryReadAccess"
+import { archiveScopeFetch, createWorkspaceArchiveDownloader, createWorkspaceArchiveReadGuard } from "../sync/workspaceHistoryReadAccess"
 import { createPeerHistoryBackupReader, type PeerHistoryBackupReader } from "../sync/peerHistoryBackupReader"
 
 import { createArchivedHistoryWorkerClient, type ArchivedHistorySource, type ArchivedVersion } from "../sync/workspaceArchivedHistoryClient"
@@ -45,7 +44,7 @@ export async function createWorkspaceArchivedHistorySession(app: ReturnType<type
   }
   ensureCurrent()
   const workspace = await app.readWorkspaceSummary(workspaceId)
-  const signing = await workspaceSigningContext(workspace, profile, "history-recovery-read", "workspaceId", undefined, {
+  const { guard, guardSource, scopeGenesis } = await createWorkspaceArchiveReadGuard(workspace, profile, ensureCurrent, {
     readAuthority: () => readWorkspaceSigningAuthority(workspaceId), authorityFingerprint: authorityValidationFingerprint,
     workspaceRole: async (_workspace, signer, stored) => {
       const role = await readStoredWorkspaceRole(workspaceId, signer, stored && authorityValidationFingerprint(stored.authority))
@@ -53,22 +52,6 @@ export async function createWorkspaceArchivedHistorySession(app: ReturnType<type
       return role
     },
   })
-  const guard = async () => {
-    ensureCurrent()
-    await signing.requireCurrent()
-    ensureCurrent()
-  }
-  // Recheck the full workspace role at each operation boundary. Individual
-  // object reads within that operation need the admitted authority revision.
-  const authorityRevision = await signing.requireCurrent()
-  const guardSource = async () => {
-    ensureCurrent()
-    const stored = await readWorkspaceSigningAuthority(workspaceId)
-    if (stored.invalid || authorityValidationFingerprint(stored.authority) !== authorityRevision) {
-      throw new Error("Workspace signing authority changed")
-    }
-    ensureCurrent()
-  }
   const repository = createReceivedHistoryBaselineRepository(workspaceId, ensureCurrent)
   const activeRead = repository.readActive()
   const backup = createPeerHistoryBackupReader({ workspaceId, personId: profile.identity.personId,
@@ -84,9 +67,8 @@ export async function createWorkspaceArchivedHistorySession(app: ReturnType<type
     await guardSource()
     return remote?.(target, baselineId, objectId, binding)
   }
-  const [stored, current, peerSources, active] = await Promise.all([
+  const [stored, peerSources, active] = await Promise.all([
     repository.readArchiveRecords(),
-    readWorkspaceSigningAuthority(workspaceId),
     workspacePeerHistoryRecoverySources(profile.identity.personId, workspaceId, guardSource, readObject),
     activeRead,
   ])
@@ -94,12 +76,10 @@ export async function createWorkspaceArchivedHistorySession(app: ReturnType<type
     ? { sources: [], download: async () => undefined }
     : await loadStorageHistory(app, workspaceId, profile, guardSource, ensureCurrent)
   await guard()
-  if (current.invalid) throw new Error("Workspace permissions could not be verified")
-  const admittedScope = current.authority?.scopeAuthoritySnapshot
-  if (!admittedScope && (archive.sources.length || peerSources.length)) throw new Error("History requires this board's saved signed access record")
+  if (!scopeGenesis && (archive.sources.length || peerSources.length)) throw new Error("History requires this board's saved signed access record")
   // Historical checkpoints may precede current control changes. Current reading rights were checked above;
   // Native separately verifies their original controller against this immutable signed genesis.
-  const trustedScopeAuthority = admittedScope ? { genesis: admittedScope.genesis, grants: [], grantIssuers: [],
+  const trustedScopeAuthority = scopeGenesis ? { genesis: scopeGenesis, grants: [], grantIssuers: [],
     revocations: [], controlTransfers: [], successionTransfers: [] } : undefined
   const routes = archive.sources.flatMap(source => {
     const envelope = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(source.signedJson)) as {

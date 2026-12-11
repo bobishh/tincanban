@@ -18,14 +18,17 @@ export type WorkspaceSigningPorts<Document extends SigningDocument = WorkspaceDo
   workspaceRole: (doc: Document, profile: LocalProfile, stored?: ReadAuthority) => Promise<WorkspaceRole>
 }
 
+export async function readAuthorizedWorkspaceAuthority<Document extends SigningDocument>(doc: Document, profile: LocalProfile,
+  purpose: string, ports: WorkspaceSigningPorts<Document>): Promise<StoredAuthority | null> {
+  const stored = await ports.readAuthority()
+  if (stored.invalid) throw new Error("Workspace signing authority could not be verified")
+  await assertWorkspaceSigningAccess(doc, profile, stored, purpose, ports.workspaceRole)
+  return stored.authority
+}
+
 export async function workspaceSigningContext<Document extends SigningDocument>(doc: Document, profile: LocalProfile,
   purpose: string, scopeField: string, factory: WorkspaceSigningContextFactory | undefined, ports: WorkspaceSigningPorts<Document>) {
-  const currentAuthority = async () => {
-    const stored = await ports.readAuthority()
-    if (stored.invalid) throw new Error("Workspace signing authority could not be verified")
-    await assertWorkspaceSigningAccess(doc, profile, stored, purpose, ports.workspaceRole)
-    return ports.authorityFingerprint(stored.authority)
-  }
+  const currentAuthority = async () => ports.authorityFingerprint(await readAuthorizedWorkspaceAuthority(doc, profile, purpose, ports))
   const revision = await currentAuthority()
   const requireCurrent = async () => {
     const latest = await currentAuthority()

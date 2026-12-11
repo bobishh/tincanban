@@ -21,6 +21,7 @@ import { records } from "./workspaceChangeProofStore"
 import { workspaceSigningContext } from "./workspaceSigning"
 import { readWorkspaceSigningAuthority, authorityValidationFingerprint, workspaceRole } from "./changeAuthorization"
 import { buildPublicBoardDeliveryPolicy } from "../public/publicDeliveryPolicy"
+import { createWorkspaceArchiveReadGuard } from "./workspaceHistoryReadAccess"
 
 vi.mock("@automerge/automerge/slim", async () => {
   const actual = await vi.importActual<typeof Automerge>("@automerge/automerge/slim")
@@ -63,6 +64,31 @@ it("Given current workspace access, when creating a private history-read guard, 
     const result = await workspaceSigningContext(doc, profile, "history-recovery-read", "workspaceId", undefined, ports)
     await expect(result.requireCurrent()).resolves.toBeTypeOf("string")
     await expect(workspaceSigningContext(doc, profile, "unknown-history-operation", "workspaceId", undefined, ports)).rejects.toThrow(/permission/i)
+  } finally { Automerge.free(doc) }
+})
+
+it("Given an open archive read, when its workspace authority refreshes, then recheck the role without losing the signed history root", async () => {
+  const { profile, doc } = await fixture()
+  try {
+    await recordGenesisAuthority(doc, profile)
+    let { authority } = await readWorkspaceSigningAuthority(doc.id)
+    if (!authority) throw new Error("Expected stored workspace authority")
+    const root = authority.scopeAuthoritySnapshot?.genesis
+    expect(root).toBeTruthy()
+    const workspaceRole = vi.fn().mockResolvedValue("owner")
+    const archive = await createWorkspaceArchiveReadGuard(doc, profile, () => {}, {
+      readAuthority: async () => ({ authority, invalid: false }), authorityFingerprint: authorityValidationFingerprint, workspaceRole,
+    })
+    const previous = authorityValidationFingerprint(authority)
+    authority = { ...authority, catalog: { departures: [] } }
+    expect(authorityValidationFingerprint(authority)).not.toBe(previous)
+
+    await expect(archive.guardSource()).resolves.toBeUndefined()
+    expect(workspaceRole).toHaveBeenCalledTimes(2)
+    expect(archive.scopeGenesis).toEqual(root)
+
+    workspaceRole.mockResolvedValue("visitor")
+    await expect(archive.guard()).rejects.toThrow(/permission is unavailable/i)
   } finally { Automerge.free(doc) }
 })
 
