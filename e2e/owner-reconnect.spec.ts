@@ -350,14 +350,11 @@ test(`Given a participant copy and a current owner Identity device ${storageDesc
       const rayRustyPanel = participantSync.getByRole("region", { name: "Rusty", exact: true })
       const rayBoardStatus = rayRustyPanel.locator(".rusty-connection").getByRole("status")
       const rayBoardLastSync = rayRustyPanel.locator("time")
-      await expect(rayBoardStatus).toHaveText("Synced", { timeout: 30_000 })
-      await expect(rayBoardLastSync).toHaveAttribute("datetime")
-      const priorRaySync = Date.parse(await rayBoardLastSync.getAttribute("datetime") ?? "")
-      expect(Number.isFinite(priorRaySync)).toBe(true)
+      const requestedAt = Date.now()
       await rayRustyPanel.getByRole("button", { name: "Sync now", exact: true }).click()
       await expect(rayBoardStatus).toHaveText("Synced", { timeout: 30_000 })
       await expect.poll(async () => Date.parse(await rayBoardLastSync.getAttribute("datetime") ?? ""),
-        { timeout: 30_000 }).toBeGreaterThan(priorRaySync)
+        { timeout: 30_000 }).toBeGreaterThanOrEqual(requestedAt)
       await participantSync.getByRole("button", { name: "Close", exact: true }).click()
 
       await ownerDevice.goto(ownerWorkspaceUrl)

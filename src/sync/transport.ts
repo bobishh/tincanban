@@ -5,6 +5,9 @@ export type DuplexStream = MeshStream
 
 export type SyncConnection = MeshConnection
 
+const handshakeIoTimeoutMs = 5_000
+const handshakeResponseTimeoutMs = 15_000
+
 /** Bound handshake I/O independently of the verification and journal work that follows. */
 export async function openWorkspaceHandshakeStream(connection: SyncConnection): Promise<DuplexStream> {
   const stream = await handshakeIo("stream", () => connection.openStream())
@@ -12,14 +15,15 @@ export async function openWorkspaceHandshakeStream(connection: SyncConnection): 
     ...stream,
     send: bytes => handshakeIo("request", () => stream.send(bytes)),
     closeSend: () => handshakeIo("request finish", () => stream.closeSend()),
-    read: limit => handshakeIo("response", () => stream.read(limit)),
+    // The remote verifies admission and installs the session before responding.
+    read: limit => handshakeIo("response", () => stream.read(limit), handshakeResponseTimeoutMs),
   }
 }
 
-async function handshakeIo<T>(stage: string, operation: () => Promise<T>): Promise<T> {
+async function handshakeIo<T>(stage: string, operation: () => Promise<T>, timeoutMs = handshakeIoTimeoutMs): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new MeshNetworkError(`Workspace handshake ${stage} timed out`)), 5_000)
+    timer = setTimeout(() => reject(new MeshNetworkError(`Workspace handshake ${stage} timed out`)), timeoutMs)
   })
   try { return await Promise.race([operation(), deadline]) }
   finally { clearTimeout(timer) }

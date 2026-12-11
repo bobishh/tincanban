@@ -1,6 +1,6 @@
 import { ReplicaEngine, emptyReplicaState, type ReplicaPorts, type ReplicaState } from "@meta-uber/mesh-replication/replica-engine"
 import type { IdentityReplicaConfig } from "../product-replica/config"
-import { encryptPurposeBoundObject, decryptPurposeBoundObject, decodeBlindBytes, type BlindObject } from "@meta-uber/mesh-replication/rusty-replica"
+import { encryptPurposeBoundObject, decryptPurposeBoundObject, decodeBlindBytes, RustyResponseError, type BlindObject } from "@meta-uber/mesh-replication/rusty-replica"
 import { blindHash, canonicalBlindJson, inventoryBlindObjects, downloadBlindObject, uploadBlindObject,
   verifyBlindReceipt, type BlindReceipt, type BlindAccess } from "./blindClient"
 import { readIdentityReplicaRecord, type IdentityReplicaRecord } from "./identityReplicaProtocol"
@@ -80,13 +80,13 @@ export class IdentityReplica {
           },
         } })
       }
-      if (!await this.checkpointVerification.pull()) return undefined
+      if (!await this.pullCurrentInventory(this.checkpointVerification)) return undefined
       const inventory = this.checkpointVerification.inventoryStatus()!
       return inventory.maxSequence ?? inventory.cursor
     }
     this.maintainSnapshots = async () => {
       if (!store.prepareCheckpoint || !transport.checkpoint) return undefined
-      if (!await this.engine.pull()) return false
+      if (!await this.pullCurrentInventory()) return false
       const inventory = this.engine.inventoryStatus()!
       if (this.checkpointPending && this.checkpointPending.authorization.payload.expiresAt <= Date.now()) {
         this.checkpointPending = undefined
@@ -113,7 +113,7 @@ export class IdentityReplica {
       await store.guard()
       this.checkpointPending = undefined
       // Preserve any uncertain original upload. Its normal receipt/rejection path owns the outbox.
-      return this.engine.pull()
+      return this.pullCurrentInventory()
     }
   }
 
@@ -123,12 +123,20 @@ export class IdentityReplica {
     this.operations = next.then(() => undefined, () => undefined)
     return next
   }
+  private async pullCurrentInventory(engine = this.engine): Promise<boolean> {
+    try { return await engine.pull() }
+    catch (error) {
+      if (!(error instanceof RustyResponseError) || error.status !== 403 || error.message !== "Object unavailable") throw error
+      // Checkpoint replacement can retire a listed object before its download.
+      return engine.pull()
+    }
+  }
   private pushNow(operation = () => this.engine.push()): Promise<boolean> {
     return pushWithCheckpointRefresh({ guard: this.store.guard, read: this.store.repository.read,
-      commit: this.store.repository.commit, pull: () => this.engine.pull(), push: () => this.engine.push(),
+      commit: this.store.repository.commit, pull: () => this.pullCurrentInventory(), push: () => this.engine.push(),
       restart: this.restartEngine }, operation)
   }
-  pull(): Promise<boolean> { return this.run(() => this.engine.pull()) }
+  pull(): Promise<boolean> { return this.run(() => this.pullCurrentInventory()) }
   push(): Promise<boolean> { return this.run(() => this.pushNow()) }
   drainPending(): Promise<boolean> { return this.run(() => this.engine.drainPending()) }
   sync(): Promise<boolean> { return this.run(async () => {

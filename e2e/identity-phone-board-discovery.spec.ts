@@ -744,6 +744,9 @@ for (const role of ["owner", "editor"] as const) test(`Given an approved phone a
       return (await (await import("/src/sync/privateReplicaRepository.ts")).getReplicaConfigurations(profile.identity.personId))
         .filter(config => config.workspaceId === id).length
     }, workspaceId)).toBe(0)
+    // Board admission finishes before the two devices open their live workspace session.
+    await Promise.all([desktop, phone].map(device =>
+      expect(device.getByRole("img", { name: "Mesh connected", exact: true })).toBeVisible({ timeout: 45_000 })))
     await phone.getByRole("button", { name: /Open Retained only by source/u }).click()
     await phone.getByRole("dialog", { name: "Item overview" }).getByRole("button", { name: "Edit", exact: true }).click()
     const edit = phone.getByRole("dialog", { name: "Edit item" })

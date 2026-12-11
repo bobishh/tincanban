@@ -116,7 +116,8 @@ test("Given an expired Reflux participant, when the owner upgrades access, then 
           const current = await app.readWorkspaceBytes(workspaceId)
           executor = worker.personId
           grantId = packet.grant.payload.grantId
-          return JSON.stringify({ ...packet, initial: { ...packet.initial, document: encodeBlindBytes(current),
+          // Expiring access still uses the board's current Rusty mirror protocol.
+          return JSON.stringify({ ...packet, workspaceMirror: true, initial: { ...packet.initial, document: encodeBlindBytes(current),
             authorization: await exportAuthorizationBundle(current, profile) } })
         },
       })

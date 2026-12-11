@@ -762,12 +762,28 @@ describe("DurableMesh peer catalog gossip", () => {
       const result = stream.read().catch(error => error)
       const settled = vi.fn()
       void result.then(settled)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(settled).not.toHaveBeenCalled()
       await vi.advanceTimersByTimeAsync(5_000)
       expect(settled).toHaveBeenCalledWith(expect.objectContaining({ message: "Workspace handshake response timed out" }))
     } finally {
       reply.reject(new MeshNetworkError("Closed stalled stream"))
       vi.useRealTimers()
     }
+  })
+
+  it("Given the peer is still checking workspace authority, when its response arrives after ten seconds, then keep reading the open stream", async () => {
+    const reply = Promise.withResolvers<Uint8Array>()
+    const connection = { openStream: async () => ({ read: () => reply.promise }) } as unknown as SyncConnection
+    vi.useFakeTimers()
+    try {
+      const stream = await openWorkspaceHandshakeStream(connection)
+      const result = stream.read().catch(error => error)
+      await vi.advanceTimersByTimeAsync(10_000)
+      const frame = Uint8Array.of(42)
+      reply.resolve(frame)
+      expect(await result).toEqual(frame)
+    } finally { vi.useRealTimers() }
   })
 
   it("Given an incoming session wins a dial race, when the losing outgoing route fails, then connected UI stays healthy", async () => {

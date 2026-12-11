@@ -56,7 +56,7 @@ async function fixture() {
   return { config, record, root, objects, attempts, transport, store, loseReply: () => { failReply = true } }
 }
 
-it("Given an identity catalog compacted after inventory with a durable local outbox, when the next pull follows its failed old download, then admit the replacement without changing the original outbox", async () => {
+it("Given an identity catalog compacted after inventory with a durable local outbox, when the old download fails, then refresh inventory and admit the replacement in the same pull", async () => {
   const f = await fixture(), store = f.store("phone")
   f.loseReply()
   await expect(new IdentityReplica(f.config, "phone", store, f.transport).push()).rejects.toThrow("reply lost")
@@ -75,15 +75,24 @@ it("Given an identity catalog compacted after inventory with a durable local out
     return f.transport.download(access, id)
   })
   const replica = new IdentityReplica(f.config, "phone", store, { ...f.transport, inventory, download })
-  await expect(replica.pull()).rejects.toThrow("Object unavailable")
-  expect(store.progress()).toEqual(original)
-  expect(store.merge).not.toHaveBeenCalled()
   await expect(replica.pull()).resolves.toBe(true)
   expect(store.progress()).toMatchObject({ cursor: 7, pending: original.pending, lastUploaded: original.lastUploaded })
   expect(store.merge).toHaveBeenCalledOnce()
   expect(store.merge.mock.calls[0]![0].personalRoot.photo).toEqual(f.root.photo)
   expect(inventory.mock.calls.map(call => call[1])).toEqual([0, 0])
   expect(f.attempts).toHaveLength(1)
+})
+
+it("Given an identity catalog object remains unavailable after inventory refresh, when pulling, then preserve the cursor and report the failure", async () => {
+  const f = await fixture(), store = f.store("phone")
+  await new IdentityReplica(f.config, "source", f.store("source"), f.transport).push()
+  const download = vi.fn(async () => { throw new RustyResponseError("Object unavailable", { status: 403 }) })
+  const replica = new IdentityReplica(f.config, "phone", store, { ...f.transport, download })
+
+  await expect(replica.pull()).rejects.toThrow("Object unavailable")
+  expect(download).toHaveBeenCalledTimes(2)
+  expect(store.progress()).toEqual(emptyReplicaState("phone"))
+  expect(store.merge).not.toHaveBeenCalled()
 })
 
 it("Given identity recovery at an old storage cursor, when a checkpoint rejects the fresh upload, then automatically admit it and confirm a fresh upload with the observed sequence", async () => {
