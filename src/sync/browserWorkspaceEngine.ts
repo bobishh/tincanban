@@ -288,6 +288,7 @@ export async function captureWorkspaceMirrorSnapshot(workspace: string, scope: s
   const step = async (configuration: string, bytes: string, action: unknown) => {
     const result = JSON.parse(await evaluateWorkspaceInWorker(configuration, "null", bytes, JSON.stringify(action), Date.now())) as {
       checkpoint: string; rejection?: string; archiveSourceReady?: boolean
+      historyBaselineId?: string; mirror?: { archiveRoute?: string }
       effects: Array<{ type: string; object?: BlindObject }>
     }
     if (result.rejection) throw new Error(result.rejection)
@@ -297,8 +298,11 @@ export async function captureWorkspaceMirrorSnapshot(workspace: string, scope: s
   if (!current.archiveSourceReady) return
   const detached = await step(JSON.stringify({ ...config, mirror: undefined }), checkpoint.bytes,
     { type: "dispatch", event: { type: "mirrorDetached" } })
+  const route = current.mirror?.archiveRoute
+  const event = route && current.historyBaselineId ? { type: "mirrorSnapshot", baseline: current.historyBaselineId, route }
+    : { type: "mirrorSnapshot" }
   const sealed = await step(checkpoint.configuration, detached.checkpoint,
-    { type: "dispatch", event: { type: "mirrorSnapshot" } })
+    { type: "dispatch", event })
   const delivery = await step(checkpoint.configuration, sealed.checkpoint,
     { type: "dispatch", event: { type: "tickMirror", send: true } })
   return delivery.effects.find(effect => effect.type === "putObject")?.object

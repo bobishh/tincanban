@@ -46,11 +46,14 @@ async function processRequest(request: HistoryWorkerRequest) {
     scope.postMessage({ result: { storedOwnerHistory } })
     return
   }
-  if (request.kind === "rusty-history-backup") {
+  if (request.kind === "rusty-history-backup" || request.kind === "rusty-history-retain") {
     try {
       await initializePolicyBrowserRuntime()
-      const { connectRustyHistoryBackupStorage, prepareRustyHistoryBackup } = await import("./peerHistoryBackupWorkerOperation")
-      const result = await prepareRustyHistoryBackup(request, connectRustyHistoryBackupStorage(request.storage))
+      const { connectRustyHistoryBackupStorage, prepareRustyHistoryBackup, retainRustyHistoryBackup } = await import("./peerHistoryBackupWorkerOperation")
+      const storage = connectRustyHistoryBackupStorage(request.storage)
+      const result = request.kind === "rusty-history-retain"
+        ? await retainRustyHistoryBackup(request, storage).then(() => "retained" as const)
+        : await prepareRustyHistoryBackup(request, storage)
       scope.postMessage({ result })
     } finally { request.storage.close() }
     return

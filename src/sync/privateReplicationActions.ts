@@ -117,7 +117,7 @@ export function createPrivateReplicationActions(tincanban: ReturnType<typeof use
     const profile = tincanban.getCurrentProfile()
     if (!profile || profile.identity.personId !== lifecycle.identity()) throw new Error("Identity unavailable")
     const { revokeWorkspaceReplicaConnection } = await import("./replicaConnections")
-    const next = await revokeWorkspaceReplicaConnection(config, profile, guard)
+    const next = await revokeWorkspaceReplicaConnection(tincanban, config, profile, guard)
     await runtime.forget(config, guard)
     configs.value = next
   }

@@ -3,7 +3,9 @@ import type { HistoryPreparationRemote } from "@meta-uber/mesh-replication/histo
 import type { BlindReplicaConfig } from "../product-replica/config"
 import type { PeerHistoryBackup } from "../product-replica"
 import { createReceivedHistoryBaselineRepository } from "./receivedHistoryBaselineRepository"
-import { storeWorkspaceHistoryLineage } from "./peerHistoryStorage"
+import { readWorkspaceHistoryLineage, storeWorkspaceHistoryLineage } from "./peerHistoryStorage"
+import { copyPeerHistoryObjects } from "./peerHistoryRecovery"
+import { retainLocalPeerHistoryArchive } from "./workspacePeerHistoryRecoveryObjects"
 import { callHistoryWorkerHost } from "./peerHistoryArchiveWorkerContract"
 
 export type RustyHistoryBackupSource = { personId: string; config: BlindReplicaConfig; activeBaselineId: string }
@@ -14,8 +16,34 @@ export type RustyHistoryBackupStorage = HistoryPreparationRemote & {
 }
 type Operation = keyof RustyHistoryBackupStorage
 export type RustyHistoryBackupCall = { [K in Operation]: { kind: K; args: Parameters<RustyHistoryBackupStorage[K]> } }[Operation]
-export type RustyHistoryBackupRequest = RustyHistoryBackupSource & { kind: "rusty-history-backup"; storage: MessagePort }
+export type RustyHistoryBackupRequest = RustyHistoryBackupSource & { storage: MessagePort } &
+  ({ kind: "rusty-history-backup" } | { kind: "rusty-history-retain" })
 export type RustyHistoryBackupResult = { rustyHistoryBackup: PeerHistoryBackup | undefined }
+
+/** Retain authenticated archive bytes before their source connection is revoked. */
+export async function retainRustyHistoryBackup(input: RustyHistoryBackupSource, storage: Pick<RustyHistoryBackupStorage, "prepare" | "guard" | "download">) {
+  const { personId, config } = input
+  const { guard, download } = storage
+  const ensureCurrent = () => {}
+  await guard()
+  const chain = await readWorkspaceHistoryLineage({ ...input, trustedScopeAuthority: await storage.prepare(),
+    ensureCurrent, guard, download }, config)
+  for (const source of chain) {
+    const batch = new Map<string, Uint8Array>()
+    async function flush() {
+      if (!batch.size) return
+      await guard()
+      await retainLocalPeerHistoryArchive(personId, config.workspaceId, source.baselineId, batch, ensureCurrent)
+      batch.clear()
+    }
+    await copyPeerHistoryObjects(source, guard, async (id, _binding, bytes) => {
+      batch.set(id, bytes)
+      if (batch.size >= 32) await flush()
+    })
+    await flush()
+  }
+  await guard()
+}
 
 export async function prepareRustyHistoryBackup({ personId, config, activeBaselineId }: RustyHistoryBackupSource,
   storage: RustyHistoryBackupStorage): Promise<RustyHistoryBackupResult> {

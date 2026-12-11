@@ -13,14 +13,16 @@ export type PeerHistoryBackupReader = {
 export type DownloadPeerArchiveObject = (source: BlindReplicaConfig, id: string) => Promise<EncryptedArchiveObject>
 
 export function createPeerHistoryBackupReader(input: { workspaceId: string; personId: string; activeId: Promise<string | undefined>;
-  ensureCurrent: () => void; guard: () => Promise<void>; download: DownloadPeerArchiveObject }): PeerHistoryBackupReader {
-  const { workspaceId, personId, activeId, ensureCurrent, guard, download } = input
+  ensureCurrent: () => void; guard: () => Promise<void>; download: DownloadPeerArchiveObject;
+  removing?: Pick<BlindReplicaConfig, "origin" | "scopeId"> }): PeerHistoryBackupReader {
+  const { workspaceId, personId, activeId, ensureCurrent, guard, download, removing } = input
   let sources: Promise<ReadRoute[]> | undefined
   async function loadSources() {
     const id = await activeId
     if (!id) return []
     await guard()
-    const configs = (await getReplicaConfigurations(personId)).filter(config => config.workspaceId === workspaceId && !config.removalPending)
+    const configs = (await getReplicaConfigurations(personId)).filter(config => config.workspaceId === workspaceId &&
+      (removing ? config.scopeId === removing.scopeId && config.origin === removing.origin : !config.removalPending))
     const available = await Promise.all(configs.map(async config => {
       const archive = await createPeerHistoryBackupRepository(personId, config, ensureCurrent).read(id)
       if (!archive) return []

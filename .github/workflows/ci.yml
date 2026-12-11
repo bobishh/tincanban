@@ -491,7 +491,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: bobishh/identity
-          ref: de0720a9d6806cbe260aa9e79c149549ad0998f0
+          ref: 187a55d8a58b1c4fa1fa9c04e0093bbd7993d8ea
           path: .ci/identity-provider
           ssh-key: ${{ secrets.IDENTITY_DEPLOY_KEY }}
           submodules: recursive

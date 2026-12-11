@@ -180,7 +180,7 @@ function retainOnlyWorkspaceAccess(state: Awaited<ReturnType<BrowserContext["sto
     indexedDB: Array<{ name: string; stores: Array<{ records: Array<{ key?: string; value?: string }> }> }>
   }
   expect(saved).toBeDefined()
-  const content = new Set(["tincanban-workspace-state", "tincanban-history-preparations-v1"])
+  const content = new Set(["tincanban-workspace-state", "tincanban-history-preparations-v1", "tincanban-private-workspace-recovery-v1"])
   saved.indexedDB = saved.indexedDB.filter(database => !content.has(database.name))
   const preference = saved.indexedDB.find(database => database.name === "tincanban-local-state-v1")
     ?.stores.flatMap(store => store.records).find(record => record.key === replicaKey)

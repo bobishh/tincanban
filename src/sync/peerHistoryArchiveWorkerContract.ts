@@ -29,7 +29,7 @@ export type HistoryWorkerRequest = HistoryArchiveJob | ({ kind: "checkpoint" } &
   | ({ kind: "peer-history-transition" } & HistoryArchiveTransition)
   | { kind: "rusty-history-disconnect"; config: BlindReplicaConfig }
   | { kind: "stored-owner-history"; workspaceId: string }
-export type HistoryWorkerResult = "archived" | HistoryCheckpointResult | HistoryPressureResult |
+export type HistoryWorkerResult = "archived" | "retained" | HistoryCheckpointResult | HistoryPressureResult |
   RustyHistoryBackupResult | { storedOwnerHistory: WorkspaceHistorySnapshot | undefined }
   | { offlineRustyHistory: OfflineRustyHistory | undefined }
   | { archiveTransitionActive: boolean }

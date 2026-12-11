@@ -12,6 +12,8 @@ import { requireIdentityAuthorityView } from "./identityAuthorityStore"
 import { readIdentityRustyServicePin } from "./identityRustyServiceCatalog"
 import { retainHistoryForReplicaDisconnect } from "./peerHistoryArchiveClient"
 import { registerLocalWorkspaceOwners } from "./localWorkspaceOwnerRegistration"
+import { createWorkspaceArchiveDownloader } from "./workspaceHistoryReadAccess"
+import { readWorkspaceSigningAuthority } from "./workspaceSigningAuthority"
 
 /** Board setup is separate from the loop that schedules workspace and private identity replicas. */
 export async function connectWorkspaceReplica(app: ReturnType<typeof useTincanban>, origin: string,
@@ -63,11 +65,21 @@ async function detachUnconfiguredMirror(owner: string, workspaceId: string, guar
 }
 
 /** Retain a pending connection until Rusty confirms revocation; private identity scopes are independent. */
-export async function revokeWorkspaceReplicaConnection(config: BlindReplicaConfig, profile: LocalProfile,
+export async function revokeWorkspaceReplicaConnection(app: ReturnType<typeof useTincanban>, config: BlindReplicaConfig, profile: LocalProfile,
   ensureCurrent: () => void): Promise<BlindReplicaConfig[]> {
   ensureCurrent()
   if (config.boardAccess) throw new Error("Only the board owner can remove its Rusty connection")
-  await retainHistoryForReplicaDisconnect(config, profile.identity.personId, ensureCurrent)
+  const guard = async () => { ensureCurrent() }
+  await retainHistoryForReplicaDisconnect(config, profile.identity.personId, ensureCurrent, {
+    guard,
+    async prepare() {
+      const { authority, invalid } = await readWorkspaceSigningAuthority(config.workspaceId)
+      ensureCurrent()
+      if (invalid || !authority?.scopeAuthoritySnapshot) throw new Error("History retention requires the signed workspace authority")
+      return authority.scopeAuthoritySnapshot
+    },
+    download: createWorkspaceArchiveDownloader(app, profile, config.workspaceId, ensureCurrent, guard, config),
+  })
   ensureCurrent()
   await approveRustyScope(config, profile, true, { scopePurpose: "workspace" })
   ensureCurrent()

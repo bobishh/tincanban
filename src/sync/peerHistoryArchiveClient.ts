@@ -1,6 +1,6 @@
 import type { HistoryArchiveHost, HistoryArchiveHostSign, HistoryArchiveRequest, HistoryArchiveTransition, HistoryCheckpointRequest, HistoryCheckpointResult,
   HistoryHostReply, HistoryPressureRequest, HistoryPressureResult, HistoryWorkerRequest, HistoryWorkerResponse, HistoryWorkerResult } from "./peerHistoryArchiveWorkerContract"
-import type { RustyHistoryBackupCall, RustyHistoryBackupSource, RustyHistoryBackupStorage } from "./peerHistoryBackupWorkerOperation"
+import type { RustyHistoryBackupCall, RustyHistoryBackupRequest, RustyHistoryBackupSource, RustyHistoryBackupStorage } from "./peerHistoryBackupWorkerOperation"
 import type { BlindReplicaConfig } from "../product-replica/config"
 import { cloneJsonData } from "../domain/jsonData"
 
@@ -45,14 +45,37 @@ export async function publishRustyHistoryBackup(source: RustyHistoryBackupSource
   throw new Error("Rusty history backup worker returned an unexpected result")
 }
 
-export async function retainHistoryForReplicaDisconnect(config: BlindReplicaConfig, personId: string, guard: () => void) {
+type PortableHistorySource = Pick<RustyHistoryBackupStorage, "guard" | "prepare" | "download">
+
+export async function retainHistoryForReplicaDisconnect(config: BlindReplicaConfig, personId: string, guard: () => void,
+  portable?: PortableHistorySource) {
   guard()
   const history = await readHistoryForReplicaDisconnect(config, guard)
   guard()
-  if (!history) return
-  const { retainWorkspaceRecoveryArchives } = await import("./workspaceHistoryRecoveryArchives")
-  await retainWorkspaceRecoveryArchives(personId, config.workspaceId, history.stageId, [history.source], guard)
+  if (history) {
+    const { retainWorkspaceRecoveryArchives } = await import("./workspaceHistoryRecoveryArchives")
+    await retainWorkspaceRecoveryArchives(personId, config.workspaceId, history.stageId, [history.source], guard)
+  } else if (portable) {
+    await retainPortableHistory(config, personId, guard, portable)
+  }
   guard()
+}
+
+async function retainPortableHistory(config: BlindReplicaConfig, personId: string, guard: () => void, storage: PortableHistorySource) {
+  const { defaultStorage } = await import("../storage")
+  const { createPeerHistoryBackupRepository } = await import("./peerHistoryBackupRepository")
+  const activeBaselineId = await defaultStorage.readWorkspaceBaselineId(config.workspaceId)
+  if (!activeBaselineId || !await createPeerHistoryBackupRepository(personId, config, guard).read(activeBaselineId)) return
+  const source = { config, personId, activeBaselineId }
+  if (typeof window === "undefined") {
+    const { retainRustyHistoryBackup } = await import("./peerHistoryBackupWorkerOperation")
+    await retainRustyHistoryBackup(source, storage)
+  } else if (await runHistoryWorkerWithHost({ ...source, kind: "rusty-history-retain" }, storage) !== "retained") {
+    throw new Error("Rusty history retention worker returned an unexpected result")
+  }
+  if (await defaultStorage.readWorkspaceBaselineId(config.workspaceId) !== activeBaselineId) {
+    throw new Error("Workspace history changed during Rusty removal. Retry disconnecting.")
+  }
 }
 
 async function readHistoryForReplicaDisconnect(config: BlindReplicaConfig, guard: () => void) {
@@ -80,7 +103,7 @@ export async function readOwnerHistorySnapshotInWorker(workspaceId: string, guar
 type HistoryHost = Partial<RustyHistoryBackupStorage & HistoryArchiveHost>
 type HistoryHostCall = RustyHistoryBackupCall | HistoryArchiveHostSign
 
-async function runHistoryWorkerWithHost(request: (RustyHistoryBackupSource & { kind: "rusty-history-backup" }) |
+async function runHistoryWorkerWithHost(request: Omit<RustyHistoryBackupRequest, "storage"> |
   (HistoryArchiveRequest & { kind: "archive" }), host: HistoryHost) {
   const channel = new MessageChannel()
   let storageFailure: Error | undefined

@@ -9,11 +9,13 @@ import { getPrivateReplicaProgress, privateReplicaBinding } from "./privateRepli
 
 /** Bind each old archive download to the original connection and the current signed workspace authority. */
 export function createWorkspaceArchiveDownloader(app: ReturnType<typeof useTincanban>, profile: LocalProfile,
-  workspaceId: string, ensureCurrent: () => void, guard: () => Promise<void>) {
+  workspaceId: string, ensureCurrent: () => void, guard: () => Promise<void>,
+  removing?: Pick<BlindReplicaConfig, "origin" | "scopeId">) {
   const personId = profile.identity.personId
   const remotes = new Map<string, ReturnType<typeof createArchiveRemote>>()
   return async (source: BlindReplicaConfig, id: string) => {
-    if (source.workspaceId !== workspaceId || source.removalPending) throw new Error("Archived history belongs to another workspace")
+    const available = removing ? source.scopeId === removing.scopeId && source.origin === removing.origin : !source.removalPending
+    if (source.workspaceId !== workspaceId || !available) throw new Error("Archived history belongs to another workspace")
     const binding = privateReplicaBinding(personId, source)
     let remote = remotes.get(binding)
     if (!remote) {

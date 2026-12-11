@@ -1,5 +1,6 @@
 import { createArchiveRemote } from "@meta-uber/mesh-replication/history-archive-remote"
 import type { BlindReplicaConfig } from "../product-replica/config"
+import type { PeerHistoryBackup } from "../product-replica"
 import { defaultStorage } from "../storage"
 import type { useTincanban } from "../state"
 import { createPeerHistoryBackupRepository } from "./peerHistoryBackupRepository"
@@ -12,7 +13,7 @@ let backupInProgress = false
 
 /** Slow original-history transfer runs outside the board delivery pass and its outbox lock. */
 export function createPeerHistoryBackupPublisher(input: { personId: string; config: BlindReplicaConfig; app: ReturnType<typeof useTincanban>;
-  ensureCurrent: () => void; guard: () => Promise<void>; publishSnapshot: () => Promise<void> }) {
+  ensureCurrent: () => void; guard: () => Promise<void>; publishSnapshot: (baselineId: string, archive: PeerHistoryBackup) => Promise<void> }) {
   const { personId, config, app, ensureCurrent, guard, publishSnapshot } = input
   const workspaceId = config.workspaceId
   const repository = createPeerHistoryBackupRepository(personId, config, ensureCurrent)
@@ -20,11 +21,16 @@ export function createPeerHistoryBackupPublisher(input: { personId: string; conf
   let lastCheck: { baselineId: string | null; until: number } | undefined
   const readId = () => defaultStorage.readWorkspaceBaselineId(workspaceId)
 
-  async function prepare() {
+  async function prepare(mirror?: { baselineId: string; route: string }) {
     const activeBaselineId = await readId()
     if (lastCheck?.baselineId === activeBaselineId && lastCheck.until > Date.now()) return
     lastCheck = { baselineId: activeBaselineId, until: Date.now() + 60_000 }
-    if (!activeBaselineId || (await repository.read(activeBaselineId))?.keyEpoch === config.keyEpoch) return
+    if (!activeBaselineId) return
+    const saved = await repository.read(activeBaselineId)
+    if (saved?.keyEpoch === config.keyEpoch) {
+      if (mirror?.baselineId !== activeBaselineId || mirror.route !== JSON.stringify(saved)) await publishSnapshot(activeBaselineId, saved)
+      return
+    }
     ensureCurrent()
     const profile = app.getCurrentProfile()
     if (profile?.identity.personId !== personId) throw new Error("Identity is unavailable for archive backup")
@@ -55,15 +61,14 @@ export function createPeerHistoryBackupPublisher(input: { personId: string; conf
     if (!archive) return
     await guard()
     if (await readId() !== activeBaselineId) return
-    await repository.write(activeBaselineId, archive)
-    await publishSnapshot()
+    await publishSnapshot(activeBaselineId, archive)
   }
 
   return {
-    start() {
+    start(mirror?: { baselineId: string; route: string }) {
       if (backupInProgress || nextAttempt > Date.now() || config.boardAccess || config.removalPending) return
       backupInProgress = true
-      void prepare().catch(error => {
+      void prepare(mirror).catch(error => {
         nextAttempt = Date.now() + 60_000
         try { ensureCurrent() } catch { return }
         meshTrace("mesh.rusty.history.backup.failed", { workspaceId, error }, "warn")

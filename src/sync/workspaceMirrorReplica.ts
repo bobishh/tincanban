@@ -4,7 +4,8 @@ import { readStoredAttachmentRange } from "../attachments"
 import type { LocalProfile } from "../domain/identity"
 import type { useTincanban } from "../state"
 import { defaultStorage } from "../storage"
-import type { BlindReplicaConfig } from "../product-replica"
+import { capturePeerHistoryBackup, type BlindReplicaConfig, type PeerHistoryBackup } from "../product-replica"
+import { createPeerHistoryBackupRepository } from "./peerHistoryBackupRepository"
 import { openBrowserWorkspaceEngine } from "./browserWorkspaceEngine"
 import { createPeerHistoryBackupPublisher } from "./peerHistoryBackupPublisher"
 import { peerStore } from "./peerStore"
@@ -59,6 +60,33 @@ async function mirrorAuthority(workspace: string, config: BlindReplicaConfig, pr
     await ensureOwnedRustyWorkspaceAuthority(config, profile, guard)
 }
 
+function retainMirrorArchiveRoute(owner: string, config: BlindReplicaConfig, guard: () => void) {
+  const backups = createPeerHistoryBackupRepository(owner, config, guard)
+  let savedRoute: string | undefined
+  return async ({ baselineId, route }: { baselineId: string; route: string }) => {
+    if (savedRoute === route) return
+    let backup: PeerHistoryBackup
+    try { backup = capturePeerHistoryBackup(JSON.parse(route), config.workspaceId, baselineId) }
+    catch { return } // A locator is optional and cannot admit board history.
+    await backups.write(baselineId, backup)
+    savedRoute = route
+  }
+}
+
+function mirrorConnectionGuard(app: ReturnType<typeof useTincanban>, owner: string, config: BlindReplicaConfig, guard: () => void) {
+  const binding = privateReplicaConfigurationKey(config)
+  return async () => {
+    guard()
+    const configured = (await getReplicaConfigurations(owner)).filter(candidate =>
+      candidate.workspaceId === config.workspaceId && !candidate.removalPending)
+    if (configured.length !== 1 || privateReplicaConfigurationKey(configured[0]!) !== binding) {
+      throw new Error("Workspace requires one current Rusty mirror")
+    }
+    await assertParticipantStorageAccess(app, config)
+    guard()
+  }
+}
+
 export async function createWorkspaceMirrorReplica(app: ReturnType<typeof useTincanban>,
   config: BlindReplicaConfig, guard: () => void, reportCoverage?: (status: AttachmentCoverageStatus[]) => void) {
   assertWorkspaceReplicaPurpose(config)
@@ -67,17 +95,7 @@ export async function createWorkspaceMirrorReplica(app: ReturnType<typeof useTin
   if (!profile) throw new Error("Identity unavailable during Rusty replication")
   const { identity: { personId: owner } } = profile
   const { workspaceId: workspace } = config
-  const binding = privateReplicaConfigurationKey(config)
-  const ensureCurrent = async () => {
-    guard()
-    const configured = (await getReplicaConfigurations(owner)).filter(candidate =>
-      candidate.workspaceId === workspace && !candidate.removalPending)
-    if (configured.length !== 1 || privateReplicaConfigurationKey(configured[0]!) !== binding) {
-      throw new Error("Workspace requires one current Rusty mirror")
-    }
-    await assertParticipantStorageAccess(app, config)
-    guard()
-  }
+  const ensureCurrent = mirrorConnectionGuard(app, owner, config, guard)
   await ensureCurrent()
   const ownerAuthority = await mirrorAuthority(workspace, config, profile, guard)
   guard()
@@ -99,16 +117,20 @@ export async function createWorkspaceMirrorReplica(app: ReturnType<typeof useTin
   if (!opened) throw new Error("Workspace checkpoint is unavailable for Rusty replication")
   const runtime = opened
   const compactMirror = createWorkspaceMirrorCompaction(app, config, profile, fetcher, ensureCurrent)
+  const saveArchiveRoute = retainMirrorArchiveRoute(owner, config, guard)
   const readAttachments = async () => {
     if (typeof window === "undefined") return await app.withWorkspaceDoc(workspace, listWorkspaceAttachments) ?? []
     return await readStoredWorkspaceAttachments(workspace) ?? []
   }
-  const flushCurrentSnapshot = async () => {
+  const flushCurrentSnapshot = async (archive?: { baselineId: string; backup: PeerHistoryBackup }) => {
     if (!config.writeToken) throw new Error("The Rusty mirror is read-only")
-    if (!await run(true, undefined, true)) throw new Error("Rusty has more workspace data to synchronize")
+    const event = archive ? { type: "mirrorSnapshot", baseline: archive.baselineId, route: JSON.stringify(archive.backup) }
+      : { type: "mirrorSnapshot" }
+    if (!await run(true, undefined, event)) throw new Error("Rusty has more workspace data to synchronize")
   }
   const archiveBackup = createPeerHistoryBackupPublisher({
-    personId: owner, config, app, ensureCurrent: guard, guard: ensureCurrent, publishSnapshot: flushCurrentSnapshot,
+    personId: owner, config, app, ensureCurrent: guard, guard: ensureCurrent,
+    publishSnapshot: (baselineId, backup) => flushCurrentSnapshot({ baselineId, backup }),
   })
   const covered = new Set<string>()
   let unavailableBlobs: ReadonlySet<string> = new Set()
@@ -150,18 +172,17 @@ export async function createWorkspaceMirrorReplica(app: ReturnType<typeof useTin
       }
     }
   }
-  function run(send: boolean, reportRead?: (observation: BoardReplicaRead) => void, publishSnapshot = false) {
+  function run(send: boolean, reportRead?: (observation: BoardReplicaRead) => void, snapshot?: { type: string }) {
     return withPrivateReplicaOperation(owner, config, async () => {
       await ensureCurrent()
-      if (publishSnapshot) await runtime.dispatch({ type: "mirrorSnapshot" })
-      if (send) {
-        await queueAttachments()
-        archiveBackup.start()
-      }
+      if (snapshot) await runtime.dispatch(snapshot)
+      if (send) await queueAttachments()
       try {
         reads.report(reportRead)
         const result = await runtime.syncMirror(send)
         await ensureCurrent()
+        if (result.archive) await saveArchiveRoute(result.archive)
+        if (send) archiveBackup.start(result.archive)
         if (result.complete && send) await compactMirror(reads.inventory())
         if (send) unavailableBlobs = result.unavailableBlobs
         reportRead?.(result.checked ? { phase: "checked", checkedAt: Date.now() } : { phase: "catching-up" })

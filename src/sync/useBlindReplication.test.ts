@@ -437,7 +437,9 @@ it("Given board and personal Rusty connections, when removal receives confirmed 
   await vi.waitFor(() => expect(runtime.workspaceSync, controller.error.value).toHaveBeenCalled())
   await controller.syncNow()
   await controller.remove(f.workspace)
-  expect(runtime.retainHistory).toHaveBeenCalledWith(f.workspace, f.personId, expect.any(Function))
+  expect(runtime.retainHistory).toHaveBeenCalledWith(f.workspace, f.personId, expect.any(Function), {
+    guard: expect.any(Function), prepare: expect.any(Function), download: expect.any(Function),
+  })
   expect(runtime.scopeApproval).toHaveBeenCalledWith(f.workspace, f.profile, true, { scopePurpose: "workspace" })
   expect(await getReplicaConfigurations(f.personId)).toEqual([])
   expect(controller.identityConfigs.value[0]?.scopeId).toBe(f.identity.scopeId)

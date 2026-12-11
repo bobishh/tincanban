@@ -59,13 +59,14 @@ async function storePeerHistoryArchive(personId: string, source: PeerHistoryReco
   } finally { key.fill(0) }
 }
 
-/** Prepare only the active signed chain. Unrelated retained histories never travel in a normal board backup. */
-export async function storeWorkspaceHistoryLineage(input: { personId: string; config: BlindReplicaConfig; activeBaselineId: string;
-  trustedScopeAuthority: unknown; ensureCurrent: () => void; guard: () => Promise<void>; remote: HistoryPreparationRemote;
-  download: DownloadPeerArchiveObject }) {
-  const { personId, config, activeBaselineId, trustedScopeAuthority, ensureCurrent, guard, remote, download } = input
+type HistoryLineage = { personId: string; config: BlindReplicaConfig; activeBaselineId: string;
+  trustedScopeAuthority: unknown; ensureCurrent: () => void; guard: () => Promise<void>; download: DownloadPeerArchiveObject }
+
+export async function readWorkspaceHistoryLineage(input: HistoryLineage, removing?: Pick<BlindReplicaConfig, "origin" | "scopeId">) {
+  const { personId, config, activeBaselineId, trustedScopeAuthority, ensureCurrent, guard, download } = input
   const { workspaceId } = config
-  const previous = createPeerHistoryBackupReader({ personId, workspaceId, activeId: Promise.resolve(activeBaselineId), ensureCurrent, guard, download })
+  const previous = createPeerHistoryBackupReader({ personId, workspaceId, activeId: Promise.resolve(activeBaselineId),
+    ensureCurrent, guard, download, removing })
   const { sources, missingParents } = await workspacePeerHistoryRecoveryLineage({ personId, workspaceId,
     trustedScopeAuthority, ensureCurrent, guard, activeBaselineId,
     readObject: (_workspaceId, baselineId, objectId, binding) => previous.readObject(baselineId, objectId, binding),
@@ -84,8 +85,14 @@ export async function storeWorkspaceHistoryLineage(input: { personId: string; co
     }
     id = signed.payload.previousBaselineId
   }
+  return chain
+}
+
+/** Prepare only the active signed chain. */
+export async function storeWorkspaceHistoryLineage(input: HistoryLineage & { remote: HistoryPreparationRemote }) {
+  const { personId, config, activeBaselineId, ensureCurrent, guard, remote } = input
   const entries: PeerHistoryBackupEntry[] = []
-  for (const source of chain) {
+  for (const source of await readWorkspaceHistoryLineage(input)) {
     await guard()
     const { root, baseline } = await storePeerHistoryArchive(personId, source, config, remote, ensureCurrent)
     entries.push({ baselineId: source.baselineId, root, baseline })
