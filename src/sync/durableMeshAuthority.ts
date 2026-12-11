@@ -19,7 +19,7 @@ import { assertKeeperGrantGeneration, emptyRevocationGeneration, reconcilePriorP
 import { runKeeperRevocationActions } from "./keeperRevocationActions"
 import { nextKeeperRevocationEpoch } from "./keeperGrantEpoch"
 import { workspaceOwnerSigningContext } from "./workspaceOwnerSigning"
-import { meshRecordSigning, WorkspaceRecordAuthorityChangedError } from "./meshRecordSigning"
+import { meshRecordSigning, retryWorkspaceRecordSigning } from "./meshRecordSigning"
 import { persistVerifiedPeerBundle, persistWorkspaceParticipantGrant, renewWorkspaceParticipantAccess } from "./durableMeshPeerAdmission"
 import { recoverScopeAuthority, createOwnershipProposal, mergeSuccessionState as mergeSuccessionStateInScope,
   ownershipTransfersWithPending, persistScopeAuthoritySnapshot, planOwnershipMerge, preflightScopeAuthoritySnapshot,
@@ -227,20 +227,11 @@ export abstract class DurableMeshAuthority extends DurableMeshCredentials {
       grantPersonId: grant?.payload.personId ?? null })
     let claim!: WorkspaceSuccessionClaim
     for (const action of actions) {
-      if (action === "createClaim") {
-        for (let attempt = 0; ; attempt++) {
-          try {
-            claim = await createWorkspaceSuccessionClaim(profile, policy!, votes, grant!,
-              await this.readAuthorityHeads(workspaceId), credential!.epoch + 1,
-              uniqueCertificates(profile, await defaultProofStore.listCertificates()), new Date().toISOString(),
-              await meshRecordSigning(profile, credential!, { kind: "claim" }, this.store))
-            break
-          } catch (error) {
-            // Revalidate the same claim against live authority before any records are saved.
-            if (!(error instanceof WorkspaceRecordAuthorityChangedError) || attempt === 2) throw error
-          }
-        }
-      }
+      if (action === "createClaim") claim = await retryWorkspaceRecordSigning(async () =>
+        createWorkspaceSuccessionClaim(profile, policy!, votes, grant!,
+          await this.readAuthorityHeads(workspaceId), credential!.epoch + 1,
+          uniqueCertificates(profile, await defaultProofStore.listCertificates()), new Date().toISOString(),
+          await meshRecordSigning(profile, credential!, { kind: "claim" }, this.store)))
       if (action === "mergeClaim") await this.mergeSuccessionState(credential!, policy!, votes, [claim])
       if (action === "notify") await this.notify()
       if (action === "publish") await this.publishAll()

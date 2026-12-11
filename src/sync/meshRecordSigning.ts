@@ -15,6 +15,17 @@ export class WorkspaceRecordAuthorityChangedError extends Error {
   constructor() { super("Workspace record authority changed while signing") }
 }
 
+/** Reprepare and sign again before saving any records, with the original authorization checks. */
+export async function retryWorkspaceRecordSigning<T>(sign: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await sign()
+    } catch (error) {
+      if (!(error instanceof WorkspaceRecordAuthorityChangedError) || attempt === 2) throw error
+    }
+  }
+}
+
 /** Public proof and private signing stay behind the same immutable, live-checked boundary. */
 export async function workspaceRecordSigning(profile: LocalProfile, workspaceId: string,
   currentAuthority: (payload?: Record<string, unknown>) => Promise<string>, purposes: string[],
