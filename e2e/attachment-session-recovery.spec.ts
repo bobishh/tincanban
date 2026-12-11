@@ -516,9 +516,13 @@ test("Given a private board archived without a storage connection, when a new ed
     await expect(history.getByRole("alert").filter({ hasText: "Archive reader worker interrupted" })).toBeVisible()
     await expect(earlier).toHaveCount(0)
     await expect(page.getByRole("button", { name: "Open Peer archive — After archive", exact: true })).toBeVisible()
+    // Closing the pairing dialogs hands the connection to durable sync.
+    // Earlier history needs a currently connected peer in both browsers.
+    await Promise.all([page, editor].map(tab => expect(tab.getByLabel("Mesh connected")).toBeVisible({ timeout: 30_000 })))
     await history.getByRole("button", { name: "Retry earlier history", exact: true }).click()
-    await expect(earlier.or(history.getByRole("alert"))).toBeVisible({ timeout: 30_000 })
-    await expect(history.getByRole("alert")).toHaveCount(0)
+    const retryError = history.getByRole("alert")
+    await expect(earlier.or(retryError)).toBeVisible({ timeout: 30_000 })
+    expect(await retryError.allTextContents()).toEqual([])
     await earlier.getByRole("button", { name: "Restore this version", exact: true }).click({ timeout: 30_000 })
     await expect(history.getByText("Version restored", { exact: true })).toBeVisible({ timeout: 30_000 })
     await expect(page.getByRole("button", { name: "Open Peer archive — Engineer", exact: true })).toBeVisible()

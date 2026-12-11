@@ -140,16 +140,18 @@ async function reclassifyLoadedWorkspace(workspaceId: string, storage: Workspace
   const engine = await transaction.readEngineCheckpoint()
   if (engine) {
     if (!profile || await workspaceAuthorityIsInvalid(workspaceId)) return { doc: loaded.doc, changed: false }
-    const { refreshWorkspaceEngineAuthority } = await import("./workspaceEngineJournal")
-    const refreshed = await refreshWorkspaceEngineAuthority(loaded.doc, profile, engine)
+    const refreshed = await phase("engine-authority", async () => {
+      const { refreshWorkspaceEngineAuthority } = await import("./workspaceEngineJournal")
+      return refreshWorkspaceEngineAuthority(loaded.doc, profile, engine)
+    })
     if (!refreshed) return { doc: loaded.doc, changed: false }
     const doc = Automerge.load<WorkspaceDocumentV2>(refreshed.document)
     try {
       const heads = Automerge.getHeads(doc).sort()
       const changed = heads.join() !== loaded.heads.slice().sort().join()
       const evidence = changed ? await reclassifyJournalReview(loaded, transaction, phase, profile, heads) : undefined
-      await transaction.commitWorkspace(doc, refreshed.document, [], undefined, evidence, onCommitPhase,
-        undefined, undefined, refreshed.checkpoint)
+      await phase("commit-engine-authority", () => transaction.commitWorkspace(doc, refreshed.document, [], undefined,
+        evidence, onCommitPhase, undefined, undefined, refreshed.checkpoint))
       return { doc, changed }
     } catch (error) {
       Automerge.free(doc)

@@ -85,6 +85,28 @@ recovery, run `npm run test:e2e -- --project=attachment-session-recovery`.
 Set `TINCANBAN_RUSTY_BINARY` to the pinned Rusty test binary and add
 `--project=attachments-rusty --project=complete-device-state` for the full group.
 
+## Release
+
+The [Verify workflow](.github/workflows/ci.yml) builds and seals separate
+frontend and Automation artifacts. A successful push run on `main` triggers
+each deployment workflow. The deploy jobs check the artifact's commit and
+producer attempt, verify its bytes, and preserve the active reader floors
+before activating a Cloudflare version. A failed Verify run can still contain
+artifacts for diagnosis.
+
+Check the deployment workflows for the same source commit. The frontend and
+Automation report their active build and SDK revisions at `/health`. The
+frontend job also compares published asset bytes with the sealed artifact.
+Use [Recover one tincanban component](.github/workflows/recover-release.yml)
+when restoring a previous verified deployment. The recovery workflow checks
+reader compatibility, and frontend recovery retains assets that open tabs
+may still request.
+
+The [reaction runtime workflow](.github/workflows/reaction-runtime.yml)
+publishes the Reflux engine and proxy images. Reflux controls their activation.
+The [reaction runtime README](services/reaction-runtime/README.md) describes
+the host and state contract.
+
 ## Components
 
 - [MetaMesh](https://github.com/bobishh/meta-mesh): identity, transport, and replication SDK.

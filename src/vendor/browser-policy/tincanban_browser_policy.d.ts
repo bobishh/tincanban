@@ -947,8 +947,8 @@ export interface InitOutput {
     readonly __wbg_wasmpairingcodec_free: (a: number, b: number) => void;
     readonly __wbg_wasmstatecore_free: (a: number, b: number) => void;
     readonly __wbg_wasminvitations_free: (a: number, b: number) => void;
-    readonly __wasm_bindgen_func_elem_5592: (a: number, b: number, c: number, d: number) => void;
-    readonly __wasm_bindgen_func_elem_5654: (a: number, b: number, c: number, d: number) => void;
+    readonly __wasm_bindgen_func_elem_5590: (a: number, b: number, c: number, d: number) => void;
+    readonly __wasm_bindgen_func_elem_5652: (a: number, b: number, c: number, d: number) => void;
     readonly __wbindgen_export: (a: number, b: number) => number;
     readonly __wbindgen_export2: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_export3: (a: number) => void;

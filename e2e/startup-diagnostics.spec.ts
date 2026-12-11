@@ -62,7 +62,7 @@ test("Given an intake withholding every acknowledgement, When a mobile board ope
   } finally { acknowledge() }
 })
 
-for (const policyChanged of [false, true]) test(`Given startup debug and ${policyChanged ? "changed" : "unchanged"} policy, When a mobile page reloads, Then phase checkpoints identify actual work and the board stays usable`, async ({ page }) => {
+for (const authorityStale of [false, true]) test(`Given startup diagnostics and ${authorityStale ? "stale" : "current"} workspace authority, when a mobile page reloads, then diagnostics identify the work and the saved board stays usable`, async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   const entries: LogRecord[] = []
   await intercept(page, 200, entries)
@@ -74,14 +74,17 @@ for (const policyChanged of [false, true]) test(`Given startup debug and ${polic
     await app.executeCommandAsync({ kind: "createItem", id: "saved-startup-card",
       parentId: app.genericColumns.value[0]!.id, title: "Saved startup card" })
   })
-  if (policyChanged) await page.evaluate(async () => {
+  if (authorityStale) await page.evaluate(async () => {
     const app = (await import("/src/test/stateFixture.ts")).useTincanban()
-    const storage = (await import("/src/storage.ts")).defaultStorage
-    const A = await import("/@id/@automerge/automerge/slim")
-    const doc = await (await import("/e2e/support/nativeDocument.ts")).readNativeFixtureDocument(app.activeWorkspace.id)
-    const evidence = (await storage.loadCausalEvidence(doc.id))!
-    evidence.admissionCheckpoint!.policy = "previous-policy"
-    await storage.withWorkspaceTransaction(doc.id, transaction => transaction.commitWorkspace(doc, A.save(doc), [], undefined, evidence))
+    const { openWorkspaceJournal, requestResult, transactionDone } = await import("/src/storageJournal.ts")
+    const db = await openWorkspaceJournal()
+    const transaction = db.transaction("revisions", "readwrite")
+    const revisions = transaction.objectStore("revisions")
+    const row = await requestResult(revisions.get(app.activeWorkspace.id))
+    if (!row?.workspaceEngine) throw new Error("Missing saved workspace engine")
+    row.workspaceEngine.authorityFingerprint = "previous-authority"
+    await requestResult(revisions.put(row))
+    await transactionDone(transaction)
   })
   const before = entries.length
   await page.reload()
@@ -89,12 +92,10 @@ for (const policyChanged of [false, true]) test(`Given startup debug and ${polic
   await expect(page.locator('[data-item-id="saved-startup-card"]')).toHaveText(/Saved startup card/)
   await expect.poll(() => entries.slice(before).some(item => event(item) === "startup.phase.completed" && attr(item, "startup.stage") === "start-sync")).toBe(true)
   await expect.poll(() => entries.slice(before).some(item => event(item) === "startup.phase.completed" && attr(item, "code.operation") === "access-ui-commit")).toBe(true)
-  for (const stage of ["entry", "policy-wasm", "admission-worker-init", "automerge-wasm", "identity-load", "initial-workspace-load", "workspace-preview", "history-reclassification", policyChanged ? "reclassify-reuse-projection" : "reclassify-startup-admission", "workspace-projection", "personal-root-load", "start-sync", "access-active-workspace", "access-history-frontiers", "access-policy", "access-worker-wasm", "access-worker-decide", "access-current-owner", "access-ui-commit"]) {
+  for (const stage of ["entry", "policy-wasm", "admission-worker-init", "automerge-wasm", "identity-load", "initial-workspace-load", "workspace-preview", "history-reclassification", "reclassify-engine-authority", "workspace-projection", "personal-root-load", "start-sync", "access-active-workspace", "access-history-frontiers", "access-policy", "access-worker-wasm", "access-worker-decide", "access-current-owner", "access-ui-commit"]) {
     await expect.poll(() => entries.slice(before).some(item => event(item) === "startup.phase.started" && attr(item, "code.operation") === stage), { message: `Missing checkpoint: ${stage}` }).toBe(true)
   }
-  expect(entries.slice(before).some(item => event(item) === "startup.phase.started" && attr(item, "code.operation") === "reclassify-admit-stored-history")).toBe(policyChanged)
-  expect(entries.slice(before).some(item => event(item) === "startup.phase.started" && attr(item, "code.operation") === "reclassify-commit")).toBe(policyChanged)
-  expect(entries.slice(before).some(item => event(item) === "startup.phase.started" && attr(item, "code.operation") === "reclassify-load-evidence")).toBe(policyChanged)
+  expect(entries.slice(before).some(item => event(item) === "startup.phase.completed" && attr(item, "code.operation") === "reclassify-commit-engine-authority")).toBe(authorityStale)
   expect(entries.slice(before).some(item => attr(item, "code.operation") === "access-serialize")).toBe(false)
   expect(Number(attr(entries.slice(before).find(item => event(item) === "startup.phase.completed" && attr(item, "code.operation") === "access-worker-wasm")!, "sync.bytes"))).toBeGreaterThan(0)
   expect(entries.slice(before).find(item => attr(item, "startup.stage") === "entry")).toBeTruthy()
