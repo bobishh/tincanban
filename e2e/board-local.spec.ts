@@ -121,6 +121,29 @@ test("Given two tabs on one device, when one tab saves a card, then the other re
   }
 })
 
+test("Given a fresh browser profile, when two tabs open the board together, then both retain one device key", async ({ page, context, browser, baseURL }) => {
+  const second = await context.newPage()
+  const separate = await browser.newContext({ baseURL })
+  const device = (tab: import("@playwright/test").Page) => tab.evaluate(async () => {
+    const { bootstrapIdentity } = await import("/src/domain/identity.ts")
+    const { device: local } = await bootstrapIdentity()
+    return { id: local.deviceId, publicKey: local.publicKey }
+  })
+  try {
+    const anotherProfile = await separate.newPage()
+    await Promise.all([page.goto("/"), second.goto("/")])
+    const [first, other] = await Promise.all([device(page), device(second)])
+    expect(first.id).toBeTruthy()
+    expect(other).toEqual(first)
+    await second.reload()
+    expect(await device(second)).toEqual(first)
+    await anotherProfile.goto("/")
+    expect((await device(anotherProfile)).id).not.toBe(first.id)
+  } finally {
+    await separate.close()
+  }
+})
+
 test("Given the board, when Sync is clicked, then members open before workspace selection without starting a node", async ({ page }) => {
   await page.goto("/")
   await ensureJobSearchWorkspace(page)
