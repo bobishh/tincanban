@@ -12,6 +12,7 @@ import { bootstrapIdentity, resetIdentityStorageForTest, type LocalProfile } fro
 import type { BlindReplicaConfig, IdentityReplicaConfig } from "../product-replica/config"
 import { getReplicaConfigurations, setReplicaPreference } from "./privateReplicaRepository"
 import { identityDevicePreferencesChanged } from "./identityDevicePreferenceEvents"
+import { visibleReplicationPollMs } from "./privateReplicationTriggers"
 import { replicaKey, replicaStatus } from "./replicationHealth"
 import { rustyRequestFailure } from "./replicationErrors"
 import { defaultStorage } from "../storage"
@@ -468,6 +469,34 @@ it("Given personal inventory never resolves, when an installed board is already 
   const controller = f.start()
   await vi.waitFor(() => expect(runtime.workspaceSync).toHaveBeenCalled())
   await vi.waitFor(() => expect(controller.statuses.value[replicaKey(f.workspace)]?.phase).toBe("synced"))
+})
+
+it.each(["board", "profile"])("Given %s sync paused while another replica is stalled, when the normal poll runs, then retry it independently", async scope => {
+  const f = await fixture()
+  await setReplicaPreference(f.personId, f.identity)
+  await setReplicaPreference(f.personId, f.workspace)
+  const [failed, stalled] = scope === "board" ? [f.workspace, f.identity] : [f.identity, f.workspace]
+  const [retrySync, stalledSync] = scope === "board" ? [runtime.workspaceSync, runtime.identitySync] : [runtime.identitySync, runtime.workspaceSync]
+  const blocked = Promise.withResolvers<boolean>()
+  const recovery = Promise.withResolvers<boolean>()
+  stalledSync.mockReturnValueOnce(blocked.promise)
+  retrySync.mockRejectedValueOnce(new Error("Transient local sync failure")).mockReturnValueOnce(recovery.promise)
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
+  const controller = f.start()
+  try {
+    await vi.waitFor(() => {
+      expect(controller.statuses.value[replicaKey(failed)]?.phase).toBe("paused")
+      expect(controller.statuses.value[replicaKey(stalled)]?.phase).toBe("syncing")
+    })
+    await vi.advanceTimersByTimeAsync(visibleReplicationPollMs)
+    await vi.waitFor(() => expect(retrySync).toHaveBeenCalledTimes(2), { timeout: 500 })
+    await vi.advanceTimersByTimeAsync(visibleReplicationPollMs)
+    recovery.resolve(true)
+    await vi.waitFor(() => expect(controller.statuses.value[replicaKey(failed)]?.phase).toBe("synced"))
+    expect(retrySync).toHaveBeenCalledTimes(2)
+    expect(controller.deviceSyncIssues.value[replicaKey(failed)]).toBeUndefined()
+    expect(controller.statuses.value[replicaKey(stalled)]?.phase).toBe("syncing")
+  } finally { blocked.resolve(true); recovery.resolve(true); vi.useRealTimers() }
 })
 
 it("Given the full pass is still checking the profile, when the user returns to the tab, then the active board starts a fresh read", async () => {

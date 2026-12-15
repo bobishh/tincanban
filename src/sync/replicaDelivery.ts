@@ -25,12 +25,14 @@ type ReplicaDeliveryHost = {
 export type DeliveryJob = {
   key: string
   available(): boolean
+  needsRetry(): boolean
   run(current: () => boolean): Promise<string | undefined>
   workspaceId?: string
 }
 
 type WorkspaceDeliveryJob = DeliveryJob & { workspaceId: string; selectable: boolean }
 
+type RunningScopes = { deliverBoard: ScopeDeliver; retry: () => void }
 type ScopeTask = { key: string; run: () => Promise<void>; settle: PromiseWithResolvers<void> }
 type ScopeScheduler = ReturnType<typeof createScopeScheduler>
 type PassContext = {
@@ -40,7 +42,7 @@ type PassContext = {
   requested: Set<string>
   changed: Set<string>
   backgroundTurn: { n: number }
-  bindScope(deliver: ScopeDeliver | undefined): void
+  bindScopes(scopes: RunningScopes): void
 }
 
 /** Prioritize selected workspaces and serialize each job key within the current session. */
@@ -52,9 +54,9 @@ export function createReplicaDelivery(host: ReplicaDeliveryHost, backgroundLimit
   const backgroundTurn = { n: 0 }
   let pending: DeliverySession | undefined
   let running: Promise<void> | undefined
-  let deliverScope: ScopeDeliver | undefined
+  let scopes: RunningScopes | undefined
   const pass = (session: DeliverySession, duringAction: boolean): PassContext => ({
-    host, scheduler, requested, changed, backgroundTurn, bindScope: deliver => { deliverScope = deliver },
+    host, scheduler, requested, changed, backgroundTurn, bindScopes: active => { scopes = active },
     canContinue() {
       if (!host.matches(session)) return false
       if (duringAction || !host.accessReserved()) return true
@@ -87,7 +89,7 @@ export function createReplicaDelivery(host: ReplicaDeliveryHost, backgroundLimit
       note(intent.workspaceId, intent.changed)
       return Promise.resolve()
     }
-    if (deliverScope) return deliverScope(intent.workspaceId, intent.changed)
+    if (scopes) return scopes.deliverBoard(intent.workspaceId, intent.changed)
     note(intent.workspaceId, intent.changed)
     releaseReservation()
     return running ?? Promise.resolve()
@@ -95,11 +97,12 @@ export function createReplicaDelivery(host: ReplicaDeliveryHost, backgroundLimit
 
   function deliverFull(duringAction = false, refreshWorkspaceId?: string) {
     if (refreshWorkspaceId && running) {
-      if (deliverScope && !host.accessReserved()) {
+      if (scopes && !host.accessReserved()) {
         // The current pass tracks and reports this newly scheduled scope read.
-        void deliverScope(refreshWorkspaceId, true).catch(() => undefined)
+        void scopes.deliverBoard(refreshWorkspaceId, true).catch(() => undefined)
       } else note(refreshWorkspaceId, true)
     }
+    if (!duringAction && !host.accessReserved()) scopes?.retry()
     return start(duringAction, "full")
   }
 
@@ -143,7 +146,7 @@ export function createReplicaDelivery(host: ReplicaDeliveryHost, backgroundLimit
     const session = host.capture()
     host.begin(boardOnly)
     const task = runDeliveryPass(pass(session, duringAction), session, boardOnly).catch(cause => { host.fail(cause, session) }).finally(async () => {
-      deliverScope = undefined
+      scopes = undefined
       host.end()
       try {
         // Keep the reservation through the caller's post-pass checks.
@@ -183,12 +186,23 @@ async function runDeliveryPass(pass: PassContext, session: DeliverySession, boar
   pass.changed.clear()
   const queueBoard = (job: WorkspaceDeliveryJob, background: boolean, follow = followIds.has(job.workspaceId)) =>
     enqueue(job, background, follow)
-  pass.bindScope(async (workspaceId, didChange) => {
-    if (!host.matches(session)) return
-    foreground.add(workspaceId)
-    if (didChange) followIds.add(workspaceId)
-    const jobs = host.workspaceJobs(session).filter(job => job.workspaceId === workspaceId && job.selectable)
-    await Promise.all(jobs.map(job => queueBoard(job, false, didChange)))
+  pass.bindScopes({
+    async deliverBoard(workspaceId, didChange) {
+      if (!host.matches(session)) return
+      foreground.add(workspaceId)
+      if (didChange) followIds.add(workspaceId)
+      const jobs = host.workspaceJobs(session).filter(job => job.workspaceId === workspaceId && job.selectable)
+      await Promise.all(jobs.map(job => queueBoard(job, false, didChange)))
+    },
+    retry() {
+      if (!pass.canContinue()) return
+      for (const job of [...host.workspaceJobs(session), ...host.backgroundJobs(session)]) {
+        // Join any running retry. Leave scopes the pass has not reached in their original order.
+        if (!started.has(job.key) || !job.needsRetry()) continue
+        const background = job.workspaceId === undefined || !foreground.has(job.workspaceId)
+        void enqueue(job, background)
+      }
+    },
   })
   const installed = host.workspaceJobs(session)
   const activeTasks = installed.filter(config => foreground.has(config.workspaceId))

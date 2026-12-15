@@ -173,8 +173,14 @@ export function createPrivateReplicaDelivery(input: PrivateReplicaDeliveryInput)
   function jobFor(config: PrivateReplicaConfig, session: DeliverySession, run: DeliveryJob["run"]): DeliveryJob {
     const key = privateReplicaOperationKey(session.owner, session.epoch, config)
     const list = config.purpose === "identity" ? state.identityConfigs : state.configs
-    return { key, run, available: () => list.value.some(candidate =>
-      privateReplicaOperationKey(session.owner, session.epoch, candidate) === key) }
+    return {
+      key, run,
+      available: () => list.value.some(candidate => privateReplicaOperationKey(session.owner, session.epoch, candidate) === key),
+      needsRetry() {
+        const phase = state.statuses.value[replicaKey(config)]?.phase
+        return !config.removalPending && (phase === "paused" || phase === "catching-up")
+      },
+    }
   }
 }
 
