@@ -43,6 +43,6 @@ it("Given an attachment written by the old SHA-256 store, when opened, then read
   configureAttachmentFetcher(fetcher)
   expect(await readAttachment(file)).toEqual(bytes)
   await store.put("blobs", chunk, new Uint8Array(bytes.length))
-  await expect(readAttachment(file)).rejects.toThrow(/digest/i)
+  await expect(readAttachment(file)).rejects.toThrow("Saved attachment failed verification.")
   expect(fetcher).not.toHaveBeenCalled()
 })

@@ -41,7 +41,7 @@ test("Given a board still references a legacy attachment, when Rusty connects, t
     const detail = page.getByRole("dialog", { name: "Item overview" })
     await detail.getByRole("tab", { name: "Materials", exact: true }).click()
     const attachment = detail.getByRole("group", { name: "Legacy attachment", exact: true })
-    await expect(attachment.getByRole("status", { name: "Encrypted attachment coverage" })).toHaveText("Legacy file format")
+    await expect(attachment.getByRole("status", { name: "Encrypted attachment coverage" })).toHaveText("Rusty backup unavailable")
     await attachment.getByRole("button", { name: "Preview", exact: true }).click()
     await expect(page.getByRole("dialog", { name: "Document preview" })).toContainText(contents)
   } finally { await rusty.close() }

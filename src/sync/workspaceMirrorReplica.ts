@@ -142,7 +142,7 @@ export async function createWorkspaceMirrorReplica(app: ReturnType<typeof useTin
       const { replicable, unsupported } = await readAttachments()
       const uploaded = await runtime.confirmedMirrorBlobs()
       const statuses: AttachmentCoverageStatus[] = unsupported.map(descriptor => ({
-        workspaceId: workspace, descriptor, phase: "unsupported", label: "Legacy file format",
+        workspaceId: workspace, descriptor, phase: "unsupported", label: "Rusty backup unavailable",
       }))
       for (const descriptor of replicable) {
         await ensureCurrent()
