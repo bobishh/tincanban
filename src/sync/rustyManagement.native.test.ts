@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb"
 import * as Automerge from "@automerge/automerge/slim"
 import { adoptEnrolledIdentity, bootstrapIdentity as bootstrapRawIdentity, createIdentityRecovery,
-  resetIdentityStorageForTest, signEnvelope, toBase64Url } from "../domain/identity"
+  resetIdentityStorageForTest, sha256Base64Url, signEnvelope, toBase64Url } from "../domain/identity"
 import { createPersonalRoot, registerWorkspaceInRoot } from "../domain/personalRoot"
 import { createWorkspaceDoc } from "../test/boardFixture"
 import type { WorkspaceDocumentV2 } from "../domain/model"
@@ -530,7 +530,7 @@ test("Given original signed archive evidence and an uncertain upload, when Rusty
   }
 }, 30_000)
 
-test("Given Rusty has the current board but its attachment was unavailable, when the replica reopens with the attachment bytes, then ordinary replication confirms discoverable coverage", async () => {
+test("Given a board with a legacy attachment and a missing current attachment, when ordinary replication runs, then it stores the board and backs up the current file once available", async () => {
   vi.stubGlobal("indexedDB", new IDBFactory())
   vi.stubGlobal("IDBKeyRange", IDBKeyRange)
   const profile = await bootstrapIdentity("Automatic attachment owner")
@@ -546,6 +546,9 @@ test("Given Rusty has the current board but its attachment was unavailable, when
     seed.entities.file = { id: "file", kind: "document", title: "Automatic file", documentKind: "attachment", format: "file", content: null,
       placement: { parentId: board.id, rank: "0/1" }, archivedAt: null, createdAt: "2026-10-15T00:00:00Z", updatedAt: "2026-10-15T00:00:00Z",
       file: { blobId: descriptor.blobId, size: descriptor.size, mediaType: descriptor.mediaType, name: descriptor.name } }
+    const legacy = { type: "blob" as const, sha256: await sha256Base64Url(bytes), byteLength: bytes.length,
+      fileName: "legacy-file.txt", mimeType: "text/plain" }
+    seed.entities.legacy = { ...seed.entities.file, id: "legacy", title: "Legacy file", file: legacy }
     workspace = Automerge.from(seed)
     const document = workspace
     const authorizations = await recordGenesisAuthority(document, profile)
@@ -568,9 +571,13 @@ test("Given Rusty has the current board but its attachment was unavailable, when
       causalReviewError: { value: undefined } }
     let states: AttachmentCoverageStatus[] = []
     const openReplica = () => createWorkspaceMirrorReplica(app as never, selected, () => {}, next => { states = next })
+    const fileCoverage = (name: string) => states.find(status => status.descriptor.name === name)
     const initial = await openReplica()
     await initial.flushCurrentSnapshot()
-    await vi.waitFor(() => expect(states[0]?.phase).toBe("incomplete"))
+    await vi.waitFor(() => {
+      expect(fileCoverage(descriptor.name)?.phase).toBe("incomplete")
+      expect(fileCoverage(legacy.fileName)?.phase).toBe("unsupported")
+    })
     const before = await defaultStorage.readWorkspaceRevision(document.id)
     const reference = await storeAttachment(new File([bytes], descriptor.name, { type: descriptor.mediaType }))
     expect(blobDescriptor(reference)).toEqual(descriptor)
@@ -592,7 +599,7 @@ test("Given Rusty has the current board but its attachment was unavailable, when
     const reopened = await openReplica()
     await vi.waitFor(async () => {
       await reopened.sync()
-      expect(states[0], `Rusty stored ${puts.length} chunk requests`)
+      expect(fileCoverage(descriptor.name), `Rusty stored ${puts.length} chunk requests`)
         .toMatchObject({ phase: "complete", label: "Complete on Rusty" })
     }, { timeout: 18_000, interval: 500 })
     expect(new Set(puts).size).toBeLessThan(puts.length)
@@ -600,6 +607,10 @@ test("Given Rusty has the current board but its attachment was unavailable, when
     const sourceUnavailable = vi.fn(async () => { throw new Error("Source closed") })
     expect(await fetchRustyAttachment(app as never, document.id, descriptor, () => {}, sourceUnavailable)).toEqual(bytes)
     expect(sourceUnavailable).not.toHaveBeenCalled()
+    const saved = await defaultStorage.loadWorkspaceDoc(document.id)
+    expect(saved?.heads).toEqual(Automerge.getHeads(document))
+    expect(saved?.doc.entities.legacy).toMatchObject({ file: legacy })
+    if (saved) Automerge.free(saved.doc)
     await approveRustyScope(access, profile, true)
     await expect(fetchRustyAttachment(app as never, document.id, descriptor, () => {})).rejects.toThrow(/unavailable/i)
   } finally {

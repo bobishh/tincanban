@@ -9,7 +9,7 @@ import { defaultStorage } from "../storage"
 import { readWorkspaceBasisSnapshot, readWorkspaceSnapshot } from "../storageJournal"
 import { WorkspaceBoundaryPendingError, WorkspaceDocumentRejectedError } from "../workspaceAvailability"
 import { readStoredAdmittedWorkspaceBytes, readStoredWorkspaceBytes } from "./historyCheckpointVerification"
-import { listWorkspaceAttachments } from "./workspaceAttachments"
+import { listWorkspaceAttachments, listWorkspaceMirrorAttachments } from "./workspaceAttachments"
 import { memberProfileData } from "../domain/avatarData"
 import { summarizeWorkspaceDocument } from "./workspaceDocumentSummary"
 import type { PeerHistoryReceiveOperation } from "./peerHistoryReceiveWorkerOperation"
@@ -124,10 +124,14 @@ async function readStoredDocument(request: Extract<WorkspaceDocumentOperation,
     }
     if (request.kind === "stored-workspace-summary") return await inspectStoredWorkspaceSummary(saved, request.classifyDefault)
     if (request.kind === "stored-frontier") return await storedFrontierCovers(saved.doc, request.heads, request.source)
-    if (request.kind === "stored-attachments") return listWorkspaceAttachments(saved.doc)
+    if (request.kind === "stored-attachments") return inspectStoredAttachments(saved.doc, request.mirror)
     if (request.kind === "stored-workspace-access") return await inspectStoredWorkspaceAccess(saved.doc, request)
     return projectItemHistoryAtHeads(saved, request)
   } finally { free(saved.doc) }
+}
+
+function inspectStoredAttachments(doc: WorkspaceDocumentV2, mirror?: true): WorkspaceDocumentResult {
+  return mirror ? { mirrorAttachments: listWorkspaceMirrorAttachments(doc) } : listWorkspaceAttachments(doc)
 }
 
 async function storedFrontierCovers(doc: Doc<WorkspaceDocumentV2>, heads: readonly string[], source?: readonly string[]) {

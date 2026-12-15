@@ -2,9 +2,50 @@ import { readFile } from "node:fs/promises"
 import { chooseAttachment } from "./support/attachmentPicker"
 import { newRelayContext, relayTest as test } from "./support/irohRelay"
 import { expect } from "./support/coverage"
-import { ensureJobSearchWorkspace } from "./support/workspaces"
+import { addJobSearchLead, ensureJobSearchWorkspace } from "./support/workspaces"
 import { startRustyService } from "./support/rustyService"
 import { approveRustyForFixture } from "./support/identityRustyFixture"
+
+test("Given a board still references a legacy attachment, when Rusty connects, then the board syncs and the original browser can preview the file", async ({ page, baseURL }) => {
+  test.setTimeout(60_000)
+  await page.goto(baseURL!)
+  await ensureJobSearchWorkspace(page)
+  await addJobSearchLead(page, "Legacy attachment card")
+  const contents = "Kept in the original browser"
+  await page.evaluate(async contents => {
+    const { useTincanban } = await import("/src/test/stateFixture.ts")
+    const { sha256Base64Url } = await import("/src/domain/identityCrypto.ts")
+    const { BrowserMeshStore } = await import("/vendor/meta-mesh/packages/mesh-browser-store/src/index.ts")
+    const app = useTincanban()
+    const item = app.workspace.items[0]!
+    const bytes = new TextEncoder().encode(contents)
+    const sha256 = await sha256Base64Url(bytes)
+    const store = new BrowserMeshStore("tincanban-attachments-v1", ["blobs"])
+    await store.put("blobs", `sha256:${sha256}`, bytes)
+    await app.createDocumentAsync({ itemId: item.id, kind: "attachment", title: "Legacy attachment", format: "file",
+      file: { type: "blob", sha256, byteLength: bytes.length, fileName: "legacy.txt", mimeType: "text/plain" } })
+  }, contents)
+
+  const rusty = await startRustyService({}, baseURL!)
+  try {
+    await approveRustyForFixture(page, rusty.origin)
+    await page.getByRole("button", { name: "Sync", exact: true }).click()
+    const sync = page.getByRole("dialog", { name: "Device sync" })
+    const storage = sync.getByRole("region", { name: "Rusty", exact: true })
+    await storage.getByLabel("Address", { exact: true }).fill(rusty.origin)
+    await storage.getByRole("button", { name: "Add Rusty", exact: true }).click()
+    await expect(storage.getByText("Synced", { exact: true })).toBeVisible({ timeout: 30_000 })
+    await expect(sync.getByRole("status", { name: "Board freshness" })).toHaveText(/^Rusty checked /)
+    await sync.getByRole("button", { name: "Close", exact: true }).click()
+    await page.getByRole("button", { name: "Open Legacy attachment card — Engineer", exact: true }).click()
+    const detail = page.getByRole("dialog", { name: "Item overview" })
+    await detail.getByRole("tab", { name: "Materials", exact: true }).click()
+    const attachment = detail.getByRole("group", { name: "Legacy attachment", exact: true })
+    await expect(attachment.getByRole("status", { name: "Encrypted attachment coverage" })).toHaveText("Legacy file format")
+    await attachment.getByRole("button", { name: "Preview", exact: true }).click()
+    await expect(page.getByRole("dialog", { name: "Document preview" })).toContainText(contents)
+  } finally { await rusty.close() }
+})
 
 /**
  * Complete coverage requires authenticated remote chunks or a verified receipt for every uploaded chunk.

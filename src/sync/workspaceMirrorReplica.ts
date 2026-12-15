@@ -13,7 +13,7 @@ import { getReplicaConfigurations } from "./privateReplicaRepository"
 import { privateReplicaConfigurationKey } from "./privateReplicaBinding"
 import { withPrivateReplicaOperation } from "./privateReplicaOperation"
 import type { BoardReplicaRead } from "./replicationHealth"
-import { readStoredWorkspaceAttachments } from "./workspaceDocumentWorkerClient"
+import { readStoredWorkspaceMirrorAttachments } from "./workspaceDocumentWorkerClient"
 import { workspaceRustyFetcher } from "./workspaceRustyFetcher"
 import { assertParticipantStorageAccess } from "./workspaceRustyGuard"
 import { ensureOwnedRustyWorkspaceAuthority } from "./rustyWorkspaceAuthority"
@@ -21,7 +21,7 @@ import type { AttachmentCoverageStatus } from "./attachmentReplicationTypes"
 import { createAttachmentAccessGuard } from "./attachmentAccess"
 import { readRustyWorkspaceBlob } from "./rustyWorkspaceBlob"
 import { assertWorkspaceReplicaPurpose } from "./replicaPurpose"
-import { listWorkspaceAttachments } from "./workspaceAttachments"
+import { listWorkspaceMirrorAttachments } from "./workspaceAttachments"
 import { createWorkspaceMirrorCompaction } from "./workspaceMirrorCompaction"
 
 function observeMirrorDownload(onDownload: () => void, onInventory: (inventory: Awaited<ReturnType<typeof inventoryRustyObjects>>) => void) {
@@ -119,8 +119,9 @@ export async function createWorkspaceMirrorReplica(app: ReturnType<typeof useTin
   const compactMirror = createWorkspaceMirrorCompaction(app, config, profile, fetcher, ensureCurrent)
   const saveArchiveRoute = retainMirrorArchiveRoute(owner, config, guard)
   const readAttachments = async () => {
-    if (typeof window === "undefined") return await app.withWorkspaceDoc(workspace, listWorkspaceAttachments) ?? []
-    return await readStoredWorkspaceAttachments(workspace) ?? []
+    const files = typeof window === "undefined" ? await app.withWorkspaceDoc(workspace, listWorkspaceMirrorAttachments)
+      : await readStoredWorkspaceMirrorAttachments(workspace)
+    return files ?? { replicable: [], unsupported: [] }
   }
   const flushCurrentSnapshot = async (archive?: { baselineId: string; backup: PeerHistoryBackup }) => {
     if (!config.writeToken) throw new Error("The Rusty mirror is read-only")
@@ -138,10 +139,12 @@ export async function createWorkspaceMirrorReplica(app: ReturnType<typeof useTin
   function refreshCoverage() {
     if (!reportCoverage || checkingCoverage) return
     checkingCoverage = (async () => {
-      const descriptors = await readAttachments()
+      const { replicable, unsupported } = await readAttachments()
       const uploaded = await runtime.confirmedMirrorBlobs()
-      const statuses: AttachmentCoverageStatus[] = []
-      for (const descriptor of descriptors) {
+      const statuses: AttachmentCoverageStatus[] = unsupported.map(descriptor => ({
+        workspaceId: workspace, descriptor, phase: "unsupported", label: "Legacy file format",
+      }))
+      for (const descriptor of replicable) {
         await ensureCurrent()
         let complete = uploaded.has(descriptor.blobId) || covered.has(descriptor.blobId)
         const unavailable = !complete && unavailableBlobs.has(descriptor.blobId)
@@ -164,8 +167,8 @@ export async function createWorkspaceMirrorReplica(app: ReturnType<typeof useTin
     })().catch(() => undefined).finally(() => { checkingCoverage = undefined })
   }
   async function queueAttachments() {
-    const descriptors = await readAttachments()
-    for (const descriptor of descriptors) {
+    const { replicable } = await readAttachments()
+    for (const descriptor of replicable) {
       guard()
       if (await readStoredAttachmentRange(descriptor, 0, 0)) {
         await runtime.dispatch({ type: "queueBlob", descriptor })

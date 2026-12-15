@@ -6,7 +6,27 @@ const maximumWorkspaceAttachments = 1024
 
 /** Enumerate portable attachment metadata; local paths and transport tickets are never upload inputs. */
 export function listWorkspaceAttachments(document: WorkspaceDocumentV2): BlobDescriptor[] {
-  const descriptors = new Map<string, BlobDescriptor>()
+  return collectWorkspaceAttachments(document).map(({ descriptor }) => validateBlobDescriptor(descriptor))
+}
+
+export type WorkspaceMirrorAttachments = { replicable: BlobDescriptor[]; unsupported: BlobDescriptor[] }
+
+/** Old file references are part of signed board history, even when Rusty cannot carry their bytes. */
+export function listWorkspaceMirrorAttachments(document: WorkspaceDocumentV2): WorkspaceMirrorAttachments {
+  const replicable: BlobDescriptor[] = []
+  const unsupported: BlobDescriptor[] = []
+  for (const { descriptor, legacy } of collectWorkspaceAttachments(document)) {
+    try { replicable.push(validateBlobDescriptor(descriptor)) }
+    catch (error) {
+      if (!legacy) throw error
+      unsupported.push(descriptor)
+    }
+  }
+  return { replicable, unsupported }
+}
+
+function collectWorkspaceAttachments(document: WorkspaceDocumentV2) {
+  const descriptors = new Map<string, { descriptor: BlobDescriptor; legacy: boolean }>()
   for (const entity of Object.values(document.entities)) {
     const references = hasEntityKind(entity, "document") ? [entity.file]
       : hasEntityKind(entity, "artifact") ? [entity.pdf, entity.sourceMarkdown]
@@ -15,14 +35,15 @@ export function listWorkspaceAttachments(document: WorkspaceDocumentV2): BlobDes
       if (!isFileReference(reference)) continue
       const descriptor = blobDescriptor(reference)
       if (!descriptor) continue
-      const detached = validateBlobDescriptor(descriptor)
-      descriptors.set(descriptorIdentity(detached), detached)
+      const key = descriptorIdentity(descriptor)
+      const legacy = !("blobId" in reference)
+      if (!legacy || !descriptors.has(key)) descriptors.set(key, { descriptor, legacy })
       if (descriptors.size > maximumWorkspaceAttachments) {
         throw new Error(`Workspace attachment count exceeds ${maximumWorkspaceAttachments}`)
       }
     }
   }
-  return [...descriptors.values()].sort(compareDescriptors)
+  return [...descriptors.values()].sort((left, right) => compareDescriptors(left.descriptor, right.descriptor))
 }
 
 function isFileReference(value: unknown): value is FileReference {

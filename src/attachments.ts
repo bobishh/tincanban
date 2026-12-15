@@ -28,6 +28,10 @@ export async function readAttachment(
 ): Promise<Uint8Array | undefined> {
   const descriptor = blobDescriptor(reference)
   if (!descriptor) return undefined
+  if (descriptor.blobId.startsWith("sha256:")) {
+    const { readLegacyAttachment } = await import("./legacyAttachmentStorage")
+    return readLegacyAttachment(descriptor)
+  }
   const local = await readStoredAttachment(descriptor)
   if (local || !fetchAttachment) return local
   const received = await fetchAttachment(descriptor)

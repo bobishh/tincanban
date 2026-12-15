@@ -323,6 +323,11 @@ export async function readStoredWorkspaceAttachments(workspaceId: string): Promi
   return Array.isArray(result) ? result as BlobDescriptor[] : null
 }
 
+export async function readStoredWorkspaceMirrorAttachments(workspaceId: string) {
+  const result = await runDocumentJob({ kind: "stored-attachments", workspaceId, mirror: true })
+  return result && typeof result === "object" && "mirrorAttachments" in result ? result.mirrorAttachments : null
+}
+
 export async function readSnapshotAccess(bytes: Uint8Array, { identity, device, certificate }: LocalProfile,
   decideHeadlessRole: (doc: Doc<WorkspaceDocumentV2>) => Promise<WorkspaceRole>): Promise<WorkspaceSnapshotAccess> {
   if (typeof window === "undefined") {
@@ -445,7 +450,7 @@ function runDocumentJob(request: WorkspaceDocumentOperation, onProgress?: (progr
     const timeout = request.kind === "workspace-bundle-export" || request.kind === "workspace-bundle-import" ||
       request.kind === "workspace-recovery-admission" ||
       request.kind === "peer-history-receive" ? 300_000 : 60_000
-    const timer = setTimeout(() => retire(target, new Error("Workspace document operation timed out")), timeout)
+    const timer = setTimeout(() => retire(target, new Error(`Workspace document operation timed out (${request.kind})`)), timeout)
     pending.set(id, { resolve, reject, timer, onProgress })
     const job: WorkspaceDocumentJob = { id, request, telemetryEnabled: telemetryConfig().enabled }
     try { target.postMessage(job, transfer ?? []) }

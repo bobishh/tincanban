@@ -8,7 +8,7 @@ import type { WorkspaceRole } from "../domain/permissions"
 import type { StoredChange, StoredHistoryProgress, StoredWorkspaceSnapshot } from "../storageJournalRecords"
 import { activeHistoryDifference } from "../crdtHistory"
 import type { WorkspaceAdmissionBase, WorkspaceAdmissionSource, WorkspaceAdmissionResult } from "../product-replica"
-import { listWorkspaceAttachments } from "./workspaceAttachments"
+import { listWorkspaceAttachments, type WorkspaceMirrorAttachments } from "./workspaceAttachments"
 import type { projectCausalReview } from "./workspaceReviewProjection"
 import type { WorkerHistoryBasis } from "./workspaceBasisAdmission"
 import type { WorkspaceExportProgress } from "../domain/workspaceBundle"
@@ -95,7 +95,7 @@ export type WorkspaceDocumentOperation = WorkspaceDocumentInspection
   | { kind: "stored-workspace-access"; workspaceId: string; profile: Pick<LocalProfile, "identity" | "device" | "certificate">;
     authorityFingerprint?: string }
   | { kind: "stored-access-control-graph"; workspaceId: string; heads: string[]; snapshot: Record<string, unknown> }
-  | { kind: "stored-attachments"; workspaceId: string }
+  | { kind: "stored-attachments"; workspaceId: string; mirror?: true }
   | { kind: "stored-frontier"; workspaceId: string; heads: readonly string[]; source?: readonly string[] }
   | { kind: "item-history"; workspaceId: string; entityId: string; heads: string[] }
   | { kind: "basis-admission"; source: Omit<WorkspaceAdmissionSource, "receivedBasis">;
@@ -123,6 +123,7 @@ export type WorkspaceDocumentResult = WorkspaceDocumentInspectionResult | Worksp
   | { retainedDeltaBase: Awaited<ReturnType<typeof readStoredRetainedDeltaBase>> }
   | { attachmentAccess: { id: string; ownerPersonId: string; role?: WorkspaceRole } }
   | { attachmentReference: BlobDescriptor | undefined }
+  | { mirrorAttachments: WorkspaceMirrorAttachments }
   | ReturnType<typeof prepareRemoteCausalSource>
 export type WorkspaceDocumentJob = { id: number; request: WorkspaceDocumentOperation; telemetryEnabled: boolean }
 export type WorkspaceDocumentReply = { id: number; result: WorkspaceDocumentResult }
