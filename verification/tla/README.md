@@ -15,10 +15,12 @@ fixed and never inferred from peer count or offline status. This finite model do
 not verify signatures, IndexedDB, or enrollment transport implementation.
 `WorkerLifecycle` checks admission requests wait for a ready worker and stale
 fatal and queued-timeout callbacks from an earlier worker generation cannot fail
-the retry. Negative configurations deliberately remove each generation guard
-and expect a counterexample. The abstraction models at most two worker generations
-and two queued jobs; it does not model browser event-loop scheduling or worker
-internals.
+the retry. Once a worker is ready, each pending request eventually receives a
+reply or fails with the current worker. Weak fairness serves continuously enabled
+dispatch and reply actions, with one active request at a time. Dropping the reply
+transition must strand a request. Separate negative configurations remove the
+generation guards. The model bounds the worker generations and jobs to two each.
+Browser event-loop timing and worker execution remain outside the model.
 
 `RevocationGeneration` starts with grant epoch 2 revoked, issues a newer grant
 at epoch 3, then removes that grant. A successful second removal must record a
@@ -116,7 +118,11 @@ the build independently of policy. Appending a verified delta updates the revisi
 heads and checkpoint atomically. Restart discards the in-flight check while retaining
 the last committed checkpoint. Classification and atomic storage are assumptions
 backed by implementation tests. Mutants omit authority, ignore a race, trust a
-remote checkpoint or publish local marker renewal.
+remote checkpoint or publish local marker renewal. Once an open starts, it
+eventually reaches ready or a restart returns it to idle. The context can change
+only finitely often and weak fairness serves continuously enabled checks,
+retries and commits. Dropping the retry transition must leave a stale check
+pending after a context change.
 
 `OpenWorkspaceAccess` covers an editor's grant, a signed handover, and signed
 revocations on ancestor and concurrent branches. A saved view can omit a required

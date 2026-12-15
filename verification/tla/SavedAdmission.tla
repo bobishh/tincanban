@@ -1,6 +1,6 @@
 ---------------- MODULE SavedAdmission ----------------
 EXTENDS Naturals, TLC
-CONSTANTS IgnoreAuthority, IgnoreRace, TrustRemoteMarker, PublishMarker
+CONSTANTS IgnoreAuthority, IgnoreRace, TrustRemoteMarker, PublishMarker, DropRetry
 Fields == {"raw", "proofs", "authority", "heads", "decisions", "policy", "revision"}
 InitialContext == [f \in Fields |-> 0]
 TailContext == [InitialContext EXCEPT !["heads"] = 1, !["revision"] = 1]
@@ -41,7 +41,8 @@ Check ==
   /\ trustedReuse' = (localMarker /\ marker = context)
   /\ UNCHANGED <<context, marker, localMarker, sharedEvents, build, verifiedTail>>
 Retry ==
-  /\ stage = "checked" /\ checked # context /\ ~IgnoreRace /\ stage' = "checking"
+  /\ stage = "checked" /\ checked # context /\ ~IgnoreRace /\ ~DropRetry
+  /\ stage' = "checking"
   /\ UNCHANGED <<context, marker, localMarker, checked, reused, trustedReuse, sharedEvents, build, verifiedTail>>
 Commit ==
   /\ stage = "checked" /\ (checked = context \/ IgnoreRace)
@@ -55,6 +56,14 @@ TypeOK == /\ context \in [Fields -> {0, 1}] /\ marker \in [Fields -> {0, 1}]
           /\ localMarker \in BOOLEAN /\ reused \in BOOLEAN /\ trustedReuse \in BOOLEAN
           /\ sharedEvents \in {0, 1} /\ build \in {0, 1} /\ verifiedTail \in BOOLEAN
 Spec == Init /\ [][Next]_vars
+
+\* Storage checks and enabled local steps eventually run. Each field changes
+\* at most once. Restart can interrupt an attempt and leave it idle.
+FairSpec == Spec /\ WF_vars(Check) /\ WF_vars(Retry) /\ WF_vars(Commit)
+
+OpenEventuallySettles ==
+  (stage \in {"checking", "checked"}) ~> (stage \in {"ready", "idle"})
+
 ReadyUsesCurrentContext == stage = "ready" => checked = context
 ReuseRequiresLocalExactAdmission == stage = "ready" /\ reused => trustedReuse
 MarkerRenewalIsSilent == sharedEvents = 0
