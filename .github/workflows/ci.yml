@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 env:
-  RUSTY_REVISION: d4aefa1ec48f3c37f1b1041cdb0f2810c0a7a5bf
+  RUSTY_REVISION: 312fc5c18102358f1f4d6928bbba401fc897415f
 
 jobs:
   browser-relay-fixture:
@@ -498,7 +498,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: bobishh/identity
-          ref: 187a55d8a58b1c4fa1fa9c04e0093bbd7993d8ea
+          ref: cc106d7bf26fcdb24f21b63ba68dd8b8c98256e5
           path: .ci/identity-provider
           ssh-key: ${{ secrets.IDENTITY_DEPLOY_KEY }}
           submodules: recursive
