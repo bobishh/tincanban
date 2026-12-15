@@ -1,3 +1,4 @@
+import type { ForwardedMail } from "./email.ts";
 import { assertPublicHttpsUrl } from "./extraction.ts";
 
 /** Resolve SES tracking links without spending the bounded vacancy fetch budget on email decoration. */
@@ -33,4 +34,16 @@ function resolveEmailUrl(value: string): URL {
     if (embedded) url = new URL(assertPublicHttpsUrl(decodeURIComponent(embedded)));
   }
   return url;
+}
+
+/** Clera recommendations are a summary input, even if a classifier sees application language. */
+export function cleraOpportunitySummary(mail: Pick<ForwardedMail, "from" | "subject" | "urls">): string | undefined {
+  const address = (mail.from.match(/<([^<>]+)>\s*$/)?.[1] ?? mail.from).trim();
+  if (!/^[^\s@<>]+@(?:[a-z0-9-]+\.)*getclera\.com$/i.test(address)) return;
+  const title = mail.subject.replace(/\s+/g, " ").trim().slice(0, 250);
+  const jobs = emailVacancyUrls(mail.urls).map(value => new URL(value))
+    .filter(url => /^(?:www\.)?getclera\.com$/i.test(url.hostname) && url.pathname.startsWith("/jobs/"))
+    .map(url => url.origin + url.pathname);
+  const links = [...new Set(jobs)].filter(value => value.length <= 220).slice(0, 3);
+  return ["Clera recommendations: " + title, ...links].join("\n");
 }

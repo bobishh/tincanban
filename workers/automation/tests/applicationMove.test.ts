@@ -77,3 +77,13 @@ test("Given an already Interview application and an older invitation When planni
   const application = { ...candidate, columnId: "interview" };
   assert.deepEqual(planBoundApplicationMove({ ...mail, date: "2026-10-01T00:00:00Z" }, application, columns, "interview"), { kind: "note", candidate: application });
 });
+
+test("Given a confirmation naming the company and exact role, plan Applied without original posting evidence", async () => {
+  const matching = { ...candidate, columnId: columns.lead, workflow: { ...candidate.workflow, columnId: columns.lead }, sources: [{} as never] };
+  const confirmation = { ...mail, subject: "Thank you for applying to Upvest as Senior Software Engineer (f/m/d)",
+    text: "Your application has been received.", urls: [] };
+  assert.deepEqual(await planApplicationMove(confirmation, [matching], columns, "applied", async () => {
+    throw new Error("Confirmation must not fetch the posting");
+  }), { kind: "move", candidate: matching, columnId: columns.applied });
+  assert.equal((await planApplicationMove(confirmation, [matching, { ...matching, cardId: "another" }], columns, "applied")).kind, "review");
+});

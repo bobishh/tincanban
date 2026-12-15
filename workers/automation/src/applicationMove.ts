@@ -9,7 +9,7 @@ export type ApplicationMovePlan = { kind: "move"; candidate: AutomationCandidate
 /** Explain every stop after classification; matching and stale-workflow guards remain authoritative. */
 export async function planApplicationMove(mail: ForwardedMail, candidates: AutomationCandidate[], columns: Columns,
   event: "applied" | "interview" | "rejection", fetcher: JobPageFetcher = fetch): Promise<ApplicationMovePlan> {
-  const correlation = await correlateApplicationFromJobPages(mail, candidates, fetcher);
+  const correlation = await correlateApplicationFromJobPages(mail, candidates, fetcher, event === "applied");
   if (correlation.kind !== "matched") return { kind: "review", reason: correlation.reason };
   const candidate = candidates.find(item => item.cardId === correlation.cardId)!;
   return planBoundApplicationMove(mail, candidate, columns, event);
@@ -20,7 +20,9 @@ export function planBoundApplicationMove(mail: ForwardedMail, candidate: Automat
   event: "applied" | "interview" | "rejection"): ApplicationMovePlan {
   const columnId = event === "applied" ? columns.applied : event === "interview" ? columns.interview : columns.rejected;
   if (!columnId) return { kind: "review", reason: "The target status is not authorized for this automation" };
-  if (candidate.columnId === columnId) return { kind: "note", candidate };
+  if (candidate.columnId === columnId || event === "applied" && [columns.interview, columns.rejected].includes(candidate.columnId)) {
+    return { kind: "note", candidate };
+  }
   const messageTime = mail.date ? Date.parse(mail.date) : Number.NaN;
   const changedTime = candidate.workflow ? Date.parse(candidate.workflow.changedAt) : Number.NaN;
   if (!Number.isFinite(messageTime)) return { kind: "review", reason: "Email has no valid original date" };

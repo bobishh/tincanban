@@ -32,12 +32,13 @@ export type CorrelationResult =
   | { kind: 'matched'; cardId: string; method: 'thread' | 'job-url' | 'ats-id' | 'company-role' }
   | { kind: 'review'; reason: string; candidates: string[] };
 
-/** Read explicit receipt labels; absent or conflicting identities remain reviewable. */
+/** Read explicit receipt labels, with a placeholder when the employer is absent. */
 export function emailApplicationIdentity(mail: Pick<ForwardedMail, 'subject' | 'text'>): { company: string; role: string } | null {
   const companies = new Map<string, string>();
   const roles = new Map<string, string>();
   const add = (values: Map<string, string>, value: string) => {
-    const label = value.replace(/\s+/g, ' ').trim().replace(/^["“”']+|["“”']+$/g, '');
+    let label = value.replace(/\s+/g, ' ').trim().replace(/^["“”']+|["“”']+$/g, '');
+    if (values === roles) label = label.replace(/\s+\(ID:\s*[\w-]+\)(?: (?:position|role|vacancy))?$/i, '');
     const normalized = normalizePhrase(label);
     if (values === roles && /^(?:(?:a|an|the|this|that|your)(?: (?:position|role|vacancy))?|position|role|vacancy)$/.test(normalized)) return;
     if (values === companies && /^(?:our|your|the)\b.*\bteam$/.test(normalized)) return;
@@ -45,13 +46,17 @@ export function emailApplicationIdentity(mail: Pick<ForwardedMail, 'subject' | '
   };
   const subject = mail.subject.replace(/^(?:(?:fwd?|wg|re):\s*)+/i, '').trim();
   const text = mail.text.replace(/\r\n?/g, '\n');
+  const roleOnlySubject = subject.match(/^(?:thank you|thanks) for applying to (?:the )?(.{2,200}?) (?:position|role|vacancy)[.!]?$/i);
+  if (roleOnlySubject) add(roles, roleOnlySubject[1]);
   const subjectIdentity = subject.match(/(?:your application|applying) (?:to|at|with) (.+?) as (.+)$/i);
   if (subjectIdentity) {
     add(companies, subjectIdentity[1]); add(roles, subjectIdentity[2]);
-  } else {
+  } else if (!roleOnlySubject) {
     for (const match of subject.matchAll(/(?:your application|applying) (?:to|at|with) ([^,!\n]+?)(?:[,!]|$)/gi)) add(companies, match[1]);
   }
   for (const match of subject.matchAll(/application for (?:a|the) position (?:at|with) (.+)$/gi)) add(companies, match[1]);
+  const germanEmployer = subject.match(/^Vielen Dank für Ihre Bewerbung bei (.+?)[.!]?$/i);
+  if (germanEmployer) add(companies, germanEmployer[1]);
   for (const match of text.matchAll(/interest in (?:joining|working (?:at|for))\s+([^!.\n]+)[!.\n]/gi)) add(companies, match[1]);
   for (const match of text.matchAll(/^(?:company|unternehmen):\s*([^\n]+)$/gim)) add(companies, match[1]);
   for (const match of text.matchAll(/^(?:role|position|stelle):\s*([^\n]+)$/gim)) add(roles, match[1]);
@@ -73,8 +78,8 @@ export function emailApplicationIdentity(mail: Pick<ForwardedMail, 'subject' | '
   }
   for (const match of text.matchAll(/(?:position|role|job title):[ \t]*(.{2,200}?)(?=\s+(?:We (?:will|have|are)|You (?:will|can)|Thank you|Our team|Sincerely)\b|[.!;\n]|$)/gi)) add(roles, match[1]);
   for (const match of folded.matchAll(/(?:application (?:to|for)|applying for) (?:the )?(.{2,200}?) (?:position|role|vacancy)\b/gi)) add(roles, match[1]);
-  if (companies.size !== 1 || roles.size !== 1) return null;
-  return { company: [...companies.values()][0], role: [...roles.values()][0] };
+  if (companies.size > 1 || roles.size !== 1) return null;
+  return { company: [...companies.values()][0] ?? 'UNKNOWN', role: [...roles.values()][0] };
 }
 
 export function emailNoteText(mail: Pick<ForwardedMail, 'subject' | 'from' | 'date' | 'text'>): string {

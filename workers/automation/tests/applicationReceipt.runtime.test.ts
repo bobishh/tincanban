@@ -1,4 +1,6 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { emailApplicationIdentity } from "../src/email";
+import { emailJobIdentity, emailVacancyUrls } from "../src/emailVacancy";
 import { runPipeline } from "../src/pipeline";
 import { receiptAi } from "./receiptFixture";
 
@@ -16,20 +18,18 @@ it("Given incorrect website labels, When extracting a posting for intake, Then r
 });
 
 
-it("Given a receipt with Amazon homepage and tracked vacancy links, When processed, Then use the specific vacancy title and canonical URL", async () => {
-  const fetched: string[] = [];
-  const result = await runPipeline({ source: "email", receivedAt: new Date().toISOString(), rawMime: "",
-    message: { messageId: "<partyrock@example.test>", inReplyTo: null, references: [], from: "noreply@mail.amazon.jobs",
-      to: "owner@example.test", subject: "Vielen Dank für Ihre Bewerbung bei Amazon.",
-      text: `We've received your application for the ${role} (ID: 10471492) position.`, date: new Date().toUTCString(),
-      urls: [tracking("https://www.amazon.jobs/"), tracking(jobUrl), tracking("https://account.amazon.jobs/candidate/dashboard/applications")],
-      confirmation: false, attachments: [] } }, receiptAi, async input => {
-    const url = String(input); fetched.push(url);
-    if (url === jobUrl) return new Response(page(role), { headers: { "content-type": "text/html" } });
-    return new Response(page("Find jobs at Amazon"), { headers: { "content-type": "text/html" } });
-  });
-  expect(result.extraction).toMatchObject({ role, finalUrl: jobUrl });
-  expect(fetched).toEqual([jobUrl]);
+it("Given a receipt with Amazon homepage and tracked vacancy links, When processed, Then use the email identity and canonical vacancy URL without a page lookup", async () => {
+  const message = { messageId: "<partyrock@example.test>", inReplyTo: null, references: [], from: "noreply@mail.amazon.jobs",
+    to: "owner@example.test", subject: "Vielen Dank für Ihre Bewerbung bei Amazon.",
+    text: `We've received your application for the ${role} (ID: 10471492) position.`, date: new Date().toUTCString(),
+    urls: [tracking("https://www.amazon.jobs/"), tracking(jobUrl), tracking("https://account.amazon.jobs/candidate/dashboard/applications")],
+    confirmation: false, attachments: [] };
+  const fetcher = vi.fn(async () => { throw new Error("Application receipts do not need a page fetch"); });
+  const result = await runPipeline({ source: "email", receivedAt: new Date().toISOString(), rawMime: "", message }, receiptAi, fetcher);
+  expect(result.decision).toMatchObject({ event: "applied" });
+  expect(emailApplicationIdentity(message)).toEqual({ company: "Amazon", role });
+  expect(emailVacancyUrls(message.urls).map(emailJobIdentity)).toEqual([jobUrl]);
+  expect(fetcher).not.toHaveBeenCalled();
 });
 
 it("Given a receipt whose only link is a careers homepage, When processed, Then generic metadata cannot become a vacancy", async () => {

@@ -5,7 +5,7 @@ export type SourceBackedApplicationCandidate = ApplicationCandidate & { sources:
 
 /** Prefer immutable originals; exact company and role in current mail can identify a legacy card. */
 export function correlateApplicationSources(mail: ForwardedMail,
-  candidates: SourceBackedApplicationCandidate[]): CorrelationResult {
+  candidates: SourceBackedApplicationCandidate[], receipt = false): CorrelationResult {
   const prepared = candidates.map(candidate => prepareCandidate(candidate));
   const threadResult = correlateApplication(mail, prepared.map(candidate => ({ cardId: candidate.cardId, messageIds: candidate.messageIds })));
   if (threadResult.kind === "matched" && threadResult.method === "thread") return threadResult;
@@ -43,7 +43,7 @@ export function correlateApplicationSources(mail: ForwardedMail,
   const currentText = mail.text.split(/\n(?:On .{0,200}wrote:|Am .{0,200}schrieb[^:]*:|>)/i)[0]!;
   const legacy = candidates.filter(candidate => {
     const evidence = prepared.find(value => value.cardId === candidate.cardId)!;
-    return !evidence.unknownEvidence && !evidence.conflictingOriginals && evidence.availableOriginals.length === 0;
+    return receipt || !evidence.unknownEvidence && !evidence.conflictingOriginals && evidence.availableOriginals.length === 0;
   });
   const currentMail = { ...mail, text: currentText, messageId: null, inReplyTo: null, references: [], urls: [] };
   let explicit = correlateApplication(currentMail, legacy);
@@ -63,11 +63,11 @@ export function correlateApplicationSources(mail: ForwardedMail,
   if (explicit.kind === "matched" && explicit.method === "company-role") return explicit;
   if (explicit.kind === "review" && explicit.reason === "Company and role context matches multiple applications") return explicit;
 
-  if (prepared.some(value => value.unknownEvidence || value.availableOriginals.length === 0)) {
+  if (!receipt && prepared.some(value => value.unknownEvidence || value.availableOriginals.length === 0)) {
     return review("Original posting evidence is missing or unavailable; choose an application", prepared.map(value => value.cardId));
   }
 
-  return contextResult;
+  return receipt ? explicit : contextResult;
 }
 
 type PreparedCandidate = {

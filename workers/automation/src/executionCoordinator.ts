@@ -12,7 +12,7 @@ import { canonicalizeJson, sha256Base64Url } from "../../../src/domain/identityC
 import { profileFromIdentitySeedForDevice } from "@meta-uber/mesh-identity";
 import type { DeviceCertificate } from "@meta-uber/mesh-identity";
 import { planApplicationMove, planBoundApplicationMove } from "./applicationMove";
-import { correlateApplicationSources } from "./applicationSourceMatching";
+import { cleraOpportunitySummary, emailJobIdentity, emailVacancyUrls } from "./emailVacancy";
 import { parseApplicationBindingProof, type ApplicationBindingProof } from "../../../src/domain/applicationBinding";
 import { appendApplicationBinding, appendApplicationBindingAppliedAudit, initializeApplicationBindingStorage,
   readApplicationBinding, readApplicationBindingById } from "./applicationBindingStore";
@@ -62,7 +62,7 @@ export function writeReplicaChunksAtomically(storage: ExecutionSqlTransactionPor
 }
 
 export type StoredEventStatus = "pending" | "processing" | "review" | "failed" | "applied" | "completed";
-type CompletedEmail = { kind: "completed"; disposition: "opportunity" | "no_action"; reason: string };
+type CompletedEmail = { kind: "completed"; disposition: "opportunity" | "no_action" | "receipt_unlinked"; reason: string };
 export type EnqueueSuccess = { eventId: string; status: StoredEventStatus; duplicate: boolean };
 export type EnqueueResult = EnqueueSuccess | { error: "human-check-used" | "idempotency-conflict" };
 
@@ -1487,7 +1487,11 @@ export class ExecutionCoordinator {
         ...(recorded.kind === "lead" && (recorded.existing || !recorded.changeHash) ? { existing: true } : {}), message: "Previously recorded application change uploaded",
         ...(binding ? { bindingId: binding.proof.signed.payload.bindingId, changeHash: recorded.changeHash } : {}) };
     }
-    const leadDecision = event.source === "website" && result.decision && "relevance" in result.decision ? result.decision : result.opportunity;
+    if (event.source === "email" && !event.message.confirmation && !binding) {
+      const recommendation = cleraOpportunitySummary(event.message);
+      if (recommendation) return { kind: "completed", disposition: "opportunity", reason: recommendation };
+    }
+    const leadDecision = event.source === "website" && result.decision && "relevance" in result.decision ? result.decision : undefined;
     const mailDecision = event.source === "email" && result.decision && "event" in result.decision ? result.decision : undefined;
     const isLeadProposal = leadDecision?.relevance === "yes";
     const isApplicationMove = mailDecision?.event === "applied" || mailDecision?.event === "interview" || mailDecision?.event === "rejection";
@@ -1523,7 +1527,7 @@ export class ExecutionCoordinator {
       ? boundCandidate ? planBoundApplicationMove(event.message, boundCandidate, replica.bindingsForRuntime(), mailDecision.event as "applied" | "interview" | "rejection")
         : await planApplicationMove(event.message, emailCandidates!, replica.bindingsForRuntime(),
           mailDecision.event as "applied" | "interview" | "rejection", this.jobPageFetcher()) : undefined;
-    // Refresh after the external page lookup so changed URLs and workflows cannot use stale evidence.
+    // Recheck the authorized scope after reading the matching evidence.
     await replica.sync();
     const control = replica.controlForRuntime();
     if (control.state !== "active") throw new AutomationControlError(control.state);
@@ -1546,25 +1550,6 @@ export class ExecutionCoordinator {
         message: created.duplicate ? "Existing application retained; stage unchanged" : "Lead created in the authorized Lead column" };
     }
 
-    if (event.source === "email" && isLeadProposal && leadDecision && result.extraction) {
-      const incoming = { ...event.message, urls: [...event.message.urls, result.extraction.finalUrl] };
-      const candidates = replica.candidates();
-      const correlation = correlateApplicationSources(incoming,
-        candidates.map(candidate => ({ ...candidate, sources: candidate.sources ?? [] })));
-      if (correlation.kind === "review" && correlation.reason === "No existing application matched") {
-        const columns = replica.bindingsForRuntime();
-        const columnId = mailDecision?.event === "applied" ? columns.applied : columns.lead;
-        if (!columnId) return null;
-        const created = await replica.createLead(eventId, { company: result.extraction.company, role: result.extraction.role,
-          jobUrl: result.extraction.finalUrl, sourceText: event.message.text, message: event.message.text,
-          receivedAt: event.receivedAt, messageIds: [event.message.messageId, event.message.inReplyTo, ...event.message.references].filter((value): value is string => !!value), roleType: leadDecision.roleType, seniority: leadDecision.seniority,
-          source: { origin: "email", page: result.extraction } }, leadDecision, columnId);
-        await replica.sync();
-        return { kind: "created-lead", cardId: created.cardId, columnId,
-          message: created.duplicate ? "Application was already recorded" : `Application created in ${columnId === columns.applied ? "Applied" : "Lead"}` };
-      }
-    }
-
     if (event.source === "email" && isApplicationMove && mailDecision) {
       if (binding) {
         const p = binding.proof.signed.payload;
@@ -1574,19 +1559,33 @@ export class ExecutionCoordinator {
       }
       if (applicationMovePlan?.kind === "review") {
         const probabilities = Object.values(mailDecision.distributions.application_event.probabilities).sort((left, right) => right - left);
-        const identity = !binding && mailDecision.event === "applied" && probabilities[0]! >= 0.7 && probabilities[0]! - probabilities[1]! >= 0.2
+        const unmatched = ["No existing application matched", "Company context does not identify a role"].includes(applicationMovePlan.reason);
+        const identity = !binding && unmatched && mailDecision.event === "applied" && probabilities[0]! >= 0.7 && probabilities[0]! - probabilities[1]! >= 0.2
           ? emailApplicationIdentity(event.message) : null;
-        const match = identity ? correlateApplication(event.message, replica.candidates()) : undefined;
+        const candidates = replica.candidates();
+        if (identity?.company === "UNKNOWN" && candidates.some(candidate =>
+          candidate.role?.normalize("NFKC").trim().toLowerCase() === identity.role.normalize("NFKC").trim().toLowerCase())) {
+          return { kind: "completed", disposition: "receipt_unlinked",
+            reason: "Application was submitted. Employer is missing, so the role alone cannot identify an existing card." };
+        }
+        const match = identity ? correlateApplication(event.message, candidates) : undefined;
         if (identity && match?.kind === "review" && ["No existing application matched", "Company context does not identify a role"].includes(match.reason)) {
           const columnId = replica.bindingsForRuntime().applied;
           if (!columnId) return { kind: "review", reason: "Creating an application receipt requires an approved Applied column" };
+          const links = [...new Set(emailVacancyUrls(event.message.urls).map(emailJobIdentity))];
           const created = await replica.createLead(eventId, { ...identity, message: emailNoteText(event.message), sourceText: event.message.text,
             receivedAt: event.receivedAt, messageIds: [event.message.messageId, event.message.inReplyTo, ...event.message.references].filter((value): value is string => !!value),
-            ...(result.extraction ? { jobUrl: result.extraction.finalUrl } : {}),
-            source: { origin: "email", page: result.extraction } }, mailDecision, columnId);
+            ...(links.length === 1 ? { jobUrl: links[0] } : {}),
+            source: { origin: "email" } }, mailDecision, columnId);
           await replica.sync();
           return { kind: "created-lead", cardId: created.cardId, columnId,
-            message: created.duplicate ? "Application was already recorded" : "Application created in Applied from email confirmation" };
+            message: created.duplicate ? "Application was already recorded"
+              : identity.company === "UNKNOWN" ? "Application recorded in Applied. The confirmation does not name the employer."
+                : "Application created in Applied from email confirmation" };
+        }
+        if (mailDecision.event === "applied" && applicationMovePlan.reason === "No existing application matched") {
+          return { kind: "completed", disposition: "receipt_unlinked",
+            reason: "Application was submitted. No card matched and the email lacks an unambiguous job title or employer." };
         }
         return applicationMovePlan;
       }
@@ -1598,10 +1597,13 @@ export class ExecutionCoordinator {
       if (applicationMovePlan?.kind !== "move") return null;
       const { candidate, columnId } = applicationMovePlan;
       const current = replica.candidates().find(current => current.cardId === candidate.cardId);
-      if (candidate.sources && originalSourceIds(current) !== originalSourceIds(candidate)) {
+      if (mailDecision.event === "applied" && (!current || candidate.company !== current.company || candidate.role !== current.role)) {
+        return { kind: "review", reason: "Application company or role changed while processing this confirmation" };
+      }
+      if (mailDecision.event !== "applied" && candidate.sources && originalSourceIds(current) !== originalSourceIds(candidate)) {
         return { kind: "review", reason: "Original posting evidence changed while processing this email" };
       }
-      if (!candidate.sources && current?.jobUrl !== candidate.jobUrl) {
+      if (mailDecision.event !== "applied" && !candidate.sources && current?.jobUrl !== candidate.jobUrl) {
         return { kind: "review", reason: "Vacancy URL changed while processing this email" };
       }
       const noteId = await sha256Base64Url(new TextEncoder().encode(`application-move-note:${eventId}`));

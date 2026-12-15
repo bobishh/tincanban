@@ -1,7 +1,7 @@
 import type { EmployeeProfile } from "./jobPriority";
 import { classifyApplicationEvent, classifyOpportunity, type ApplicationEventClassification, type DecisionAi, type OpportunityClassification } from "./clef";
 import type { ForwardedMail } from "./email";
-import { emailVacancyUrls } from "./emailVacancy";
+import { cleraOpportunitySummary, emailVacancyUrls } from "./emailVacancy";
 import { extractJobPage, type JobPageFetcher, type JobPageResult } from "./extraction";
 import type { WebsiteSubmission } from "./intake";
 
@@ -91,6 +91,8 @@ export async function processMail(
   if (mail.confirmation) {
     return { status: "review", reason: "Forwarding-address confirmation requires owner attention", source };
   }
+  const recommendation = cleraOpportunitySummary(mail);
+  if (recommendation) return { status: "review", reason: recommendation, source };
   const text = mail.text.replace(/\s+/g, " ");
   const conditionalReminder = /if you have completed (?:the |your )?application/i.test(text) &&
     /if you are still working on (?:the |your )?application/i.test(text) ||
@@ -102,7 +104,7 @@ export async function processMail(
   let extraction: JobPageResult | undefined;
   let opportunity: OpportunityClassification | undefined;
   const choice = decision.distributions.application_event;
-  if ((decision.event === "applied" || choice.choice === "new_opportunity") && choice.probabilities[choice.choice]! >= 0.7) {
+  if (choice.choice === "new_opportunity" && choice.probabilities[choice.choice]! >= 0.7) {
     for (const address of emailVacancyUrls(mail.urls).slice(0, 3)) {
       try {
         const job = await extractJobPage(address, {}, fetcher);

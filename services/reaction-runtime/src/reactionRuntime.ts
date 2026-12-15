@@ -45,7 +45,7 @@ export type ReactionOutput = {
   status: "completed" | "pending" | "review" | "failed";
   result?: Record<string, unknown>;
   commands: Array<{ commandId: string; status: string; changeHash?: string; storageReceipt?: unknown; cardId?: string;
-    reason?: string; disposition?: "no_action" | "opportunity" }>;
+    reason?: string; disposition?: "no_action" | "opportunity" | "receipt_unlinked" }>;
   error?: string;
 };
 
@@ -105,7 +105,8 @@ export async function runReaction(request: ReactionRequest & { source: string },
         if (result.result && typeof result.result === "object") {
           const outcome = result.result as { reason?: unknown; disposition?: unknown };
           if (typeof outcome.reason === "string") record.reason = outcome.reason.slice(0, 500);
-          if (outcome.disposition === "no_action" || outcome.disposition === "opportunity") {
+          if (outcome.disposition === "no_action" || outcome.disposition === "opportunity" ||
+            outcome.disposition === "receipt_unlinked") {
             record.disposition = outcome.disposition;
           }
         }

@@ -121,3 +121,10 @@ test('Given a job email with wrapped company and role names, when correlated, th
     { cardId: 'other-role', company: 'Caspar Health', role: 'Product Designer' }]);
   assert.deepEqual(result, { kind: 'matched', cardId: 'caspar', method: 'company-role' });
 });
+
+test('Given a Greenhouse receipt with a job title and no employer, retain the title with an unknown company', () => {
+  assert.deepEqual(emailApplicationIdentity({
+    subject: 'Thank you for applying to Senior Full-Stack Engineer (Ruby/JS) position',
+    text: 'Thanks for applying to Senior Full-Stack Engineer (Ruby/JS). Your application has been received and we will review it right away.',
+  }), { company: 'UNKNOWN', role: 'Senior Full-Stack Engineer (Ruby/JS)' });
+});

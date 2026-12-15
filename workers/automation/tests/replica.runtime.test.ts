@@ -653,7 +653,7 @@ it("Given a retained application receipt for an already Applied card, When owner
     setExecutionFixture(instance, "env", testEnv);
     setExecutionFixture(instance, "refreshReplica", async () => replica);
   });
-  const mime = `From: hiring@example.test\r\nTo: owner@example.test\r\nDate: ${new Date().toUTCString()}\r\nMessage-ID: <review-${crypto.randomUUID()}@example.test>\r\nSubject: Application received\r\nContent-Type: text/plain\r\n\r\nWe received your application. No role or vacancy URL.`;
+  const mime = `From: hiring@example.test\r\nTo: owner@example.test\r\nDate: ${new Date().toUTCString()}\r\nMessage-ID: <review-${crypto.randomUUID()}@example.test>\r\nSubject: Application received\r\nContent-Type: text/plain\r\n\r\nUpvest received your application. No role or vacancy URL.`;
   const sourceMessageId = mime.match(/Message-ID: ([^\r\n]+)/i)![1]!;
   const eventId = await blindHash(new TextEncoder().encode(`${integrationId}:email:${sourceMessageId}`));
   let scheduleEarlierAlarm: ((time: number) => Promise<void>) | undefined;
@@ -3701,19 +3701,21 @@ it.each([
   { matches: 2, choice: "follow_up", probability: 1, disposition: "no_action" },
   { matches: 1, choice: "unrelated", probability: 1, disposition: "no_action" },
   { matches: 1, choice: "new_opportunity", probability: 0.85, disposition: "opportunity" },
+  { matches: 0, choice: "applied", probability: 1, disposition: "opportunity" },
 ])(
   "Given a job email ($choice, $matches candidates), When processed, Then record a unique follow-up or complete without writing to the board", async ({ matches, choice, probability, disposition }) => {
   const data = await fixture(undefined, true);
   data.packet.transport = capturedRuntimeTransport();
   let replica = await AutomationReplica.activate(data.packet, data.automation);
+  const clera = choice === "applied";
   const created = await replica.createLead("note-original", { company: "Caspar Health", role: "Senior Backend Engineer", message: "Existing owner notes" }, {});
   if (matches === 2) await replica.createLead("another-note-card", { company: "Caspar Health", role: "Senior Backend Engineer" }, {});
   const before = replica.candidates().find(candidate => candidate.cardId === created.cardId)!;
   const event: Extract<AutomationEvent, { source: "email" }> = { source: "email", receivedAt: "2026-10-28T12:00:00.000Z",
-    message: { messageId: "<caspar-follow-up@example.test>", inReplyTo: null, references: [], from: "People <talent@example.test>",
+    message: { messageId: "<caspar-follow-up@example.test>", inReplyTo: null, references: [], from: clera ? "Clera Jobs <jobs@mail.getclera.com>" : "People <talent@example.test>",
       to: "owner@example.test", subject: "Caspar Health application update", text: "Caspar Health Senior Backend Engineer: we need another week to review your application.",
       date: "2026-10-28T11:59:00.000Z", urls: [], confirmation: false, attachments: [] }, rawMime: encodeBlindBytes(new TextEncoder().encode("original-note-email")) };
-  const decision = { event: "uncertain", distributions: { application_event: { type: "choice", choice, confidence: 1,
+  const decision = { event: clera ? "applied" : "uncertain", distributions: { application_event: { type: "choice", choice, confidence: 1,
     probabilities: Object.fromEntries(["new_opportunity", "applied", "interview", "rejected", "offer", "follow_up", "unrelated", "uncertain"].map(label =>
       [label, label === choice ? probability : label === "uncertain" ? 1 - probability : 0])) } },
     model: CLEF_MODEL, policyVersion: APPLICATION_EVENT_POLICY_VERSION };
@@ -3740,6 +3742,7 @@ it.each([
         });
       }
       expect(readNotes()).toBe("Existing owner notes");
+      expect(replica.candidates()).toHaveLength(matches === 2 ? 2 : 1);
       await ctx.storage.deleteAlarm();
       return;
     }
@@ -3837,6 +3840,9 @@ it.each(["interview", "rejection"] as const)("Given an explicit %s for an Applie
 });
 
 const applicationReceipts = [
+  { provider: "Greenhouse without employer", company: "UNKNOWN", title: "Senior Full-Stack Engineer (Ruby/JS)",
+    subject: "Thank you for applying to Senior Full-Stack Engineer (Ruby/JS) position",
+    text: "Thanks for applying to Senior Full-Stack Engineer (Ruby/JS). Your application has been received and we will review it right away." },
   { provider: "company in subject", company: "Example Labs", title: "Software Engineer, Internal Tools",
     subject: "Thank you for your application to Example Labs, Alex!",
     text: "Thanks you for your application to the Software Engineer, Internal Tools position. We really appreciate your interest in joining Example Labs!" },
@@ -3854,7 +3860,8 @@ const applicationReceipts = [
 it.each(applicationReceipts.flatMap(receipt => [
   { existing: 0, applied: true, role: true }, { existing: 1, applied: true, role: true }, { existing: 2, applied: true, role: true },
   { existing: 0, applied: false, role: true }, { existing: 0, applied: true, role: false },
-].map(scenario => ({ ...receipt, ...scenario }))))(
+].filter(scenario => receipt.company !== "UNKNOWN" || scenario.existing === 0 && scenario.applied && scenario.role)
+  .map(scenario => ({ ...receipt, ...scenario }))))(
   "Given a $provider application receipt with $existing matching cards, Applied scope $applied, role $role and no posting page, When processed and redelivered, Then create once, append notes, or review ambiguity", async ({ provider, company, title, subject, text: receiptText, existing, applied, role }) => {
   const data = await typedFixture(undefined, true, 2, applied);
   data.packet.transport = capturedRuntimeTransport();
@@ -3883,7 +3890,7 @@ it.each(applicationReceipts.flatMap(receipt => [
     await coordinator.alarm();
     const outcome = coordinator.getItemCommandResult(input.sourceEventId, ctx.id.name!);
     if (existing > 1 || !applied || !role) {
-      expect(outcome).toMatchObject({ status: "review" });
+      expect(outcome).toMatchObject({ status: role || otherCount ? "review" : "completed" });
       if (!applied) expect(outcome).toMatchObject({ result: { reason: "Creating an application receipt requires an approved Applied column" } });
       expect(replica.candidates()).toHaveLength(existing + otherCount);
     } else {
@@ -3902,6 +3909,11 @@ it.each(applicationReceipts.flatMap(receipt => [
       expect(String(item.values[data.packet.bindings.fieldIds.notes!])).toContain(event.message.from);
       Automerge.free(document);
       replica = await AutomationReplica.restore(replica.serialize(), data.automation, async () => {}, data.packet.transport);
+      if (company === "UNKNOWN") {
+        expect(await coordinator.enqueueItemCommand(input)).toMatchObject({ duplicate: true, status: "applied" });
+        await ctx.storage.deleteAlarm();
+        return;
+      }
       await coordinator.enqueueItemCommand({ ...input, sourceEventId: "B".repeat(43), event: { ...event, message: { ...event.message, messageId: "<second-forward@example.test>" } },
         classification: { ...input.classification, source: { ...input.classification.source, messageId: "<second-forward@example.test>" } } });
       await coordinator.alarm();
