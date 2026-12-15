@@ -12,8 +12,6 @@ import { withStoredIncomingWorkspace, type IncomingWorkspacePreflight, type Prep
 import { createWorkspaceEditorUpdate, type WorkspaceEditorUpdate } from "./workspaceEditorUpdate"
 import { readWorkspaceEngineDocument } from "./workspaceEngineCheckpoint"
 import { receiveWorkspaceEngineBootstrap } from "./workspaceEngineJournal"
-import { createReceivedHistoryBaselineRepository } from "./receivedHistoryBaselineRepository"
-import { workspaceEngineHistoryLineage } from "./workspaceEngineHistory"
 
 export type IncomingWorkspaceCommitRequest = Omit<IncomingWorkspacePreflight, "kind" | "reuseGuard"> & {
   kind: "incoming-workspace-commit"
@@ -72,19 +70,8 @@ async function admitIncomingToJournal(doc: CommitDocument, admission: Extract<Pr
   const previousEngine = await transaction.readEngineCheckpoint()
   let engine = previousEngine
   if (profile && typeof indexedDB !== "undefined") {
-    const workspace = transaction.workspaceId
-    let baselines: Awaited<ReturnType<typeof workspaceEngineHistoryLineage>> | undefined
-    if (receivedBasis) {
-      const repository = createReceivedHistoryBaselineRepository(workspace, () => {})
-      const head = await repository.readActive()
-      if (!head || head.baselineId !== receivedHistoryBasisIdentity(receivedBasis)?.baselineId) {
-        throw new Error("The shared workspace archive no longer matches the received baseline")
-      }
-      baselines = await workspaceEngineHistoryLineage(workspace, head,
-        await repository.readArchiveRecords(), () => {})
-    }
     engine = await receiveWorkspaceEngineBootstrap(doc, admission.authorizedDocument, profile,
-      admission.verifiedAuthorizations, previousEngine, baselines)
+      admission.verifiedAuthorizations, previousEngine, receivedBasis ?? undefined)
   }
   if (engine) {
     const authoritative = Automerge.load(readWorkspaceEngineDocument(engine))

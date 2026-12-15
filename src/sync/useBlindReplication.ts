@@ -86,7 +86,8 @@ export function useBlindReplication(tincanban: App) {
   return { configs, identityConfigs, preferenceConflicts, profileSetupErrors, profilePermissionUpdates, registeredDevices,
     pendingDeviceRevocations, revokedDeviceAccess, currentDeviceId, pendingRustyOperations, statuses, deviceSyncIssues, attachmentCoverage,
     boardFreshness: computed<BoardFreshness>(() => freshness.value?.status.value ?? { phase: "unknown" }), now, busy, actionBusy, error, notice, historyNotices,
-    ...protectedActions, exportAutomationAccess, syncNow: requestSyncNow, syncWorkspace: scheduleOnBoardChange, fetchAttachment }
+    ...protectedActions, exportAutomationAccess, syncNow: requestSyncNow, syncAllInBackground: () => delivery.deliverFull(),
+    syncWorkspace: scheduleOnBoardChange, fetchAttachment }
 }
 
 function lazyReplicaDelivery(input: Parameters<typeof createPrivateReplicaDelivery>[0]): ReplicaDelivery {

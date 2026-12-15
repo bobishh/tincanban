@@ -12,7 +12,7 @@ import { refreshWorkspaceEngineAuthority } from "./workspaceEngineJournal"
 import type { WorkspaceEngineConfiguration } from "./workspaceEngineCheckpoint"
 import { localWorkspaceAdmissionAuthority } from "./changeAuthorization"
 import { workspaceEngineHistoryRows } from "./workspaceEngineHistory"
-import { evaluateWorkspaceInWorker } from "./workspaceDocumentWorkerClient"
+import { evaluateWorkspaceInWorker, reclassifyStoredWorkspaceInWorker } from "./workspaceDocumentWorkerClient"
 import type { BlindObject } from "@meta-uber/mesh-replication/rusty-replica"
 
 type RuntimeInput = Pick<BrowserWorkspaceOptions<WorkspaceDocumentV2>, "workspace" | "connect" | "handshake" | "rusty" | "peerBlobs" | "onError"> & {
@@ -26,12 +26,21 @@ type RuntimeInput = Pick<BrowserWorkspaceOptions<WorkspaceDocumentV2>, "workspac
   restore?: boolean
 }
 
+class LegacyWorkspaceSnapshot extends Error {
+  constructor() { super("Workspace recovery requires a fresh local replica") }
+}
+
 /** Network effects and local edits share the workspace revision in the browser journal. */
 export async function openBrowserWorkspaceEngine(input: RuntimeInput) {
   const { workspace, assertActive, notify, connect, handshake, rusty, peerBlobs, onError } = input
   const database = await openWorkspaceJournal()
   const prepare = () => prepareCheckpoint(database, input)
-  const first = await withWorkspaceMutation(workspace, prepare)
+  const first = await withWorkspaceMutation(workspace, prepare).catch(async (error: unknown) => {
+    if (!(error instanceof LegacyWorkspaceSnapshot)) throw error
+    await reclassifyStoredWorkspaceInWorker({ workspaceId: workspace, profile: input.profile,
+      diagnostics: false, initializeEngine: true }, assertActive)
+    return withWorkspaceMutation(workspace, prepare)
+  })
   if (!first?.workspaceEngine) return
   assertActive()
   const { configuration } = first.workspaceEngine
@@ -255,7 +264,7 @@ async function openEmptyCheckpoint(database: IDBDatabase, input: RuntimeInput,
       return prepareCheckpoint(database, input)
     }
     if (await requestResult(tx.objectStore("snapshots").getKey(workspace))) {
-      throw new Error("Workspace recovery requires a fresh local replica")
+      throw new LegacyWorkspaceSnapshot()
     }
     assertActive()
     const row: StoredWorkspaceRevision = { ...current, id: workspace, workspaceId: workspace, revision: crypto.randomUUID(),

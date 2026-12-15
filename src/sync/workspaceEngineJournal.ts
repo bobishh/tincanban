@@ -9,6 +9,10 @@ import { admitWorkspaceEngineBootstrap, evaluateWorkspaceCheckpoint, workspaceEn
 import { localWorkspaceAdmissionAuthority } from "./changeAuthorization"
 import { peerStore } from "./peerStore"
 import type { WorkspaceChangeAuthorization } from "./workspaceChangeProofStore"
+import { createReceivedHistoryBaselineRepository } from "./receivedHistoryBaselineRepository"
+import { workspaceEngineHistoryLineage } from "./workspaceEngineHistory"
+import { receivedHistoryBasisIdentity } from "../product-replica/receivedHistoryBasisIdentity"
+import type { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 
 export async function initializeWorkspaceEngine(doc: Automerge.Doc<WorkspaceDocumentV2>, profile: LocalProfile,
   proofs: WorkspaceChangeAuthorization[]): Promise<WorkspaceEngineCheckpoint | undefined> {
@@ -55,12 +59,22 @@ export async function advanceWorkspaceEngine(transaction: WorkspaceTransactionCo
 /** Install the signed document carried by an approved Identity enrollment. */
 export async function receiveWorkspaceEngineBootstrap(doc: WorkspaceDocumentV2, bytes: Uint8Array,
   profile: Pick<LocalProfile, "identity" | "certificate">, proofs: WorkspaceChangeAuthorization[], previous?: WorkspaceEngineCheckpoint,
-  baselines?: WorkspaceHistoryBaseline[]) {
+  receivedBasis?: WasmVerifiedReceivedHistoryBaseline) {
+  const baselines = receivedBasis ? await readEngineHistoryLineage(doc.id, receivedBasis) : undefined
   const { authority, archiveAuthority, fingerprint } = await localWorkspaceAdmissionAuthority(doc, profile)
   const credential = await peerStore.getWorkspaceCredential(doc.id)
   const grant = credential?.localGrant as WorkspaceGrant | undefined
   return admitWorkspaceEngineBootstrap({ workspaceId: doc.id, document: bytes, profile, proofs,
     authority, archiveAuthority, fingerprint, grant, previous, baselines })
+}
+
+async function readEngineHistoryLineage(workspace: string, basis: WasmVerifiedReceivedHistoryBaseline): Promise<WorkspaceHistoryBaseline[]> {
+  const repository = createReceivedHistoryBaselineRepository(workspace, () => {})
+  const head = await repository.readActive()
+  if (!head || head.baselineId !== receivedHistoryBasisIdentity(basis)?.baselineId) {
+    throw new Error("The shared workspace archive no longer matches the received baseline")
+  }
+  return workspaceEngineHistoryLineage(workspace, head, await repository.readArchiveRecords(), () => {})
 }
 
 export async function refreshWorkspaceEngineAuthority(doc: Pick<WorkspaceDocumentV2, "id" | "ownerPersonId">,

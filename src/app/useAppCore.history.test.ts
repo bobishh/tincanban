@@ -4,7 +4,8 @@ import type { WorkspaceSetStore } from "../sync/workspaceSet"
 import type * as Authorization from "../sync/changeAuthorization"
 const mocks = vi.hoisted(() => ({ readBaseline: vi.fn(), withDoc: vi.fn(), readSummary: vi.fn(), exportBytes: vi.fn(), exportRoot: vi.fn(),
   readOwner: vi.fn(), readAccess: vi.fn(), workspaceOwner: undefined as ((id: string) => Promise<string>) | undefined,
-  validateAuthorizedWorkspace: vi.fn(), store: undefined as WorkspaceSetStore | undefined }))
+  validateAuthorizedWorkspace: vi.fn(), store: undefined as WorkspaceSetStore | undefined,
+  localChange: undefined as ((workspaceId?: string) => void) | undefined, syncAllInBackground: vi.fn(), syncNow: vi.fn() }))
 vi.mock("../sync/workspaceDocumentWorkerClient", () => ({ readStoredWorkspaceAccess: mocks.readAccess }))
 vi.mock("../sync/changeAuthorization", async original => ({ ...await original<typeof Authorization>(),
   exportAuthorizationBundle: mocks.exportBytes, exportDocumentAuthorizationBundle: mocks.exportRoot,
@@ -25,7 +26,10 @@ vi.mock("../state", async () => {
   return { useTincanban: () => ({ ready: ref(false), activeWorkspace: { id: "board" }, docVersion: ref(0),
     availableWorkspaces: ref([]), getCurrentProfile: () => null, withWorkspaceDoc: mocks.withDoc, readWorkspaceSummary: mocks.readSummary,
     validateAuthorizedWorkspace: mocks.validateAuthorizedWorkspace, readWorkspaceOwner: mocks.readOwner,
-    subscribeLocalChanges: () => () => {} }) }
+    subscribeLocalChanges: (listener: (workspaceId?: string) => void) => {
+      mocks.localChange = listener
+      return () => { mocks.localChange = undefined }
+    } }) }
 })
 
 it("Given a known scope during typing publication, when authorization is exported, then read current scoped root metadata without decoding the document again", async () => {
@@ -83,11 +87,24 @@ it("Given a failed owner lookup during peer synchronization, when the caller ret
 })
 vi.mock("../chat/service", () => ({ configureChat: vi.fn(), exportChat: vi.fn(), receiveChat: vi.fn(), subscribeChat: () => () => {} }))
 vi.mock("../chat/useWorkspaceChat", () => ({ useWorkspaceChat: () => ({}) }))
-vi.mock("../sync/useBlindReplication", () => ({ useBlindReplication: () => ({ syncWorkspace: vi.fn(), syncNow: vi.fn(), boardFreshness: { value: { phase: "unknown" } } }) }))
+vi.mock("../sync/useBlindReplication", () => ({ useBlindReplication: () => ({ syncWorkspace: vi.fn(), syncNow: mocks.syncNow,
+  syncAllInBackground: mocks.syncAllInBackground, boardFreshness: { value: { phase: "unknown" } } }) }))
 vi.mock("./useAppMesh", () => ({ useAppMesh: () => ({}) }))
 vi.mock("./useIdentityProfileRecovery", () => ({ useIdentityProfileRecovery: () => ({}) }))
 vi.mock("../attachments", () => ({ configureAttachmentFetcher: vi.fn(), readStoredAttachment: vi.fn(), readStoredAttachmentRange: vi.fn(), writeStoredAttachment: vi.fn() }))
 import { useAppCore } from "./useAppCore"
+
+it("Given a local change without a board ID, when it triggers Rusty delivery, then leave the user action reservation free", () => {
+  const scope = effectScope()
+  mocks.syncAllInBackground.mockClear()
+  mocks.syncNow.mockClear()
+  try {
+    scope.run(() => useAppCore())
+    mocks.localChange!()
+    expect(mocks.syncAllInBackground).toHaveBeenCalledOnce()
+    expect(mocks.syncNow).not.toHaveBeenCalled()
+  } finally { scope.stop() }
+})
 
 it("Given two archived generations, when approved enrollment requests the exact predecessor through the app store, then preserve its baseline selector", async () => {
   const scope = effectScope(), ancestorId = "A".repeat(43), ancestor = { baselineId: ancestorId }

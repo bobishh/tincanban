@@ -27,7 +27,8 @@ import { createWorkspaceEditorUpdate, type WorkspaceEditorUpdate } from "./works
 import type { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 
 export type WorkspaceReclassificationRequest = { kind: "stored-workspace-reclassification"; workspaceId: string;
-  profile: LocalProfile | null; editorHeads?: string[]; diagnostics: boolean; traceparent?: string; guard: MessagePort }
+  profile: LocalProfile | null; editorHeads?: string[]; diagnostics: boolean; traceparent?: string; guard: MessagePort;
+  initializeEngine?: boolean }
 export type WorkspaceReclassificationResult = { present: boolean; changed: boolean; revision?: string;
   projection?: WorkspaceEditorUpdate }
 
@@ -37,6 +38,7 @@ export async function reclassifyWorkspaceInStorage(request: WorkspaceReclassific
   try {
     const result = await reclassifyNativeWorkspace(workspaceId, storage, profile, {
       diagnostics, context: readDiagnosticTraceparent(traceparent), beforeMigration: () => storage.beginMigration(),
+      initializeEngine: request.initializeEngine,
     })
     if (!result.doc) return { present: false, changed: false }
     try { return { present: true, revision: result.revision, changed: result.changed,
@@ -89,7 +91,7 @@ class ReclassificationStorage extends WorkspaceIdentityStorage {
 }
 
 export async function reclassifyNativeWorkspace(workspaceId: string, storage: WorkspaceStorage, profile: LocalProfile | null,
-  options: { diagnostics: boolean; context?: Context; beforeMigration?: () => Promise<void> }): Promise<{
+  options: { diagnostics: boolean; context?: Context; beforeMigration?: () => Promise<void>; initializeEngine?: boolean }): Promise<{
   doc: Automerge.Doc<WorkspaceDocumentV2> | undefined
   changed: boolean
   revision?: string
@@ -111,7 +113,7 @@ export async function reclassifyNativeWorkspace(workspaceId: string, storage: Wo
     if (!loaded) return { doc: undefined, changed: false }
     let retained = false
     try {
-      const result = await reclassifyLoadedWorkspace(workspaceId, storage, loaded, transaction, phase, profile, options.beforeMigration, commitPhase => {
+      const result = await reclassifyLoadedWorkspace(workspaceId, storage, loaded, transaction, phase, profile, options, commitPhase => {
         stage = `commit-${commitPhase}`
         meshTrace("workspace.commit.phase", { workspaceId, phase: commitPhase,
           elapsedMs: Math.round(performance.now() - startedAt) })
@@ -136,8 +138,12 @@ type AdmissionPhase = <T>(name: string, operation: () => Promise<T>) => Promise<
 
 async function reclassifyLoadedWorkspace(workspaceId: string, storage: WorkspaceStorage, loaded: LoadedWorkspaceDocument,
   transaction: WorkspaceTransactionContext, phase: AdmissionPhase, profile: LocalProfile | null,
-  beforeMigration: (() => Promise<void>) | undefined, onCommitPhase: (name: string) => void) {
+  options: { beforeMigration?: () => Promise<void>; initializeEngine?: boolean }, onCommitPhase: (name: string) => void) {
   const engine = await transaction.readEngineCheckpoint()
+  if (options.initializeEngine && profile && !engine) {
+    await phase("initialize-engine", () => initializeLegacyEngine(loaded, transaction, phase, profile))
+    return { doc: loaded.doc, changed: false }
+  }
   if (engine) {
     if (!profile || await workspaceAuthorityIsInvalid(workspaceId)) return { doc: loaded.doc, changed: false }
     const refreshed = await phase("engine-authority", async () => {
@@ -185,7 +191,30 @@ async function reclassifyLoadedWorkspace(workspaceId: string, storage: Workspace
     await rememberStartupAdmission(storage, loaded.doc, profile, evidence.decisions.some(decision => decision.status.type !== "admitted"))
     return { doc: loaded.doc, changed: false }
   }
-  return reclassifyStoredHistory(storage, loaded, transaction, phase, profile, beforeMigration, onCommitPhase, receivedBasis, evidence, authorization)
+  return reclassifyStoredHistory(storage, loaded, transaction, phase, profile, options.beforeMigration, onCommitPhase, receivedBasis, evidence, authorization)
+}
+
+async function initializeLegacyEngine(loaded: LoadedWorkspaceDocument, transaction: WorkspaceTransactionContext,
+  phase: AdmissionPhase, profile: LocalProfile) {
+  if (await workspaceAuthorityIsInvalid(loaded.doc.id)) throw new WorkspaceBoundaryPendingError()
+  const [basis, evidence, authorization] = await Promise.all([transaction.getVerifiedReceivedHistoryBaseline(),
+    transaction.loadCausalEvidence(), exportDocumentAuthorizationBundle(loaded.doc, profile)])
+  const admission = await admitStoredWorkspaceHistory(loaded, transaction, phase, profile, basis, evidence, authorization)
+  const heads = loaded.heads.slice().sort().join()
+  if (heads !== admission.authorizedHeads.slice().sort().join()) throw new WorkspaceBoundaryPendingError()
+  const [{ receiveWorkspaceEngineBootstrap }, { readWorkspaceEngineDocument }] = await Promise.all([
+    import("./workspaceEngineJournal"), import("./workspaceEngineCheckpoint"),
+  ])
+  const engine = await receiveWorkspaceEngineBootstrap(loaded.doc, admission.authorizedDocument, profile,
+    admission.verifiedAuthorizations, undefined, basis ?? undefined)
+  const verified = Automerge.load<WorkspaceDocumentV2>(readWorkspaceEngineDocument(engine))
+  try {
+    if (Automerge.getHeads(verified).sort().join() !== heads) throw new WorkspaceBoundaryPendingError()
+  } finally { Automerge.free(verified) }
+  await transaction.commitWorkspace(loaded.doc, admission.authorizedDocument, admission.verifiedAuthorizations, undefined, {
+    ...evidence, bytes: admission.rawBytes, decisions: admission.decisions,
+    authorizationEvidence: admission.authorizationEvidence, admissionCheckpoint: admission.admissionCheckpoint,
+  }, undefined, undefined, undefined, engine)
 }
 
 async function reclassifyJournalReview(loaded: LoadedWorkspaceDocument, transaction: WorkspaceTransactionContext,

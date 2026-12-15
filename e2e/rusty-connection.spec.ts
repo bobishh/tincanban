@@ -20,6 +20,46 @@ async function connectFixtureBoard(page: Page, origin: string) {
   await page.getByRole("dialog", { name: "Device sync" }).getByRole("button", { name: "Close", exact: true }).click()
 }
 
+test("Given a connected board from before engine checkpoints, when it reopens, then Rusty resumes automatically from the saved history", async ({ page, context, browser, baseURL }) => {
+  test.setTimeout(75_000)
+  await page.goto("/")
+  await createJobSearchWorkspace(page, "Legacy Rusty board")
+  await addJobSearchLead(page, "Saved before migration")
+  const rusty = await startRustyService({}, baseURL!)
+  let reopened: BrowserContext | undefined
+  try {
+    await connectFixtureBoard(page, rusty.origin)
+    const objects = (url: URL) => url.origin === rusty.origin && /^\/v2\/scopes\/[^/]+\/objects\//.test(url.pathname)
+    await page.route(objects, route => route.request().method() === "PUT" ? route.abort() : route.continue())
+    await addJobSearchLead(page, "Saved only on this device")
+    await page.evaluate(async () => {
+      const { useTincanban } = await import("/src/test/stateFixture.ts")
+      const { openWorkspaceJournal, requestResult, transactionDone } = await import("/src/storageJournal.ts")
+      const { saveLegacyFixtureSnapshot } = await import("/e2e/support/nativeDocument.ts")
+      const app = useTincanban(), workspace = app.activeWorkspace.id
+      await saveLegacyFixtureSnapshot(workspace, app.getCurrentProfile()!)
+      const db = await openWorkspaceJournal()
+      const transaction = db.transaction("revisions")
+      const done = transactionDone(transaction)
+      const row = await requestResult(transaction.objectStore("revisions").get(workspace))
+      await done
+      if (!row || row.workspaceEngine) throw new Error("The fixture must have only the legacy workspace revision")
+    })
+    const boardUrl = page.url()
+    const storageState = await context.storageState({ indexedDB: true })
+    await page.close()
+    reopened = await browser.newContext({ storageState })
+    const restored = await reopened.newPage()
+    await restored.goto(boardUrl)
+    await expect(restored.getByRole("button", { name: "Open Saved before migration — Engineer", exact: true })).toBeVisible({ timeout: 25_000 })
+    await expect(restored.getByRole("button", { name: "Open Saved only on this device — Engineer", exact: true })).toBeVisible()
+    await restored.getByRole("button", { name: "Sync", exact: true }).click()
+    const dialog = restored.getByRole("dialog", { name: "Device sync" })
+    await expect(dialog.getByRole("status", { name: "Board freshness" })).toHaveText(/^Rusty checked /, { timeout: 15_000 })
+    await expect(dialog.getByRole("region", { name: "Rusty", exact: true }).getByText("Synced", { exact: true })).toBeVisible()
+  } finally { await reopened?.close(); await rusty.close() }
+})
+
 test.describe("Rusty-only archived history", () => {
   test("Given two archived generations, when a cold browser copies them to a new Rusty, then another cold browser can restore the original card", async ({ page, context, browser, baseURL }) => {
     test.setTimeout(180_000)

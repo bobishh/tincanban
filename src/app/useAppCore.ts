@@ -168,7 +168,7 @@ function useAppCollaboration(tincanban: ReturnType<typeof useTincanban>, ui: Ret
     deliverPeer: sync.deliverBoard,
     deliverUnknown: () => deliverIndependent([
       () => sync.deliverUnknownBoard(),
-      () => blindReplication.syncNow(),
+      () => blindReplication.syncAllInBackground(),
     ], reportDelivery),
   })
   onScopeDispose(stopBoardDelivery)
