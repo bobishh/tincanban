@@ -75,7 +75,7 @@ function connectionFailure(cause: Error, status: number | undefined): Required<P
 }
 
 function deviceSyncIssue(config: PrivateReplicaConfig): string {
-  return `${config.purpose === "identity" ? "Profile" : "Board"} sync paused on this device. Your saved changes are retained. Retry sync.`
+  return `${config.purpose === "identity" ? "Profile" : "Board"} sync paused on this device. Your saved changes are retained. Sync retries automatically.`
 }
 
 type Observation = { binding: string; result: BoardReplicaRead }

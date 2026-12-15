@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import ParticipantAvatar from "./ParticipantAvatar.vue"
 import RustyPanel from "./RustyPanel.vue"
-import DeviceSyncProblems from "./DeviceSyncProblems.vue"
 import OwnershipRecoveryPanel from "./OwnershipRecoveryPanel.vue"
 import type { BlindReplicationController } from "../app/blindReplication"
 import { deviceDisplayName, syncDeviceRoster, type MeshMemberView } from "../ui/deviceInfo"
@@ -141,7 +140,13 @@ const now = ref(Date.now())
 let clock: ReturnType<typeof setInterval> | undefined
 onMounted(() => { clock = setInterval(() => { now.value = Date.now() }, 500) })
 onBeforeUnmount(() => clearInterval(clock))
-const connectionStatus = computed(() => syncDialogConnectionStatus({ ...props, now: now.value }))
+const connectionStatus = computed(() => {
+  const issues = props.blindReplication?.deviceSyncIssues?.value ?? {}
+  if (props.networkOnline !== false && Object.keys(issues).length) {
+    return { title: "Sync paused", message: "Changes stay saved on this device. Sync retries automatically.", warning: true }
+  }
+  return syncDialogConnectionStatus({ ...props, now: now.value })
+})
 
 function isWorkspaceSelected(id: string) {
   return selectedIds.value.includes(id)
@@ -187,7 +192,7 @@ function reviewRejectedSource(trigger: EventTarget | null) {
   if (!personId) return
   const people = (trigger as HTMLElement | null)?.closest(".sync-people")
   const card = people?.querySelector<HTMLElement>(`.mesh-member[data-person-id="${CSS.escape(personId)}"]`)
-  const access = card?.querySelector<HTMLDetailsElement>(".member-device-access")
+  const access = card?.querySelector<HTMLDetailsElement>(".mesh-member-details")
   if (access) access.open = true
   card?.scrollIntoView({ block: "nearest" })
   card?.focus()
@@ -198,8 +203,14 @@ function reviewRejectedSource(trigger: EventTarget | null) {
   <DialogWindow window-id="device-sync" :workspace-id="workspaceId ?? 'local'" :title="title" aria-label="Device sync" :busy="leavingMesh" @close="emit('dismiss')">
     <template #header><h2 class="sync-window-title">{{ title }}</h2></template>
     <section class="dialog dialog-window-content sync-dialog">
-      <DeviceSyncProblems v-if="blindReplication" :controller="blindReplication" />
-      <slot v-if="step === 'members' || step === 'chooser'" name="board-freshness" />
+      <div v-if="step === 'members'" class="sync-health" :class="{ 'is-warning': connectionStatus.warning }">
+        <p class="mesh-connection-summary" role="status">
+          <strong>{{ connectionStatus.title }}</strong>
+          <span v-if="connectionStatus.message">{{ connectionStatus.message }}</span>
+        </p>
+        <slot name="board-freshness" />
+      </div>
+      <slot v-else-if="step === 'chooser'" name="board-freshness" />
 
       <OwnerReconnectDialog v-if="step.startsWith('owner-reconnect-')" :step="step" :invite-url="inviteUrl"
         :qr-code="qrCode" :copy-notice="copyNotice" :error="error" :review="ownerReconnectReview ?? null"
@@ -219,9 +230,7 @@ function reviewRejectedSource(trigger: EventTarget | null) {
         <p v-if="leavingMesh" class="dialog-copy" role="status">Leaving workspace mesh…</p>
         <div class="sync-overview">
         <div class="sync-people">
-        <p class="mesh-connection-summary" :class="{ 'is-warning': connectionStatus.warning }" role="status">
-          <strong>{{ connectionStatus.title }}</strong><span v-if="connectionStatus.message"> · {{ connectionStatus.message }}</span>
-        </p>
+        <h3 class="sync-section-title">Participants</h3>
         <section v-if="networkOnline !== false && rejectedSource" class="sync-error" role="status" aria-label="Changes rejected">
           <p><strong>Changes rejected by this board.</strong>
             <template v-if="rejectedSource.device"> Source: {{ deviceDisplayName(rejectedSource.device) }} ({{ rejectedSource.source }}).</template>
@@ -232,21 +241,24 @@ function reviewRejectedSource(trigger: EventTarget | null) {
           <p v-else>Source device is not currently listed among known members.</p>
         </section>
         <p v-else-if="networkOnline !== false && meshDiagnostic && (meshMembers || []).some(member => !member.self)" class="sync-error" role="status">{{ workspaceConnected ? "Sync issue:" : "Reconnect:" }} {{ meshDiagnostic }}</p>
-        <div class="sync-participant-browser">
         <div class="mesh-member-list" role="list" aria-label="Mesh members">
           <article
             v-for="member in peopleMembers"
             :key="member.personId"
             :data-person-id="member.personId"
             class="mesh-member"
+            role="listitem"
             tabindex="-1"
           >
-            <div class="mesh-member-summary">
-            <ParticipantAvatar :person-id="member.personId" :avatar-data="memberAvatars?.[member.personId]" /><span class="mesh-member-presence" :class="member.online ? 'is-online' : member.reconnecting ? 'is-reconnecting' : 'is-offline'" aria-hidden="true"></span>
-            <span class="mesh-member-name"><strong>{{ member.name }}</strong><small>{{ browserCount(member.onlineDevices, member.self) }}{{ member.self ? ' · You' : '' }}</small>
+          <details class="mesh-member-details">
+            <summary class="mesh-member-summary">
+              <ParticipantAvatar :person-id="member.personId" :avatar-data="memberAvatars?.[member.personId]" />
+              <span class="mesh-member-name">
+                <strong>{{ member.name }}</strong>
+                <small><span class="mesh-member-presence" :class="member.online ? 'is-online' : member.reconnecting ? 'is-reconnecting' : 'is-offline'" aria-hidden="true"></span>{{ browserCount(member.onlineDevices, member.self) }}{{ member.self ? ' · You' : '' }}</small>
+              </span>
               <span class="mesh-member-role">{{ member.role }}{{ member.personId === succession?.successorPersonId ? ' · Named successor' : '' }}</span>
-            </span>
-            </div>
+            </summary>
         <section class="mesh-member-action" :aria-label="`Details and actions for ${member.name}`">
           <ul v-if="member.connectedBrowsers.length" class="mesh-device-list" role="list" :aria-label="`Connected browsers for ${member.name}`">
             <li v-for="device in member.connectedBrowsers" :key="device.deviceId" class="mesh-device">
@@ -288,20 +300,21 @@ function reviewRejectedSource(trigger: EventTarget | null) {
             </div>
           </section>
         </section>
+          </details>
           </article>
           <p v-if="!peopleMembers.length" class="mesh-member-empty">No people connected to this board.</p>
-        </div>
         </div>
         <OwnershipRecoveryPanel mode="board" :members="peopleMembers" :has-mesh="hasMesh" :succession="succession"
           :current-role="currentRole" :current-person-id="currentPersonId" :can-manage-mesh="canManageMesh" :can-claim-succession="canClaimSuccession"
           @set-successor="emit('setSuccessor', $event)" @vote-successor="emit('voteSuccessor', $event)" @claim-succession="emit('claimSuccession')" />
-     <div class="dialog-actions sync-primary-actions">
+     <div class="dialog-actions sync-primary-actions sync-overview-actions">
           <button v-if="currentRole === 'editor' || currentRole === 'visitor'" class="button" type="button" @click="emit('startOwnerReconnect')">Connect owner device</button>
           <button v-if="canManageMesh" class="button" type="button" @click="emit('selectSyncWorkspace')">Add someone</button>
           <button class="button" type="button" @click="emit('selectSyncAll')">Add my device</button>
         </div>
         </div>
         <section class="sync-storage" aria-label="Persistent storage">
+          <h3 class="sync-section-title">Persistent storage</h3>
           <RustyPanel v-if="blindReplication && activeWorkspaceId" :controller="blindReplication" :workspace-id="activeWorkspaceId" :owner="currentRole === 'owner'" />
           <p v-else class="dialog-copy">Rusty is unavailable for this workspace.</p>
         </section>

@@ -43,7 +43,7 @@ test("Given a local persistence error, when sync stops, then report a device pro
   expect(message).toBeUndefined()
   expect(replicaStatus(config, statuses.value[replicaKey(config)], Date.now())).toBe("Sync paused")
   expect(statuses.value[replicaKey(config)]?.error).toBeUndefined()
-  expect(issues.value[replicaKey(config)]).toBe("Board sync paused on this device. Your saved changes are retained. Retry sync.")
+  expect(issues.value[replicaKey(config)]).toBe("Board sync paused on this device. Your saved changes are retained. Sync retries automatically.")
 })
 
 test("Given an actual transport failure, when sync stops, then show a safe server error without exposing raw transport details", async () => {

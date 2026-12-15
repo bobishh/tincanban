@@ -106,13 +106,18 @@ async function forget() {
             </section>
             <button v-if="owner && controller.profilePermissionUpdates?.value.includes(server.origin)" class="button" type="button" :disabled="busy" @click="updateDeviceAccess(server.origin)">{{ updatingOrigin === server.origin ? 'Updating…' : 'Update access' }}</button>
             <button v-if="owner && (!configsFor(server.origin).length || server.status === 'Setup required')" class="button" type="button" :disabled="busy" @click="address = server.origin; connect()">Connect</button>
-            <button v-for="config in owner ? configsFor(server.origin) : []" :key="config.scopeId" class="button button-quiet" type="button" :disabled="busy" @click="run(() => controller.remove(config))">{{ config.removalPending ? 'Retry removal' : 'Disconnect this board' }}</button>
-            <section v-if="forgettingOrigin === server.origin" class="rusty-local-access" aria-label="Forget local Rusty access">
-              <p>Forget {{ server.origin }} for all your boards on this device? Saved data and an audit copy of old settings stay saved. Server data and other participants are unchanged.</p>
-              <button class="button button-danger" type="button" :disabled="busy" @click="forget">Confirm forget Rusty</button>
-              <button class="button button-quiet" type="button" :disabled="busy" @click="forgettingOrigin = ''">Cancel</button>
-            </section>
-            <button v-else class="button button-quiet" type="button" :disabled="busy" @click="forgettingOrigin = server.origin">Forget Rusty on this device</button>
+            <details class="rusty-settings">
+              <summary>Connection settings</summary>
+              <div class="rusty-settings-actions">
+                <button v-for="config in owner ? configsFor(server.origin) : []" :key="config.scopeId" class="button button-quiet" type="button" :disabled="busy" @click="run(() => controller.remove(config))">{{ config.removalPending ? 'Retry removal' : 'Disconnect this board' }}</button>
+                <section v-if="forgettingOrigin === server.origin" class="rusty-local-access" aria-label="Forget local Rusty access">
+                  <p>Forget {{ server.origin }} for all your boards on this device? Saved data and an audit copy of old settings stay saved. Server data and other participants are unchanged.</p>
+                  <button class="button button-danger" type="button" :disabled="busy" @click="forget">Confirm forget Rusty</button>
+                  <button class="button button-quiet" type="button" :disabled="busy" @click="forgettingOrigin = ''">Cancel</button>
+                </section>
+                <button v-else class="button button-quiet" type="button" :disabled="busy" @click="forgettingOrigin = server.origin">Forget Rusty on this device</button>
+              </div>
+            </details>
           </div>
         </section>
       </li>
@@ -129,22 +134,27 @@ async function forget() {
   </section>
 </template>
 <style scoped>
-.rusty-panel { display: grid; align-content: start; gap: var(--space-2); }
+.rusty-panel { display: grid; align-content: start; gap: var(--space-3); }
 .rusty-connections { padding: 0; margin: 0; list-style: none; }
 .rusty-connections > li + li { margin-top: var(--space-2); }
-.rusty-server { border: 1px solid var(--line); }
-.rusty-connection { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); min-block-size: var(--control-size); padding: var(--space-2); }
-.rusty-status { min-inline-size: 10ch; text-align: end; }
+.rusty-server { padding: var(--space-2) 0; border-bottom: 1px solid var(--soft); }
+.rusty-connection { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, auto); align-items: center; gap: var(--space-2); min-block-size: var(--control-size-compact); }
+.rusty-status { text-align: end; font-size: .85rem; overflow-wrap: anywhere; }
 .rusty-status.is-synced { color: var(--success, #166534); }
-.rusty-server-details { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2); border-top: 1px solid var(--line); }
-.rusty-server-details > code, .rusty-server-details > p, .rusty-conflict, .rusty-local-access { flex-basis: 100%; }
-.technical-value { overflow-wrap: anywhere; min-width: 0; }
+.rusty-server-details { display: grid; gap: var(--space-2); padding-block-start: var(--space-1); }
+.rusty-server-details > .button { justify-self: start; }
+.technical-value { overflow-wrap: anywhere; min-width: 0; color: var(--muted); font-size: .8rem; }
+.rusty-settings summary { width: fit-content; min-block-size: var(--control-size-compact); align-content: center; color: var(--muted); cursor: pointer; font-size: .88rem; }
+.rusty-settings-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); padding-block: var(--space-1); }
+.rusty-local-access { flex-basis: 100%; }
+.rusty-local-access p { margin-block-end: var(--space-2); }
 .rusty-actions, .rusty-empty { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .rusty-actions > form { flex-basis: 100%; }
 p { margin: 0; }
 form { display: grid; gap: var(--space-1); }
 .rusty-connect { display: flex; gap: var(--space-2); }
 input { min-width: 0; width: 100%; box-sizing: border-box; flex: 1; }
+.rusty-connect input { min-height: var(--control-size-compact); }
 .rusty-panel .button { min-height: var(--control-size-compact); padding: var(--space-1) var(--space-3); }
 .rusty-conflict { border: 1px solid var(--warning, #b45309); padding: var(--space-2); }
 @media (max-width: 480px) { .rusty-connect { flex-direction: column; } }

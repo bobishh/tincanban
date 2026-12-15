@@ -34,6 +34,7 @@ test("owner refreshes visitor access without promotion, then promotes and remove
     return (credential?.localGrant as { payload: { accessEpoch?: number } } | undefined)?.payload.accessEpoch ?? 0
   })
   const previousVisitorEpoch = await readGuestAccessEpoch()
+  await visitor.locator("summary").click()
   await visitor.getByRole("button", { name: "Refresh access", exact: true }).click()
   await expect.poll(readGuestAccessEpoch, { timeout: 20_000 }).toBeGreaterThan(previousVisitorEpoch)
   await guest.reload()
@@ -54,7 +55,7 @@ test("owner refreshes visitor access without promotion, then promotes and remove
   await expect(secondTab.getByLabel("Workspace role: editor")).toBeVisible()
   await expect(secondTab.getByLabel("Mesh connected", { exact: true })).toBeVisible({ timeout: 20000 })
   await expect(browsers.getByRole("listitem")).toHaveCount(1)
-  await expect(editor.locator("details")).toHaveCount(0)
+  await expect(editor.locator("details")).toHaveAttribute("open", "")
   const removeDevice = editor.getByRole("button", { name: "Revoke browser access", exact: true })
   await expect(removeDevice).toBeVisible()
   await expect(removeDevice).toHaveCount(1)

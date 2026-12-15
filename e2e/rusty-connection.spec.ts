@@ -82,6 +82,7 @@ test.describe("Rusty-only archived history", () => {
       const replacementOrigin = replacement.origin
       await sender.getByRole("button", { name: "Sync", exact: true }).click()
       const oldMirror = sender.getByRole("region", { name: "Rusty", exact: true })
+      await oldMirror.locator("summary", { hasText: "Connection settings" }).click()
       await oldMirror.getByRole("button", { name: "Disconnect this board", exact: true }).click()
       await expect(oldMirror.getByText("Not connected", { exact: true })).toBeVisible({ timeout: 30_000 })
       await sender.getByRole("dialog", { name: "Device sync" }).getByRole("button", { name: "Close", exact: true }).click()
@@ -382,6 +383,7 @@ test("Given a phone reopens a cached board, when Rusty is delayed or unreachable
     const failedCheck = dialog.getByRole("region", { name: "Rusty", exact: true })
       .getByText("Board: Rusty returned HTTP 503. Retry sync.", { exact: true })
     await expect(failedCheck).toBeVisible()
+    await expect(dialog.getByRole("button", { name: "Retry sync", exact: true })).toHaveCount(0)
     await expect(search).toBeVisible()
     expect((await toolbar.boundingBox())!.height).toBe(pendingHeight)
     gate = Promise.withResolvers<void>()
@@ -592,6 +594,7 @@ test("Given an owned board, address-only Rusty connects once and removal waits f
     await expect(page.locator(".brand-mark")).toHaveClass(/is-offline/)
     await expect(page.locator(".brand-mark")).toHaveAttribute("title", /Rusty unavailable/)
     await expectFaviconColor(page, "#ff5a36")
+    await panel.locator("summary", { hasText: "Connection settings" }).click()
     await panel.getByRole("button", { name: "Disconnect this board", exact: true }).click()
     await expect(panel.locator(".rusty-connections .rusty-connection").first().getByText("Removal pending", { exact: true })).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath("rusty-removal-pending.png") })
@@ -638,6 +641,7 @@ test("Given an owned board, address-only Rusty connects once and removal waits f
     }, origin)
     await stop()
     for (const entry of await readdir(directory)) if (entry !== "service-key") await rm(join(directory, entry), { recursive: true, force: true })
+    await panel.locator("summary", { hasText: "Connection settings" }).click()
     await panel.getByRole("button", { name: "Forget Rusty on this device", exact: true }).click()
     await panel.getByRole("button", { name: "Cancel", exact: true }).click()
     expect(await page.evaluate(async origin => {

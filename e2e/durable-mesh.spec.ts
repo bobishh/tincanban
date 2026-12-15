@@ -224,6 +224,7 @@ test("Given an editor has synced changes, when owner removes access, then writes
     await page.getByRole("button", { name: "Sync", exact: true }).click()
     const settings = page.getByRole("dialog", { name: "Device sync" })
     const editor = settings.locator(".mesh-member").filter({ hasText: "editor" })
+    await editor.locator("summary").click()
     await editor.getByRole("button", { name: "Remove participant", exact: true }).click()
     const confirmation = settings.getByRole("region", { name: "Remove participant confirmation" })
     await expect(confirmation).toContainText("all their devices")

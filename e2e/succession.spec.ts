@@ -19,6 +19,8 @@ async function inviteEditor(host: Page, guest: Page) {
 async function selectMember(dialog: ReturnType<Page["getByRole"]>, text: string) {
   const member = dialog.locator(".mesh-member").filter({ hasText: text }).first()
   await expect(member).toBeVisible({ timeout: 30_000 })
+  const details = member.locator("details")
+  if (await details.getAttribute("open") === null) await details.locator("summary").click()
 }
 
 test("Given an owner names an editor successor, when the editor claims succession, then every peer accepts the new owner", async ({ page, browser }) => {
@@ -98,7 +100,7 @@ test("Given editor quorum recovery, when a majority votes, then one vote stays p
     for (const dialog of [firstDialog, secondDialog]) {
 
       const otherEditor = dialog.locator(".mesh-member").filter({ hasText: "editor", hasNotText: "You" }).first()
-      await expect(otherEditor).toBeVisible({ timeout: 30_000 })
+      await otherEditor.locator("summary").click()
       await expect(otherEditor.getByRole("list", { name: /^Connected browsers for / }).getByRole("listitem").first())
         .toBeVisible({ timeout: 30_000 })
     }
@@ -112,7 +114,7 @@ test("Given editor quorum recovery, when a majority votes, then one vote stays p
     await expect(firstDialog.getByRole("button", { name: /^Vote for / })).toHaveCount(0)
 
     const candidate = secondDialog.locator(".mesh-member").filter({ hasText: "editor", hasNotText: "You" }).first()
-    await expect(candidate).toBeVisible({ timeout: 30_000 })
+    await expect(candidate.locator("details")).toHaveAttribute("open", "")
     await candidate.getByRole("button", { name: /^Vote for / }).click()
 
     await expect(firstDialog.getByRole("button", { name: "Claim ownership" })).toBeVisible({ timeout: 30_000 })

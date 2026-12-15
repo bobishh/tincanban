@@ -45,7 +45,7 @@ export type PrivateReplicationState = ReturnType<typeof createReplicationState>
 
 /** Unexpected local failures belong to device sync, independently of any server. */
 export function reportDeviceSyncProblem(state: PrivateReplicationState, cause: unknown): void {
-  state.error.value = "Sync paused on this device. Your saved changes are retained. Retry sync."
+  state.error.value = "Sync paused on this device. Your saved changes are retained. Sync retries automatically."
   state.deviceSyncIssues.value = { ...state.deviceSyncIssues.value, session: state.error.value }
   void import("./meshTrace").then(({ meshTrace }) => meshTrace("replication.device.failed", {}, "warn", cause)).catch(() => {})
 }

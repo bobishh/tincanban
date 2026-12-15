@@ -1,23 +1,30 @@
 .dialog.sync-dialog.dialog-window-content { max-width: 72rem; width: 100%; margin-inline: auto; box-sizing: border-box; container: device-sync / inline-size; }
 .sync-window-title { margin: 0; font: inherit; font-weight: 700; }
 .sync-workspace-list { display: grid; gap: var(--space-2); max-height: 220px; margin: var(--space-4) 0; overflow-y: auto; }
-.sync-overview { display: grid; align-items: start; gap: var(--space-4); }
+.sync-overview { display: grid; align-items: start; gap: var(--space-5); }
 .sync-people, .sync-storage { min-width: 0; }
-.sync-participant-browser { display: grid; gap: var(--space-3); min-width: 0; align-items: start; }
-.mesh-member-list { display: grid; align-content: start; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: var(--space-2); margin: 0; padding: var(--space-1); }
-.mesh-member { min-width: 0; display: grid; align-content: start; gap: var(--space-2); padding: var(--space-2); border: 2px solid var(--line); color: var(--ink); }
-.mesh-member-summary { min-width: 0; min-height: 58px; display: grid; grid-template-columns: 32px 10px minmax(0, 1fr); align-items: center; gap: var(--space-3); padding: var(--space-1); }
-.mesh-member-name { min-width: 0; display: grid; gap: var(--space-1); }
+.sync-section-title { margin: 0; padding-block-end: var(--space-2); border-bottom: 1px solid var(--line); }
+.mesh-member-list { margin: 0; }
+.mesh-member { min-width: 0; border-bottom: 1px solid var(--soft); color: var(--ink); }
+.mesh-member-summary { display: grid; grid-template-columns: 32px minmax(0, 1fr) minmax(0, auto) 8px; align-items: center; gap: var(--space-2); min-block-size: 58px; padding: var(--space-2) var(--space-1); cursor: pointer; list-style: none; }
+.mesh-member-summary::-webkit-details-marker { display: none; }
+.mesh-member-summary::after { content: ""; inline-size: 7px; block-size: 7px; border-inline-end: 1px solid; border-block-end: 1px solid; transform: rotate(45deg); }
+.mesh-member-details[open] > .mesh-member-summary::after { transform: rotate(225deg); }
+.mesh-member-summary:hover { background: var(--soft); }
+.mesh-member-name { min-width: 0; display: grid; }
 .mesh-member-name strong, .mesh-member-name small { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-.mesh-member-name small, .mesh-member-role { color: var(--ink); font: 700 .8rem/1.3 var(--site-font-sans); }
+.mesh-member-name small, .mesh-member-role { color: var(--muted); font: 600 .8rem/1.3 var(--site-font-sans); }
+.mesh-member-name small { display: flex; align-items: baseline; gap: var(--space-1); }
+.mesh-member-name .mesh-member-presence { flex: 0 0 6px; block-size: 6px; border: 0; border-radius: 0; }
+.mesh-member-role { text-align: end; overflow-wrap: anywhere; }
 .mesh-member-action { grid-column: 1 / -1; min-width: 0; display: grid; gap: var(--space-2); padding: var(--space-3); border: 2px solid var(--line); }
+.mesh-member-details > .mesh-member-action { border: 0; border-top: 1px solid var(--soft); }
 .mesh-member-action p { margin: 0; }
-.mesh-member-action .button { justify-self: start; }
+.mesh-member-action .button, .sync-overview-actions .button { justify-self: start; min-height: var(--control-size-compact); padding: var(--space-1) var(--space-3); }
 .mesh-member-empty { margin: 0; padding: var(--space-4); border: 2px dashed var(--soft); color: var(--muted); }
 .mesh-device-list { display: grid; align-content: start; grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr)); gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
-.mesh-device { display: grid; align-content: start; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--soft); min-width: 0; }
+.mesh-device { display: grid; align-content: start; gap: var(--space-1); padding-block: var(--space-1); min-width: 0; }
 .mesh-device-head { display: grid; grid-template-columns: 10px minmax(0, 1fr); align-items: center; gap: var(--space-2); min-width: 0; }
-.mesh-member:has(> .rusty-mark) { grid-template-columns: 40px 10px minmax(0, 1fr); }
 .mesh-device-head strong { overflow-wrap: anywhere; line-height: 1.3; }
 .mesh-device-details { min-width: 0; color: var(--muted); font-size: .8rem; }
 .mesh-device-details code { display: block; margin-block: var(--space-2); font-size: .7rem; white-space: normal; overflow-wrap: anywhere; }
@@ -40,17 +47,15 @@
 .guest-workspace-list { margin: var(--space-2) 0 var(--space-4) var(--space-4); padding: 0; }
 .guest-workspace-list li { margin: var(--space-1) 0; font-weight: 650; }
 
-.mesh-connection-summary { margin: 0 0 var(--space-4); min-block-size: 2.8em; color: var(--ink); font-size: 1rem; line-height: 1.4; overflow-wrap: anywhere; }
-.mesh-member-role { justify-self: start; max-width: 100%; }
+.sync-health { display: grid; align-items: start; gap: var(--space-1) var(--space-3); min-block-size: 4.5rem; margin-block-end: var(--space-4); padding: var(--space-2) var(--space-3); border-inline-start: 2px solid var(--line); background: var(--soft); }
+.sync-health.is-warning { border-inline-start-color: var(--warning, #9a6018); }
+.mesh-connection-summary { display: grid; margin: 0; gap: var(--space-1); line-height: 1.35; overflow-wrap: anywhere; }
+.mesh-connection-summary span, .sync-health .board-freshness { color: var(--muted); font-size: .82rem; }
 .sync-recovery-note { display: grid; gap: var(--space-1); }
 .sync-recovery-note p { margin: 0; }
 .sync-helper-text { color: var(--muted); font-size: .9rem; line-height: 1.4; }
-.sync-participants { display: grid; gap: var(--space-2); }
-.sync-participants h3 { margin: 0; }
-.sync-storage { padding-top: var(--space-3); border-top: 1px solid var(--line); }
-.sync-participants > .dialog-copy, .sync-participants > .mesh-member-list, .sync-participants > .mesh-connection-summary { margin: 0; }
-
 @container device-sync (min-width: 52rem) {
-  .sync-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .sync-storage { padding-top: 0; padding-inline-start: var(--space-4); border-top: 0; border-inline-start: 1px solid var(--line); }
+  .sync-overview { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); }
+  .sync-health { grid-template-columns: minmax(0, 1fr) auto; }
+  .sync-health .board-freshness { text-align: end; }
 }

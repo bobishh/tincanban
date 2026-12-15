@@ -18,17 +18,6 @@ test("Given an enrolled mobile owner device with large history, when desktop pho
     const workspace = page.getByRole("dialog", { name: "Create workspace" })
     await workspace.getByLabel("Title", { exact: true }).fill("Mobile profile board")
     await workspace.getByRole("button", { name: "Create", exact: true }).click()
-    await page.getByRole("button", { name: "Add item to To do", exact: true }).click()
-    const item = page.getByRole("dialog", { name: "Item details" })
-    await item.getByLabel("Title *", { exact: true }).fill("Mobile profile history")
-    await item.getByPlaceholder("Description or notes...").evaluate(element => {
-      const body = element as HTMLTextAreaElement
-      body.value = "Description line.\n".repeat(18400)
-      body.dispatchEvent(new Event("input", { bubbles: true }))
-    })
-    await item.getByRole("button", { name: "Save item", exact: true }).click()
-    await expect(item).toBeHidden({ timeout: 30_000 })
-    await expect(page.getByRole("button", { name: "Open Mobile profile history", exact: true })).toBeVisible()
     await page.getByRole("button", { name: "Sync", exact: true }).click()
     const host = page.getByRole("dialog", { name: "Device sync" })
     await host.getByRole("button", { name: "Add someone", exact: true }).click()
@@ -46,9 +35,24 @@ test("Given an enrolled mobile owner device with large history, when desktop pho
     await expect(enrolled).toBeVisible()
     await join.getByRole("button", { name: "Close", exact: true }).click()
     await host.getByRole("button", { name: "Close", exact: true }).click()
-    // Close a device that has finished enrollment and exchanged durable peer routes.
-    await Promise.all([page, phone].map(device =>
-      expect(device.getByRole("img", { name: "Mesh connected", exact: true })).toBeVisible({ timeout: 45_000 })))
+    const phoneBoard = phone.getByRole("region", { name: "Mobile profile board", exact: true })
+    await expect(phoneBoard).toBeVisible({ timeout: 30_000 })
+
+    // Build the large local history in ordinary edits and confirm each one before closing the phone.
+    const historyTitles = [1, 2, 3, 4].map(part => `Mobile profile history ${part}`)
+    for (const title of historyTitles) {
+      await page.getByRole("button", { name: "Add item to To do", exact: true }).click()
+      const item = page.getByRole("dialog", { name: "Item details" })
+      await item.getByLabel("Title *", { exact: true }).fill(title)
+      await item.getByPlaceholder("Description or notes...").evaluate(element => {
+        const body = element as HTMLTextAreaElement
+        body.value = "Description line.\n".repeat(4600)
+        body.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+      await item.getByRole("button", { name: "Save item", exact: true }).click()
+      await expect(item).toBeHidden({ timeout: 30_000 })
+      await expect(phoneBoard.getByRole("button", { name: `Open ${title}`, exact: true })).toBeVisible({ timeout: 30_000 })
+    }
     await phone.goto("about:blank")
     await page.getByRole("button", { name: "Settings", exact: true }).click()
     const data = await page.evaluate(() => {
@@ -67,8 +71,9 @@ test("Given an enrolled mobile owner device with large history, when desktop pho
     const source = await photo.getAttribute("src")
     await phone.goto(new URL("/", page.url()).href)
     await expect(phone.getByLabel("Workspace role: owner")).toBeVisible({ timeout: 30_000 })
-    await expect(phone.getByRole("region", { name: "Mobile profile board", exact: true })
-      .getByRole("button", { name: "Open Mobile profile history", exact: true })).toBeVisible()
+    for (const title of historyTitles) {
+      await expect(phoneBoard.getByRole("button", { name: `Open ${title}`, exact: true })).toBeVisible()
+    }
     await phone.getByRole("button", { name: "Menu", exact: true }).click()
     await phone.getByRole("button", { name: "Sync", exact: true }).click()
     await expect(phone.getByRole("tab")).toHaveCount(0)

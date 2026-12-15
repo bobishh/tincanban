@@ -329,6 +329,7 @@ test("Given the old owner device is closed, when a newly approved owner device r
     await laterSync.getByRole("button", { name: "Close", exact: true }).first().click()
     await newOwner.getByRole("button", { name: "Sync", exact: true }).click()
     const visitor = recoveredHost.locator(".mesh-member").filter({ hasText: "visitor" })
+    await visitor.locator("summary").click()
     await visitor.getByRole("button", { name: "Make editor", exact: true }).click()
     await expect(laterEditor.getByLabel("Workspace role: editor")).toBeVisible({ timeout: 30_000 })
     await expect.poll(() => readStoredBoardAccess(laterEditor, workspaceId), { timeout: 45_000 })
@@ -360,7 +361,9 @@ test("Given the old owner device is closed, when a newly approved owner device r
       if (await readWorkspaceParticipantGrant(id, personId)) throw new Error("Conflicting membership was accepted")
       return accessEpoch
     }, { id: workspaceId, personId: editorPersonId })
-    await recoveredHost.locator(`.mesh-member[data-person-id="${editorPersonId}"]`).getByRole("button", { name: "Refresh access", exact: true }).click()
+    const editor = recoveredHost.locator(`.mesh-member[data-person-id="${editorPersonId}"]`)
+    await editor.locator("summary").click()
+    await editor.getByRole("button", { name: "Refresh access", exact: true }).click()
     await expect.poll(() => readStoredBoardAccess(ray, workspaceId), { timeout: 45_000 })
       .toMatchObject({ mode: "write", grantId: expect.not.stringMatching(retainedAccess.grantId!) })
     await expect(ray.getByLabel("Workspace role: editor")).toBeVisible()
