@@ -3,15 +3,22 @@ import { populatedBoard } from "./support/detailedBoard"
 
 test("Given mesh computation pending in its worker, when searching cards, then board responds before computation completes", async ({ page }) => {
   await populatedBoard(page)
-  const worker = page.workers().find(worker => worker.url().includes("workspaceDocumentWorker"))
-  if (!worker) throw new Error("The board did not start its document worker")
+  await page.evaluate(async () => {
+    const { evaluateWorkspaceInWorker } = await import("/src/sync/workspaceEngineWorkerClient.ts")
+    const { readWorkspaceEngineCheckpoint } = await import("/src/sync/workspaceEngineCheckpoint.ts")
+    const state = (await import("/src/test/stateFixture.ts")).useTincanban()
+    const checkpoint = (await readWorkspaceEngineCheckpoint(state.activeWorkspace.id))!
+    await evaluateWorkspaceInWorker(checkpoint.configuration, "null", checkpoint.bytes, '{"type":"inspect"}', Date.now())
+  })
+  const worker = page.workers().find(worker => worker.url().includes("workspaceEngineWorker"))
+  if (!worker) throw new Error("The board did not start its workspace engine worker")
   let finished = false
   const busy = worker.evaluate(() => {
     const until = Date.now() + 2_000
     while (Date.now() < until) { /* deterministic pending CPU work outside UI */ }
   }).then(() => { finished = true })
   const computing = page.evaluate(async () => {
-    const { evaluateWorkspaceInWorker } = await import("/src/sync/workspaceDocumentWorkerClient.ts")
+    const { evaluateWorkspaceInWorker } = await import("/src/sync/workspaceEngineWorkerClient.ts")
     const { readWorkspaceEngineCheckpoint } = await import("/src/sync/workspaceEngineCheckpoint.ts")
     const state = (await import("/src/test/stateFixture.ts")).useTincanban()
     const checkpoint = (await readWorkspaceEngineCheckpoint(state.activeWorkspace.id))!
@@ -31,7 +38,7 @@ test("Given mesh computation pending in its worker, when searching cards, then b
 test("Given malformed mesh data, when worker rejects it, then board remains usable and valid computation can retry", async ({ page }) => {
   await populatedBoard(page)
   const result = await page.evaluate(async () => {
-    const { evaluateWorkspaceInWorker } = await import("/src/sync/workspaceDocumentWorkerClient.ts")
+    const { evaluateWorkspaceInWorker } = await import("/src/sync/workspaceEngineWorkerClient.ts")
     const { readWorkspaceEngineCheckpoint } = await import("/src/sync/workspaceEngineCheckpoint.ts")
     const state = (await import("/src/test/stateFixture.ts")).useTincanban()
     const checkpoint = (await readWorkspaceEngineCheckpoint(state.activeWorkspace.id))!

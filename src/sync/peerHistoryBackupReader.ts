@@ -4,6 +4,7 @@ import type { BlindReplicaConfig } from "../product-replica/config"
 import { openPeerHistoryBackupEntry, readPeerHistoryBackupBasis, type PeerHistoryBackupEntry } from "../product-replica"
 import type { PeerHistoryRecoverySource } from "./peerHistoryRecovery"
 import { createPeerHistoryBackupRepository } from "./peerHistoryBackupRepository"
+import { withPrivateReplicaOperation } from "./privateReplicaOperation"
 import { getPrivateReplicaProgress, getReplicaConfigurations } from "./privateReplicaRepository"
 
 export type PeerHistoryBackupReader = {
@@ -24,7 +25,13 @@ export function createPeerHistoryBackupReader(input: { workspaceId: string; pers
     const configs = (await getReplicaConfigurations(personId)).filter(config => config.workspaceId === workspaceId &&
       (removing ? config.scopeId === removing.scopeId && config.origin === removing.origin : !config.removalPending))
     const available = await Promise.all(configs.map(async config => {
-      const archive = await createPeerHistoryBackupRepository(personId, config, ensureCurrent).read(id)
+      const repository = createPeerHistoryBackupRepository(personId, config, ensureCurrent)
+      let archive = await repository.read(id)
+      if (!archive && !removing) {
+        await withPrivateReplicaOperation(personId, config, async () => undefined)
+        await guard()
+        archive = await repository.read(id)
+      }
       if (!archive) return []
       const guardStorage = async () => { await guard(); await getPrivateReplicaProgress(personId, config); ensureCurrent() }
       return archive.entries.map(entry => createReadRoute(entry, () => openPeerHistoryBackupEntry(entry, config, archive.keyEpoch,
