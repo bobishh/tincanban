@@ -47,9 +47,8 @@ import { createDeltaWorkspaceDocument } from "./workspaceDeltaJournal"
 
 export type { StoredChange } from "./storageJournal"
 export { WorkspaceRevisionConflict } from "./storageCommitSupport"
-export type { WorkspaceTransactionContext, WorkspaceAuthorityMutationContext } from "./storageTransactionAccess"
+export { isWorkspaceAuthorityMutation, type WorkspaceTransactionContext, type WorkspaceAuthorityMutationContext } from "./storageTransactionAccess"
 export type { WorkspaceTransactionClaim } from "./storageTransactionClaims"
-export { isWorkspaceAuthorityMutation } from "./storageTransactionAccess"
 export { claimWorkspaceTransaction, resolveWorkspaceTransactionClaim } from "./storageTransactionClaims"
 
 function canReuseDocument(doc: Automerge.Doc<WorkspaceDocumentV2> | undefined, workspaceId: string, heads: Heads) {
@@ -327,34 +326,35 @@ export class WorkspaceStorage extends StorageTransactionAccess {
   }
 
   private async loadWorkspaceEngineDocument(workspaceId: string): Promise<LoadedWorkspaceDocument | undefined> {
-    if (typeof indexedDB === "undefined") return
-    const transaction = (await openWorkspaceJournal()).transaction(["revisions", "snapshots"])
-    const done = transactionDone(transaction)
-    const stored = await requestResult(transaction.objectStore("revisions").get(workspaceId)) as StoredWorkspaceRevision | undefined
-    // The marker binds the admitted snapshot to this engine revision.
-    const snapshot = stored?.workspaceEngine
-      ? await requestResult(transaction.objectStore("snapshots").get(workspaceId)) as StoredWorkspaceSnapshot | undefined
-      : undefined
-    await done
-    if (!stored?.workspaceEngine) return
-    if (snapshot && stored.editorRevision === stored.revision) {
-      let doc: Automerge.Doc<WorkspaceDocumentV2> | undefined
-      try { doc = Automerge.load<WorkspaceDocumentV2>(snapshot.bytes) }
-      catch { /* Recover an unreadable projection from the checkpoint. */ }
-      if (doc && canReuseDocument(doc, workspaceId, snapshot.heads)) return { doc, heads: [...snapshot.heads].sort() }
-      if (doc) Automerge.free(doc)
+    if (typeof window === "undefined") {
+      if (typeof indexedDB === "undefined") return
+      const transaction = (await openWorkspaceJournal()).transaction(["revisions", "snapshots"])
+      const done = transactionDone(transaction)
+      const stored = await requestResult(transaction.objectStore("revisions").get(workspaceId)) as StoredWorkspaceRevision | undefined
+      const snapshot = stored?.workspaceEngine
+        ? await requestResult(transaction.objectStore("snapshots").get(workspaceId)) as StoredWorkspaceSnapshot | undefined
+        : undefined
+      await done
+      if (!stored?.workspaceEngine) return
+      if (snapshot && stored.editorRevision === stored.revision) {
+        let doc: Automerge.Doc<WorkspaceDocumentV2> | undefined
+        try { doc = Automerge.load<WorkspaceDocumentV2>(snapshot.bytes) }
+        catch { /* Recover an unreadable projection from the checkpoint. */ }
+        if (doc && canReuseDocument(doc, workspaceId, snapshot.heads)) return { doc, heads: [...snapshot.heads].sort() }
+        if (doc) Automerge.free(doc)
+      }
+      const { readWorkspaceEngineDocument } = await import("./sync/workspaceEngineCheckpoint")
+      const bytes = readWorkspaceEngineDocument(stored.workspaceEngine)
+      const doc = Automerge.load<WorkspaceDocumentV2>(bytes)
+      const heads = Automerge.getHeads(doc).sort()
+      if (doc.id !== workspaceId) {
+        Automerge.free(doc)
+        if (!heads.length) return
+        throw new Error("Workspace engine document does not match the stored workspace")
+      }
+      await this.rememberRecoveredEngineProjection(stored, snapshot, bytes, doc.ownerPersonId, heads)
+      return { doc, heads }
     }
-    const { readWorkspaceEngineDocument } = await import("./sync/workspaceEngineCheckpoint")
-    const bytes = readWorkspaceEngineDocument(stored.workspaceEngine)
-    const doc = Automerge.load<WorkspaceDocumentV2>(bytes)
-    const heads = Automerge.getHeads(doc).sort()
-    if (doc.id !== workspaceId) {
-      Automerge.free(doc)
-      if (!heads.length) return
-      throw new Error("Workspace engine document does not match the stored workspace")
-    }
-    await this.rememberRecoveredEngineProjection(stored, snapshot, bytes, doc.ownerPersonId, heads)
-    return { doc, heads }
   }
 
   private async loadColdNativeDocument(workspaceId: string, reusable?: Automerge.Doc<WorkspaceDocumentV2>, trace?: StorageReadTrace) {
