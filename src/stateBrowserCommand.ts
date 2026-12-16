@@ -3,7 +3,6 @@ import { captureIdentityProfile, type LocalProfile } from "./domain/identity"
 import type { WorkspaceDocumentV2 } from "./domain/model"
 import { assertClientReleaseWritable } from "./release/releaseCompatibility"
 import { checkStorageFailureHook, type WorkspaceStorage } from "./storage"
-import { readWorkspaceSnapshot } from "./storageJournal"
 import { stateRuntime } from "./stateContext"
 import { refreshCausalReview } from "./stateCausalReviewLoader"
 import type { WorkspaceView } from "./stateProjection"
@@ -55,7 +54,7 @@ export async function persistBrowserCommand(workspaceId: string, write: Workspac
   try {
     const needsReconciliation = await withWorkspaceMutation(workspaceId, async () => {
       if (stateRuntime.currentProfile !== profile || stateRuntime.activeDoc?.id !== workspaceId) return false
-      if (await storage.readWorkspaceRevision(workspaceId) !== committed.revision || !await publishBrowserCommand(workspaceId, committed, callbacks.publish)) return true
+      if (!await storage.matchesEditorProjection(workspaceId, committed.revision, committed.heads) || !await publishBrowserCommand(workspaceId, committed, callbacks.publish)) return true
       await refreshCausalReview(storage, workspaceId)
       return false
     })
@@ -79,11 +78,7 @@ export async function reconcileBrowserEditor(active: Doc<WorkspaceDocumentV2>, s
   const heads = workspaceEditorHeads(active).sort()
   const next = await readWorkspaceEditorUpdateInWorker(active.id, heads)
   if (!next || stateRuntime.activeDoc !== active) return false
-  if (await storage.readWorkspaceRevision(active.id) !== next.revision) {
-    // Transport progress can advance the engine checkpoint without changing the editable heads.
-    const committed = await readWorkspaceSnapshot(active.id)
-    if (committed?.heads.join() !== next.heads.join()) return false
-  }
+  if (!await storage.matchesEditorProjection(active.id, next.revision, next.heads)) return false
   if (stateRuntime.activeDoc !== active) return false
   const changed = heads.join() !== next.heads.join()
   if (changed && !await publishBrowserCommand(active.id, next, publish)) return false

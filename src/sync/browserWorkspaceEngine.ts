@@ -7,13 +7,16 @@ import { checkStorageFailureHook } from "../storage"
 import { withWorkspaceMutation } from "../workspaceMutation"
 import { openWorkspaceJournal, requestResult, transactionDone, type StoredWorkspaceRevision,
   type StoredWorkspaceSnapshot, type WorkspaceEngineCheckpoint } from "../storageJournal"
-import { evaluateWorkspace } from "../vendor/browser-policy/tincanban_browser_policy.js"
 import { refreshWorkspaceEngineAuthority } from "./workspaceEngineJournal"
 import type { WorkspaceEngineConfiguration } from "./workspaceEngineCheckpoint"
 import { localWorkspaceAdmissionAuthority } from "./changeAuthorization"
 import { workspaceEngineHistoryRows } from "./workspaceEngineHistory"
-import { evaluateWorkspaceInWorker, reclassifyStoredWorkspaceInWorker } from "./workspaceDocumentWorkerClient"
+import { reclassifyStoredWorkspaceInWorker } from "./workspaceDocumentWorkerClient"
+import { evaluateWorkspaceInWorker } from "./workspaceEngineWorkerClient"
+import { ReplicaProgressConflictError } from "./replicationErrors"
 import type { BlindObject } from "@meta-uber/mesh-replication/rusty-replica"
+
+const maxCheckpointCasRetries = 6
 
 type RuntimeInput = Pick<BrowserWorkspaceOptions<WorkspaceDocumentV2>, "workspace" | "connect" | "handshake" | "rusty" | "peerBlobs" | "onError"> & {
   profile: LocalProfile
@@ -44,6 +47,7 @@ export async function openBrowserWorkspaceEngine(input: RuntimeInput) {
   if (!first?.workspaceEngine) return
   assertActive()
   const { configuration } = first.workspaceEngine
+  let consecutiveCasConflicts = 0
   const storage: WorkspaceCheckpointStore = {
     async read() {
       assertActive()
@@ -57,8 +61,17 @@ export async function openBrowserWorkspaceEngine(input: RuntimeInput) {
     compareAndSet(revision, bytes, projection) {
       return withWorkspaceMutation(workspace, async () => {
         assertActive()
-        if ((await prepare())?.revision !== revision) return false
-        return saveCheckpoint(database, workspace, revision, bytes, projection, assertActive)
+        const matched = (await prepare())?.revision === revision &&
+          await saveCheckpoint(database, workspace, revision, bytes, projection, assertActive)
+        if (matched) {
+          consecutiveCasConflicts = 0
+          return true
+        }
+        if (++consecutiveCasConflicts >= maxCheckpointCasRetries) {
+          consecutiveCasConflicts = 0
+          throw new ReplicaProgressConflictError()
+        }
+        return false
       })
     },
   }
@@ -154,7 +167,7 @@ async function saveProjectionHistory(transaction: IDBTransaction, workspace: str
 
 export async function detachBrowserWorkspaceMirror(workspace: string, scope: string, assertActive: () => void): Promise<void> {
   const database = await openWorkspaceJournal()
-  for (;;) {
+  for (let attempt = 0; attempt < maxCheckpointCasRetries; attempt++) {
     assertActive()
     const saved = await readRevision(database, workspace)
     if (!saved?.workspaceEngine) return
@@ -162,7 +175,7 @@ export async function detachBrowserWorkspaceMirror(workspace: string, scope: str
     if (previous.mirror?.scopeId !== scope) return
     delete previous.mirror
     const configuration = JSON.stringify(previous)
-    const result = JSON.parse(evaluateWorkspace(configuration, "null", saved.workspaceEngine.bytes,
+    const result = JSON.parse(await evaluateWorkspaceInWorker(configuration, "null", saved.workspaceEngine.bytes,
       '{"type":"dispatch","event":{"type":"mirrorDetached"}}', Date.now())) as { checkpoint: string; rejection?: string | null }
     if (result.rejection) throw new Error(result.rejection)
     const tx = database.transaction("revisions", "readwrite", { durability: "strict" })
@@ -185,33 +198,42 @@ export async function detachBrowserWorkspaceMirror(workspace: string, scope: str
       throw error
     }
   }
+  throw new ReplicaProgressConflictError()
 }
 
-async function prepareCheckpoint(database: IDBDatabase, input: RuntimeInput): Promise<StoredWorkspaceRevision | undefined> {
+async function prepareCheckpoint(database: IDBDatabase, input: RuntimeInput, attempt = 0): Promise<StoredWorkspaceRevision | undefined> {
+  if (attempt >= maxCheckpointCasRetries) throw new ReplicaProgressConflictError()
   const { workspace, profile, genesisOwner, assertActive } = input
   const first = await readRevision(database, workspace)
   const checkpoint = first?.workspaceEngine
-  if (!first || !checkpoint) return input.restore ? openEmptyCheckpoint(database, input, first?.revision) : first
+  if (!first || !checkpoint) return input.restore ? openEmptyCheckpoint(database, input, first?.revision, attempt) : first
   const refreshed = await refreshWorkspaceEngineAuthority({ id: workspace, ownerPersonId: genesisOwner }, profile, checkpoint, input.accessEpoch)
   assertActive()
   const nextCheckpoint = await prepareMirrorCheckpoint(refreshed?.checkpoint ?? checkpoint, input)
   if (nextCheckpoint === checkpoint) return first
+  const committed = await commitPreparedCheckpoint(database, workspace, first.revision, nextCheckpoint, Boolean(refreshed), assertActive)
+  if (!committed) return prepareCheckpoint(database, input, attempt + 1)
+  input.notify()
+  return committed
+}
+
+async function commitPreparedCheckpoint(database: IDBDatabase, workspace: string, expectedRevision: string,
+  nextCheckpoint: WorkspaceEngineCheckpoint, refreshed: boolean, assertActive: () => void): Promise<StoredWorkspaceRevision | undefined> {
   const tx = database.transaction("revisions", "readwrite", { durability: "strict" })
   const done = transactionDone(tx)
   try {
     const store = tx.objectStore("revisions")
     const current = await requestResult(store.get(workspace)) as StoredWorkspaceRevision | undefined
     assertActive()
-    if (current?.revision !== first.revision) {
+    if (current?.revision !== expectedRevision) {
       await done
-      return prepareCheckpoint(database, input)
+      return undefined
     }
     const next = { ...current, revision: crypto.randomUUID(), workspaceEngine: nextCheckpoint }
     // Mirror routing only changes transport state. Authority refresh can reclassify the document.
     if (!refreshed && current.editorRevision === current.revision) next.editorRevision = next.revision
     store.put(next)
     await done
-    input.notify()
     return next
   } catch (error) {
     try { tx.abort() } catch { /* Already aborted. */ }
@@ -245,7 +267,7 @@ function assertMirrorBinding(previous: NonNullable<RuntimeInput["mirror"]>, mirr
 }
 
 async function openEmptyCheckpoint(database: IDBDatabase, input: RuntimeInput,
-  expectedRevision: string | undefined): Promise<StoredWorkspaceRevision | undefined> {
+  expectedRevision: string | undefined, attempt = 0): Promise<StoredWorkspaceRevision | undefined> {
   const { workspace, profile, genesisOwner, assertActive, mirror, archiveAuthority } = input
   const { authority, archiveAuthority: localArchiveAuthority, fingerprint } =
     await localWorkspaceAdmissionAuthority({ id: workspace, ownerPersonId: genesisOwner }, profile)
@@ -253,7 +275,7 @@ async function openEmptyCheckpoint(database: IDBDatabase, input: RuntimeInput,
   const configuration = JSON.stringify({ localPerson: profile.identity.personId, localDevice: profile.device.deviceId,
     localAccessEpoch: input.accessEpoch ?? currentEpoch, mirror, archiveAuthority: archiveAuthority ?? localArchiveAuthority })
   const empty = { ...controls, workspaceId: workspace, expectedCurrentOwner: currentOwner, document: [] }
-  const result = JSON.parse(evaluateWorkspace(configuration, JSON.stringify({ empty }), undefined,
+  const result = JSON.parse(await evaluateWorkspaceInWorker(configuration, JSON.stringify({ empty }), undefined,
     '{"type":"inspect"}', Date.now())) as { checkpoint: string; rejection?: string | null }
   if (result.rejection) throw new Error(result.rejection)
   assertActive()
@@ -266,7 +288,7 @@ async function openEmptyCheckpoint(database: IDBDatabase, input: RuntimeInput,
     assertActive()
     if (current?.workspaceEngine || current?.revision !== expectedRevision) {
       await done
-      return prepareCheckpoint(database, input)
+      return prepareCheckpoint(database, input, attempt + 1)
     }
     if (await requestResult(tx.objectStore("snapshots").getKey(workspace))) {
       throw new LegacyWorkspaceSnapshot()

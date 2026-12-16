@@ -14,6 +14,7 @@ import { privateReplicaConfigurationKey } from "./privateReplicaBinding"
 import { withPrivateReplicaOperation } from "./privateReplicaOperation"
 import type { BoardReplicaRead } from "./replicationHealth"
 import { readStoredWorkspaceMirrorAttachments } from "./workspaceDocumentWorkerClient"
+import { createRustyAuthorityPass } from "./rustyIdentityTransport"
 import { workspaceRustyFetcher } from "./workspaceRustyFetcher"
 import { assertParticipantStorageAccess } from "./workspaceRustyGuard"
 import { ensureOwnedRustyWorkspaceAuthority } from "./rustyWorkspaceAuthority"
@@ -40,10 +41,12 @@ function observeMirrorDownload(onDownload: () => void, onInventory: (inventory: 
 function mirrorReadObservations() {
   let inventory: Awaited<ReturnType<typeof inventoryRustyObjects>> | undefined
   let read: ((observation: BoardReplicaRead) => void) | undefined
+  let downloaded = false
   return {
-    objects: observeMirrorDownload(() => read?.({ phase: "catching-up" }), result => { inventory = result }),
-    report: (observe: typeof read) => { read = observe },
+    objects: observeMirrorDownload(() => { downloaded = true; read?.({ phase: "catching-up" }) }, result => { inventory = result }),
+    report: (observe: typeof read) => { read = observe; if (observe) downloaded = false },
     inventory: () => inventory,
+    didDownload: () => downloaded,
   }
 }
 
@@ -70,6 +73,85 @@ function retainMirrorArchiveRoute(owner: string, config: BlindReplicaConfig, gua
     catch { return } // A locator is optional and cannot admit board history.
     await backups.write(baselineId, backup)
     savedRoute = route
+  }
+}
+
+function sameBlobSet(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+  if (left.size !== right.size) return false
+  for (const id of left) if (!right.has(id)) return false
+  return true
+}
+
+function createCachedMirrorAttachmentsReader(app: ReturnType<typeof useTincanban>, workspace: string) {
+  let cached: { key: string; files: ReturnType<typeof listWorkspaceMirrorAttachments> } | undefined
+  const currentKey = async () => {
+    const state = await defaultStorage.readAdmittedEditorState(workspace).catch(() => undefined)
+    return state?.current && state.heads?.length ? state.heads.join(",") : undefined
+  }
+  const read = async () => {
+    const key = await currentKey()
+    if (key && cached?.key === key) return { files: cached.files, key }
+    const loaded = typeof window === "undefined"
+      ? await app.withWorkspaceDoc(workspace, listWorkspaceMirrorAttachments)
+      : await readStoredWorkspaceMirrorAttachments(workspace)
+    const files = loaded ?? { replicable: [], unsupported: [] }
+    if (key && loaded) cached = { key, files }
+    return { files, key }
+  }
+  return { read, currentKey }
+}
+
+function createMirrorCoverageRefresher(input: {
+  app: ReturnType<typeof useTincanban>
+  config: BlindReplicaConfig
+  workspace: string
+  guard: () => void
+  ensureCurrent: () => Promise<void>
+  fetcher: ReturnType<typeof workspaceRustyFetcher>
+  readAttachments: ReturnType<typeof createCachedMirrorAttachmentsReader>
+  confirmedMirrorBlobs: () => Promise<ReadonlySet<string>>
+  covered: Set<string>
+  unavailableBlobs: () => ReadonlySet<string>
+  reportCoverage?: (status: AttachmentCoverageStatus[]) => void
+}) {
+  const { app, config, workspace, guard, ensureCurrent, fetcher, readAttachments, confirmedMirrorBlobs, covered, unavailableBlobs, reportCoverage } = input
+  let checkingCoverage: Promise<void> | undefined
+  let lastCoverageKey: string | undefined
+  let coverageIncomplete = true
+  return (docKey: string | undefined, hadActivity: boolean) => {
+    if (!reportCoverage || checkingCoverage) return
+    if (docKey && lastCoverageKey === docKey && !coverageIncomplete && !hadActivity) return
+    checkingCoverage = (async () => {
+      const { files: { replicable, unsupported }, key } = await readAttachments.read()
+      const uploaded = await confirmedMirrorBlobs()
+      for (const blobId of uploaded) covered.add(blobId)
+      const statuses: AttachmentCoverageStatus[] = unsupported.map(descriptor => ({
+        workspaceId: workspace, descriptor, phase: "unsupported", label: "Rusty backup unavailable",
+      }))
+      const unavailableSet = unavailableBlobs()
+      for (const descriptor of replicable) {
+        await ensureCurrent()
+        let complete = uploaded.has(descriptor.blobId) || covered.has(descriptor.blobId)
+        const unavailable = !complete && unavailableSet.has(descriptor.blobId)
+        if (!complete && !unavailable) {
+          try {
+            const readGuard = await createAttachmentAccessGuard(app, config, descriptor, "read", guard)
+            complete = await readRustyWorkspaceBlob(config, descriptor, fetcher, readGuard, async source => {
+              const verify = createBlobStreamVerifier(descriptor)
+              for await (const bytes of source) verify.update(bytes)
+              verify.finish()
+            })
+          } catch { await ensureCurrent() }
+        }
+        if (complete) covered.add(descriptor.blobId)
+        statuses.push({ workspaceId: workspace, descriptor, phase: complete ? "complete" : unavailable ? "unavailable" : "incomplete",
+          label: complete ? "Complete on Rusty" : unavailable ? "Rusty unavailable" : "Incomplete on Rusty" })
+      }
+      await ensureCurrent()
+      lastCoverageKey = key
+      coverageIncomplete = statuses.some(status => status.phase === "incomplete" || status.phase === "unavailable")
+      reportCoverage(statuses)
+    })().catch(() => undefined).finally(() => { checkingCoverage = undefined })
   }
 }
 
@@ -100,7 +182,8 @@ export async function createWorkspaceMirrorReplica(app: ReturnType<typeof useTin
   const ownerAuthority = await mirrorAuthority(workspace, config, profile, guard)
   guard()
   if (!ownerAuthority) throw new Error("Workspace authority is unavailable")
-  const fetcher = workspaceRustyFetcher(config, profile, ensureCurrent)
+  const authorityPass = createRustyAuthorityPass()
+  const fetcher = workspaceRustyFetcher(config, profile, ensureCurrent, authorityPass)
   const reads = mirrorReadObservations()
   const opened = await openBrowserWorkspaceEngine({
     workspace, profile,
@@ -118,11 +201,7 @@ export async function createWorkspaceMirrorReplica(app: ReturnType<typeof useTin
   const runtime = opened
   const compactMirror = createWorkspaceMirrorCompaction(app, config, profile, fetcher, ensureCurrent)
   const saveArchiveRoute = retainMirrorArchiveRoute(owner, config, guard)
-  const readAttachments = async () => {
-    const files = typeof window === "undefined" ? await app.withWorkspaceDoc(workspace, listWorkspaceMirrorAttachments)
-      : await readStoredWorkspaceMirrorAttachments(workspace)
-    return files ?? { replicable: [], unsupported: [] }
-  }
+  const readAttachments = createCachedMirrorAttachmentsReader(app, workspace)
   const flushCurrentSnapshot = async (archive?: { baselineId: string; backup: PeerHistoryBackup }) => {
     if (!config.writeToken) throw new Error("The Rusty mirror is read-only")
     const event = archive ? { type: "mirrorSnapshot", baseline: archive.baselineId, route: JSON.stringify(archive.backup) }
@@ -134,52 +213,33 @@ export async function createWorkspaceMirrorReplica(app: ReturnType<typeof useTin
     publishSnapshot: (baselineId, backup) => flushCurrentSnapshot({ baselineId, backup }),
   })
   const covered = new Set<string>()
+  const queuedBlobs = new Set<string>()
   let unavailableBlobs: ReadonlySet<string> = new Set()
-  let checkingCoverage: Promise<void> | undefined
-  function refreshCoverage() {
-    if (!reportCoverage || checkingCoverage) return
-    checkingCoverage = (async () => {
-      const { replicable, unsupported } = await readAttachments()
-      const uploaded = await runtime.confirmedMirrorBlobs()
-      const statuses: AttachmentCoverageStatus[] = unsupported.map(descriptor => ({
-        workspaceId: workspace, descriptor, phase: "unsupported", label: "Rusty backup unavailable",
-      }))
-      for (const descriptor of replicable) {
-        await ensureCurrent()
-        let complete = uploaded.has(descriptor.blobId) || covered.has(descriptor.blobId)
-        const unavailable = !complete && unavailableBlobs.has(descriptor.blobId)
-        if (!complete && !unavailable) {
-          try {
-            const readGuard = await createAttachmentAccessGuard(app, config, descriptor, "read", guard)
-            complete = await readRustyWorkspaceBlob(config, descriptor, fetcher, readGuard, async source => {
-              const verify = createBlobStreamVerifier(descriptor)
-              for await (const bytes of source) verify.update(bytes)
-              verify.finish()
-            })
-          } catch { await ensureCurrent() }
-        }
-        if (complete) covered.add(descriptor.blobId)
-        statuses.push({ workspaceId: workspace, descriptor, phase: complete ? "complete" : unavailable ? "unavailable" : "incomplete",
-          label: complete ? "Complete on Rusty" : unavailable ? "Rusty unavailable" : "Incomplete on Rusty" })
-      }
-      await ensureCurrent()
-      reportCoverage(statuses)
-    })().catch(() => undefined).finally(() => { checkingCoverage = undefined })
-  }
+  const refreshCoverage = createMirrorCoverageRefresher({
+    app, config, workspace, guard, ensureCurrent, fetcher, readAttachments,
+    confirmedMirrorBlobs: () => runtime.confirmedMirrorBlobs(),
+    covered, unavailableBlobs: () => unavailableBlobs, reportCoverage,
+  })
   async function queueAttachments() {
-    const { replicable } = await readAttachments()
+    const { files: { replicable }, key } = await readAttachments.read()
+    let queuedAny = false
     for (const descriptor of replicable) {
       guard()
+      if (covered.has(descriptor.blobId) || queuedBlobs.has(descriptor.blobId)) continue
       if (await readStoredAttachmentRange(descriptor, 0, 0)) {
         await runtime.dispatch({ type: "queueBlob", descriptor })
+        queuedBlobs.add(descriptor.blobId)
+        queuedAny = true
       }
     }
+    return { key, queuedAny }
   }
   function run(send: boolean, reportRead?: (observation: BoardReplicaRead) => void, snapshot?: { type: string }) {
-    return withPrivateReplicaOperation(owner, config, async () => {
+    return withPrivateReplicaOperation(owner, config, () => authorityPass.run(async () => {
       await ensureCurrent()
       if (snapshot) await runtime.dispatch(snapshot)
-      if (send) await queueAttachments()
+      const queued = send ? await queueAttachments() : { key: await readAttachments.currentKey(), queuedAny: false }
+      let hadActivity = queued.queuedAny
       try {
         reads.report(reportRead)
         const result = await runtime.syncMirror(send)
@@ -187,14 +247,18 @@ export async function createWorkspaceMirrorReplica(app: ReturnType<typeof useTin
         if (result.archive) await saveArchiveRoute(result.archive)
         if (send) archiveBackup.start(result.archive)
         if (result.complete && send) await compactMirror(reads.inventory())
-        if (send) unavailableBlobs = result.unavailableBlobs
+        if (send) {
+          if (!sameBlobSet(unavailableBlobs, result.unavailableBlobs)) hadActivity = true
+          unavailableBlobs = result.unavailableBlobs
+        }
+        if (reads.didDownload() || !result.complete) hadActivity = true
         reportRead?.(result.checked ? { phase: "checked", checkedAt: Date.now() } : { phase: "catching-up" })
         return result.complete
       } finally {
         reads.report(undefined)
-        refreshCoverage()
+        refreshCoverage(queued.key, hadActivity)
       }
-    })
+    }))
   }
   return {
     sync: (observeRead?: (observation: BoardReplicaRead) => void) => run(!!config.writeToken, observeRead),

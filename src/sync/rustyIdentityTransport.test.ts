@@ -10,7 +10,7 @@ import { createPersonalRoot } from "../domain/personalRoot"
 import { certHashDefault } from "../domain/proofs"
 import { rootIdentityProfileState } from "../domain/identityProfileRoot"
 import { bootstrapIdentity, resetIdentityStorageForTest } from "../domain/identity"
-import { createRustyIdentityScopeFetcher, ensureRustyIdentityAuthorityPublished,
+import { createRustyAuthorityPass, createRustyIdentityScopeFetcher, ensureRustyIdentityAuthorityPublished,
   type RustyIdentityScopeFetcherOptions } from "./rustyIdentityTransport"
 import { isRustyRequestFailure } from "./replicationErrors"
 
@@ -297,4 +297,78 @@ it("Given a bound request, When URL or token escapes the connection, Then fail c
     method: "GET", headers: { Authorization: "Bearer other-token" },
   })).rejects.toThrow(/token|access/i)
   expect(f.rawFetch).not.toHaveBeenCalled()
+})
+
+it("Given an active Rusty authority pass, When multiple scope requests run with unchanged authority, Then verify authority once per pass and re-verify on 403 or next pass", async () => {
+  const f = await fixture()
+  const { mergeIdentityAuthorityView } = await import("./identityAuthorityStore")
+  await mergeIdentityAuthorityView(f.authorityView)
+  const serviceId = await publicKeyId(f.profile.identity.publicKey)
+  const calls: string[] = []
+  let objectResponseStatus = 200
+  const server = vi.fn(async (input: string) => {
+    const url = new URL(input)
+    calls.push(url.pathname)
+    if (url.pathname.endsWith("/authority/status")) {
+      const requestId = url.searchParams.get("requestId")!
+      const requestHash = url.searchParams.get("requestHash")!
+      const payload = { kind: "rusty-scope-authority-status", version: 1, serviceId, origin: url.origin,
+        scopeId: "scope-1", workspaceId: "workspace-1", state: "ready", controllerPersonId: f.profile.identity.personId,
+        controlEpoch: 1, requestId, requestHash, issuedAt: Date.now(), enforcement: { mode: "additive", epoch: 0 },
+        scopeAuthority: f.scopeAuthority }
+      const status = await signEnvelope(f.profile.privateKeys.identityPrivateKey!, payload, serviceId, "RUSTY/2")
+      return new Response(JSON.stringify({ status }), { status: 200 })
+    }
+    return new Response("ok", { status: objectResponseStatus })
+  })
+  const authorityPass = createRustyAuthorityPass()
+  const authorityView = vi.fn(async () => f.authorityView)
+  const fetcher = createRustyIdentityScopeFetcher({
+    ...f.base,
+    authorityView,
+    authorityPass,
+    principal: { grantId: "member-grant", policyEpoch: 2, actions: ["read"], scopeAuthority: f.scopeAuthority },
+    workspace: { workspaceId: "workspace-1", scopeAuthority: async () => f.scopeAuthority },
+    fetcher: server,
+  })
+
+  await authorityPass.run(async () => {
+    await fetcher("https://rusty.example/v2/scopes/scope-1/objects/object-1", {
+      method: "GET", headers: { Authorization: "Bearer read-token" },
+    })
+    await fetcher("https://rusty.example/v2/scopes/scope-1/objects/object-2", {
+      method: "GET", headers: { Authorization: "Bearer read-token" },
+    })
+    objectResponseStatus = 403
+    await fetcher("https://rusty.example/v2/scopes/scope-1/objects/object-3", {
+      method: "GET", headers: { Authorization: "Bearer read-token" },
+    })
+    objectResponseStatus = 200
+    await fetcher("https://rusty.example/v2/scopes/scope-1/objects/object-4", {
+      method: "GET", headers: { Authorization: "Bearer read-token" },
+    })
+  })
+
+  // First 3 requests share 1 preflight; 403 invalidates the pass so request 4 re-verifies.
+  expect(calls).toEqual([
+    "/v2/scopes/scope-1/authority/status",
+    "/v2/scopes/scope-1/objects/object-1",
+    "/v2/scopes/scope-1/objects/object-2",
+    "/v2/scopes/scope-1/objects/object-3",
+    "/v2/scopes/scope-1/authority/status",
+    "/v2/scopes/scope-1/objects/object-4",
+  ])
+  expect(authorityView).toHaveBeenCalledTimes(2)
+
+  // A new pass starts fresh and verifies authority again.
+  calls.length = 0
+  await authorityPass.run(async () => {
+    await fetcher("https://rusty.example/v2/scopes/scope-1/objects/object-5", {
+      method: "GET", headers: { Authorization: "Bearer read-token" },
+    })
+  })
+  expect(calls).toEqual([
+    "/v2/scopes/scope-1/authority/status",
+    "/v2/scopes/scope-1/objects/object-5",
+  ])
 })

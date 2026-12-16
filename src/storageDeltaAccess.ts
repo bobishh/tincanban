@@ -49,6 +49,33 @@ export abstract class StorageDeltaAccess {
     return (await this.readRevisionRecord(workspaceId))?.revision
   }
 
+  /** Read revision and admitted editor heads in one metadata-only IndexedDB transaction. */
+  async readAdmittedEditorState(workspaceId: string): Promise<{ revision?: string; current: boolean; heads?: string[] }> {
+    if (typeof indexedDB === "undefined") {
+      return { revision: readLocalJournalReference(workspaceId).revision, current: false }
+    }
+    const transaction = (await openWorkspaceJournal()).transaction(["revisions", "snapshots"], "readonly")
+    const done = transactionDone(transaction)
+    const row = await requestResult(transaction.objectStore("revisions").get(workspaceId)) as StoredWorkspaceRevision | undefined
+    const current = Boolean(row?.workspaceEngine && row.editorRevision === row.revision)
+    const snapshot = current
+      ? await requestResult(transaction.objectStore("snapshots").get(workspaceId)) as StoredWorkspaceSnapshot | undefined
+      : undefined
+    await done
+    return {
+      revision: row?.revision,
+      current: Boolean(current && snapshot && Array.isArray(snapshot.heads)),
+      heads: snapshot?.heads ? [...snapshot.heads].sort() : undefined,
+    }
+  }
+
+  async matchesEditorProjection(workspaceId: string, expectedRevision: string | undefined, expectedHeads?: readonly string[]): Promise<boolean> {
+    const state = await this.readAdmittedEditorState(workspaceId)
+    if (state.revision === expectedRevision) return true
+    if (!state.current || !state.heads || !expectedHeads) return false
+    return state.heads.join() === [...expectedHeads].sort().join()
+  }
+
   async readWorkspaceEngineCheckpoint(workspaceId: string): Promise<WorkspaceEngineCheckpoint | undefined> {
     if (typeof indexedDB === "undefined") return
     return (await this.readRevisionRecord(workspaceId))?.workspaceEngine

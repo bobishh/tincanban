@@ -30,7 +30,7 @@ export type WorkspaceReclassificationRequest = { kind: "stored-workspace-reclass
   profile: LocalProfile | null; editorHeads?: string[]; diagnostics: boolean; traceparent?: string; guard: MessagePort;
   initializeEngine?: boolean }
 export type WorkspaceReclassificationResult = { present: boolean; changed: boolean; revision?: string;
-  projection?: WorkspaceEditorUpdate }
+  heads?: string[]; projection?: WorkspaceEditorUpdate }
 
 export async function reclassifyWorkspaceInStorage(request: WorkspaceReclassificationRequest): Promise<WorkspaceReclassificationResult> {
   const { workspaceId, profile, editorHeads, diagnostics, traceparent, guard } = request
@@ -42,6 +42,7 @@ export async function reclassifyWorkspaceInStorage(request: WorkspaceReclassific
     })
     if (!result.doc) return { present: false, changed: false }
     try { return { present: true, revision: result.revision, changed: result.changed,
+      heads: Automerge.getHeads(result.doc).sort(),
       projection: editorHeads && createWorkspaceEditorUpdate(result.doc, result.revision, editorHeads) } }
     finally { Automerge.free(result.doc) }
   } finally { guard.close(); storage.release() }

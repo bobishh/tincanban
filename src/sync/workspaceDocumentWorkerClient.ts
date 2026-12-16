@@ -29,17 +29,6 @@ import type { StoredAttachmentAccessRequest, WorkspaceDocumentInspection, Worksp
 type Job = { resolve(result: WorkspaceDocumentResult): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout>;
   onProgress?: (progress: WorkspaceExportProgress) => void }
 const pending = new Map<number, Job>()
-
-export async function evaluateWorkspaceInWorker(config: string, initial: string, checkpoint: string | undefined,
-  action: string, now: number): Promise<string> {
-  if (typeof Worker === "undefined") {
-    const { evaluateWorkspace } = await import("../vendor/browser-policy/tincanban_browser_policy.js")
-    return evaluateWorkspace(config, initial, checkpoint, action, now)
-  }
-  const result = await runDocumentJob({ kind: "workspace-engine", config, initial, checkpoint, action, now })
-  if (typeof result !== "string") throw new Error("Document worker did not return workspace state")
-  return result
-}
 let worker: Worker | undefined
 let unwatchTelemetry: (() => void) | undefined
 let idleTimer: ReturnType<typeof setTimeout> | undefined

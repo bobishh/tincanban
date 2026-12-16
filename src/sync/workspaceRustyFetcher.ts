@@ -1,12 +1,13 @@
 import type { LocalProfile } from "../domain/identity"
 import type { BlindReplicaConfig } from "../product-replica/config"
-import { createRustyIdentityProfileScopeFetcher, principalForBoardStorageAccess } from "./rustyIdentityTransport"
+import { createRustyIdentityProfileScopeFetcher, principalForBoardStorageAccess, type RustyAuthorityPass } from "./rustyIdentityTransport"
 import { ensureOwnedRustyWorkspaceAuthority } from "./rustyWorkspaceAuthority"
 import { peerStore } from "./peerStore"
 
-export function workspaceRustyFetcher(config: BlindReplicaConfig, profile: LocalProfile, ensureCurrent: () => void | Promise<void>) {
+export function workspaceRustyFetcher(config: BlindReplicaConfig, profile: LocalProfile,
+  ensureCurrent: () => void | Promise<void>, authorityPass?: RustyAuthorityPass) {
   let readOnlyRemoteScopeAuthority = false
-  return createRustyIdentityProfileScopeFetcher({ access: config, profile, ensureCurrent,
+  return createRustyIdentityProfileScopeFetcher({ access: config, profile, ensureCurrent, authorityPass,
     principal: principalForBoardStorageAccess(config.boardAccess),
     workspace: { workspaceId: config.workspaceId, scopeAuthority: async () => {
       await ensureCurrent()

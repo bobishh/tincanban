@@ -38,6 +38,32 @@ export type RustyWorkspaceScopeAuthority = {
   receipt?: SignedEnvelope<Record<string, unknown> & { kind: string }>
 }
 
+export type RustyAuthorityPass = {
+  run<T>(operation: () => Promise<T>): Promise<T>
+  invalidate(): void
+  read(scopeKey: string): VerifiedIdentityAuthorityView | undefined
+  remember(scopeKey: string, view: VerifiedIdentityAuthorityView): void
+}
+
+export function createRustyAuthorityPass(): RustyAuthorityPass {
+  let depth = 0
+  let cached: { scopeKey: string; view: VerifiedIdentityAuthorityView } | undefined
+  return {
+    async run<T>(operation: () => Promise<T>): Promise<T> {
+      if (depth === 0) cached = undefined
+      depth += 1
+      try { return await operation() }
+      finally {
+        depth -= 1
+        if (depth === 0) cached = undefined
+      }
+    },
+    invalidate() { cached = undefined },
+    read(scopeKey) { return depth > 0 && cached?.scopeKey === scopeKey ? cached.view : undefined },
+    remember(scopeKey, view) { if (depth > 0) cached = { scopeKey, view } },
+  }
+}
+
 export type RustyIdentityScopeFetcherOptions = {
   access: BlindAccess
   identity: PublicIdentity
@@ -49,6 +75,7 @@ export type RustyIdentityScopeFetcherOptions = {
   principal?: RustyPrincipalRequestGrant
   profile?: LocalProfile
   workspace?: { workspaceId: string; scopeAuthority: () => Promise<unknown>; authorityIsReadOnly?: () => boolean }
+  authorityPass?: RustyAuthorityPass
   fetcher?: (url: string, init: RustyRequestInit) => Promise<Response>
 }
 
@@ -73,12 +100,12 @@ export function createRustyIdentityScopeFetcher(options: RustyIdentityScopeFetch
   return async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
     await options.ensureCurrent?.()
     const request = await prepareScopeRequest(input, init, origin, access)
-    const ownerAuthority = await prepareWorkspaceScopeAuthority(options, access, origin)
+    const view = await resolveRequestAuthority(options, access, origin)
     const principal = options.principal
     if (principal && !principal.actions.includes(request.action)) throw new Error("Rusty principal grant does not permit this action")
     const proof = await createRustyIdentityRequestProof({
       origin, servicePublicKey: access.servicePublicKey, identity: cloneJsonData(options.identity),
-      view: ownerAuthority ?? await options.authorityView(),
+      view,
       deviceId: options.deviceId, devicePublicKey: options.devicePublicKey, scopeId: access.scopeId, token: request.token,
       method: request.method, url: request.url, bodyBytes: request.body, action: request.action,
       grantId: principal?.grantId ?? null, policyEpoch: principal?.policyEpoch ?? access.policyRevision,
@@ -87,34 +114,75 @@ export function createRustyIdentityScopeFetcher(options: RustyIdentityScopeFetch
     await options.ensureCurrent?.()
     request.headers.set("Authorization", proof.headers.authorization)
     request.headers.set("X-Rusty-Identity-Proof", proof.headerValue)
-    return fetcher(proof.url, { ...init, method: request.method, headers: request.headers } as RustyRequestInit)
+    return sendWithAuthorityPass(fetcher, proof.url, { ...init, method: request.method, headers: request.headers } as RustyRequestInit, options.authorityPass)
   }
 }
 
+async function sendWithAuthorityPass(
+  fetcher: (url: string, init: RustyRequestInit) => Promise<Response>,
+  url: string,
+  init: RustyRequestInit,
+  authorityPass?: RustyAuthorityPass,
+): Promise<Response> {
+  try {
+    const response = await fetcher(url, init)
+    if (response.status === 401 || response.status === 403 || response.status === 409) authorityPass?.invalidate()
+    return response
+  } catch (error) {
+    authorityPass?.invalidate()
+    throw error
+  }
+}
+
+async function resolveRequestAuthority(options: RustyIdentityScopeFetcherOptions, access: BlindAccess,
+  origin: string): Promise<VerifiedIdentityAuthorityView> {
+  const pass = options.authorityPass
+  if (!pass) {
+    const ownerAuthority = await prepareWorkspaceScopeAuthority(options, access, origin)
+    return ownerAuthority ?? await options.authorityView()
+  }
+  const localScope = options.workspace ? await options.workspace.scopeAuthority() : undefined
+  const scopeKey = await authorityPassKey(options, localScope)
+  const reused = scopeKey ? pass.read(scopeKey) : undefined
+  if (reused) return reused
+  const ownerAuthority = await prepareWorkspaceScopeAuthority(options, access, origin, localScope)
+  const view = ownerAuthority ?? await options.authorityView()
+  const nextKey = await authorityPassKey(options, localScope)
+  if (nextKey) pass.remember(nextKey, view)
+  return view
+}
+
+async function authorityPassKey(options: RustyIdentityScopeFetcherOptions, localScope: unknown): Promise<string | undefined> {
+  const localView = await readIdentityAuthorityView(options.identity.personId)
+  if (!localView) return undefined
+  return canonicalizeJson([localView.viewDigest, Boolean(options.workspace?.authorityIsReadOnly?.()), localScope ?? null])
+}
+
 async function prepareWorkspaceScopeAuthority(options: RustyIdentityScopeFetcherOptions, access: BlindAccess,
-  origin: string): Promise<VerifiedIdentityAuthorityView | undefined> {
+  origin: string, preloadedScope?: unknown): Promise<VerifiedIdentityAuthorityView | undefined> {
   const { workspace, profile, principal } = options
   if (!workspace) return
   if (principal) {
-    await verifyRegisteredPrincipalScope(options, access, origin)
+    await verifyRegisteredPrincipalScope(options, access, origin, preloadedScope)
     return
   }
   if (!profile) throw new Error("Workspace Rusty authority signer is unavailable")
-  const snapshot = await workspace.scopeAuthority()
+  const snapshot = preloadedScope !== undefined ? preloadedScope : await workspace.scopeAuthority()
   if (workspace.authorityIsReadOnly?.()) return
   const verified = await ensureRustyOwnerScopeAuthority(profile, { ...access, workspaceId: workspace.workspaceId },
     snapshot, options.ensureCurrent, options.fetcher)
   return verified.identityAuthority
 }
 
-async function verifyRegisteredPrincipalScope(options: RustyIdentityScopeFetcherOptions, access: BlindAccess, origin: string): Promise<void> {
+async function verifyRegisteredPrincipalScope(options: RustyIdentityScopeFetcherOptions, access: BlindAccess,
+  origin: string, preloadedScope?: unknown): Promise<void> {
   await options.ensureCurrent?.()
   const scopeStatus = await readRustyScopeAuthorityStatus({ origin, servicePublicKey: access.servicePublicKey,
     scopeId: access.scopeId, fetcher: (url, init) => fetchRustyScopeAuthority(url, init, options.fetcher),
     validateSnapshot: validateWorkspaceSnapshot })
   await mergeRustyIdentityServiceEnforcement(origin, scopeStatus.status.payload.serviceId, scopeStatus.status.payload.enforcement)
   await options.ensureCurrent?.()
-  const expected = await options.workspace!.scopeAuthority()
+  const expected = preloadedScope !== undefined ? preloadedScope : await options.workspace!.scopeAuthority()
   const runtime = meshRustRuntime().state
   const grantAuthority = runtime.validateScopeAuthority(expected, Date.now()) as ValidatedScopeAuthority
   const currentAuthority = scopeStatus.authority?.snapshot

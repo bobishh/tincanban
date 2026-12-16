@@ -49,7 +49,7 @@ export async function openWorkspaceEditor(workspaceId: string, storage: Workspac
     const saved = await trace("editor-projection-worker", () => readWorkspaceEditorSnapshotInWorker(workspaceId), { workspaceId })
     if (!saved) return null
     if (saved.document.id !== workspaceId) throw new Error("Saved board does not match the selected workspace")
-    if (await storage.readWorkspaceRevision(workspaceId) !== saved.revision) continue
+    if (!await storage.matchesEditorProjection(workspaceId, saved.revision, saved.heads)) continue
     return { doc: trackEditorDocument(saved.document, saved.heads, saved.operationCount), view: saved.view,
       valid: saved.valid, operationCount: saved.operationCount }
   }
@@ -83,7 +83,7 @@ export async function createWorkspaceEditor(workspaceId: string, source: Workspa
     })
   ensureCurrent(false)
   if ("doc" in saved) return saved
-  if (workspaceId !== saved.document.id || await storage.readWorkspaceRevision(workspaceId) !== saved.revision) {
+  if (workspaceId !== saved.document.id || !await storage.matchesEditorProjection(workspaceId, saved.revision, saved.heads)) {
     throw new WorkspaceRevisionConflict()
   }
   return { doc: trackEditorDocument(saved.document, saved.heads, saved.operationCount), view: saved.view,

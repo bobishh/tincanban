@@ -61,7 +61,6 @@ export type StoredAttachmentAccessRequest = {
   authorization?: { profile: Pick<LocalProfile, "identity" | "device" | "certificate">; authorityFingerprint: string }
 }
 export type WorkspaceDocumentOperation = WorkspaceDocumentInspection
-  | { kind: "workspace-engine"; config: string; initial: string; checkpoint: string | undefined; action: string; now: number }
   | WorkspaceCommandRequest
   | WorkspaceGenesisRequest
   | PeerHistoryReceiveOperation

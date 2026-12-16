@@ -31,7 +31,7 @@ const projectHistory = createEntityHistoryProjection()
 type EditorRead = Extract<WorkspaceDocumentOperation, { kind: "stored-editor-snapshot" | "stored-editor-update" }>
 
 async function runDocumentOperation(request: Exclude<WorkspaceDocumentOperation, PeerHistoryReceiveOperation | WorkspaceCommandRequest | WorkspaceGenesisRequest |
-  { kind: "workspace-engine" | "incoming-workspace-commit" | "stored-editor-snapshot" | "stored-editor-update" | "stored-access-control-graph" |
+  { kind: "incoming-workspace-commit" | "stored-editor-snapshot" | "stored-editor-update" | "stored-access-control-graph" |
     "stored-delta-admission" | "stored-retained-delta-base" | "stored-workspace-reclassification" | "stored-workspace-archive-dates" }>,
   onProgress: (progress: WorkspaceExportProgress) => void):
   Promise<WorkspaceDocumentResult> {
@@ -195,11 +195,6 @@ scope.onmessage = ({ data }) => {
 }
 
 async function executeJob(id: number, request: WorkspaceDocumentOperation): Promise<WorkspaceDocumentResult> {
-  if (request.kind === "workspace-engine") {
-    await initializePolicyBrowserRuntime()
-    const { evaluateWorkspace } = await import("../vendor/browser-policy/tincanban_browser_policy.js")
-    return evaluateWorkspace(request.config, request.initial, request.checkpoint, request.action, request.now)
-  }
   if (request.kind === "stored-workspace-archive-dates") {
     const { readLegacyWorkspaceArchiveDates } = await import("../storageCatalog")
     return { archiveDates: await readLegacyWorkspaceArchiveDates(request.workspaceIds) }
@@ -208,7 +203,7 @@ async function executeJob(id: number, request: WorkspaceDocumentOperation): Prom
 }
 
 async function readOrCommitDocument(id: number, request: Exclude<WorkspaceDocumentOperation,
-  { kind: "workspace-engine" | "stored-workspace-archive-dates" }>): Promise<WorkspaceDocumentResult> {
+  { kind: "stored-workspace-archive-dates" }>): Promise<WorkspaceDocumentResult> {
   if (request.kind === "workspace-genesis") {
     await initializePolicyBrowserRuntime()
     return { editorSnapshot: await createWorkspaceInStorage(request) }
@@ -287,9 +282,11 @@ async function withSavedEditor<T extends WorkspaceDocumentResult>(workspaceId: s
     const saved = await defaultStorage.loadWorkspaceDoc(workspaceId)
     if (!saved) return null
     try {
-      const current = await defaultStorage.readWorkspaceRevision(workspaceId)
-      if (revision === current || consistency === "editor-heads" &&
-          (await readWorkspaceBasisSnapshot(workspaceId))?.heads.join() === saved.heads.join()) {
+      const state = await defaultStorage.readAdmittedEditorState(workspaceId)
+      const current = state.revision
+      if (revision === current ||
+          (state.current && state.heads?.join() === saved.heads.join()) ||
+          (consistency === "editor-heads" && (await readWorkspaceBasisSnapshot(workspaceId))?.heads.join() === saved.heads.join())) {
         return read(saved.doc, current)
       }
     } finally {

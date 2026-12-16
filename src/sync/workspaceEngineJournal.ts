@@ -12,6 +12,7 @@ import type { WorkspaceChangeAuthorization } from "./workspaceChangeProofStore"
 import { createReceivedHistoryBaselineRepository } from "./receivedHistoryBaselineRepository"
 import { workspaceEngineHistoryLineage } from "./workspaceEngineHistory"
 import { receivedHistoryBasisIdentity } from "../product-replica/receivedHistoryBasisIdentity"
+import { evaluateWorkspaceInWorker } from "./workspaceEngineWorkerClient"
 import type { WasmVerifiedReceivedHistoryBaseline } from "../vendor/browser-policy/tincanban_browser_policy.js"
 
 export async function initializeWorkspaceEngine(doc: Automerge.Doc<WorkspaceDocumentV2>, profile: LocalProfile,
@@ -87,11 +88,21 @@ export async function refreshWorkspaceEngineAuthority(doc: Pick<WorkspaceDocumen
     archiveAuthority: archiveAuthority ?? stored.archiveAuthority })
   if (checkpoint.authorityFingerprint === fingerprint && config === checkpoint.configuration) return
   const snapshot = { ...controls, workspaceId: doc.id, expectedCurrentOwner: currentOwner, document: [] }
-  const result = evaluateWorkspaceCheckpoint(config, null, checkpoint.bytes,
-    { type: "dispatch", event: { type: "authority", snapshot }, includeEditorDocument: true })
+  const action = { type: "dispatch", event: { type: "authority", snapshot }, includeEditorDocument: true }
+  const result = typeof window === "undefined"
+    ? evaluateWorkspaceCheckpoint(config, null, checkpoint.bytes, action)
+    : await evaluateWorkspaceCheckpointInWorker(config, checkpoint.bytes, action)
   if (!result.editorDocument) throw new Error("Workspace policy did not provide the editable document")
   return {
     checkpoint: { authorityFingerprint: fingerprint, configuration: config, bytes: result.checkpoint },
     document: Uint8Array.from(result.editorDocument),
   }
+}
+
+async function evaluateWorkspaceCheckpointInWorker(config: string, checkpoint: string, request: unknown) {
+  const result = JSON.parse(await evaluateWorkspaceInWorker(config, "null", checkpoint, JSON.stringify(request), Date.now())) as {
+    checkpoint: string; rejection?: string | null; editorDocument?: number[]
+  }
+  if (result.rejection) throw new Error(result.rejection)
+  return result
 }
