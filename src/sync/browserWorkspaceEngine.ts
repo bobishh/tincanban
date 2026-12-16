@@ -91,6 +91,8 @@ async function saveCheckpoint(database: IDBDatabase, workspace: string, revision
       checkStorageFailureHook()
       const next = { ...row, revision: crypto.randomUUID(), workspaceEngine: { ...current, bytes } }
       if (projection) await saveProjection(transaction, next, projection, history, assertActive)
+      // The SDK projects document invalidations for these network transitions. Local edits commit separately.
+      else if (row.editorRevision === row.revision) next.editorRevision = next.revision
       revisions.put(next)
     }
     await done
@@ -170,7 +172,8 @@ export async function detachBrowserWorkspaceMirror(workspace: string, scope: str
       const current = await requestResult(store.get(workspace)) as StoredWorkspaceRevision | undefined
       assertActive()
       if (current?.revision === saved.revision) {
-        store.put({ ...saved, revision: crypto.randomUUID(),
+        const revision = crypto.randomUUID()
+        store.put({ ...saved, revision, editorRevision: saved.editorRevision === saved.revision ? revision : saved.editorRevision,
           workspaceEngine: { ...saved.workspaceEngine, configuration, bytes: result.checkpoint } })
         await done
         return
@@ -204,6 +207,8 @@ async function prepareCheckpoint(database: IDBDatabase, input: RuntimeInput): Pr
       return prepareCheckpoint(database, input)
     }
     const next = { ...current, revision: crypto.randomUUID(), workspaceEngine: nextCheckpoint }
+    // Mirror routing only changes transport state. Authority refresh can reclassify the document.
+    if (!refreshed && current.editorRevision === current.revision) next.editorRevision = next.revision
     store.put(next)
     await done
     input.notify()

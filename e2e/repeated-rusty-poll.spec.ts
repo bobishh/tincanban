@@ -1,8 +1,23 @@
 import { createHash } from "node:crypto"
-import { expect, test } from "./support/coverage"
+import { expect, test, type Page } from "./support/coverage"
 import { addJobSearchLead, createJobSearchWorkspace } from "./support/workspaces"
 import { approveRustyForFixture } from "./support/identityRustyFixture"
 import { startRustyService } from "./support/rustyService"
+
+function readEditorProjection(page: Page) {
+  return page.evaluate(async () => {
+    const { useTincanban } = await import("/src/test/stateFixture.ts")
+    const { openWorkspaceJournal, requestResult, transactionDone } = await import("/src/storageJournal.ts")
+    const id = useTincanban().activeWorkspace.id
+    const tx = (await openWorkspaceJournal()).transaction(["revisions", "snapshots"])
+    const done = transactionDone(tx)
+    const [row, snapshot] = await Promise.all([
+      requestResult(tx.objectStore("revisions").get(id)), requestResult(tx.objectStore("snapshots").get(id)),
+    ])
+    await done
+    return { current: Boolean(row && row.editorRevision === row.revision), heads: snapshot?.heads }
+  })
+}
 
 test("Given a board on Rusty, when unchanged polls repeat around an archived card and failed delivery, then only changed data is uploaded", async ({ page, context, baseURL }) => {
   test.setTimeout(120_000)
@@ -30,9 +45,12 @@ test("Given a board on Rusty, when unchanged polls repeat around an archived car
     })
 
     const sync = () => page.evaluate(async id => (await import("/e2e/support/replicaConcurrency.ts")).sync(id), scope)
+    const before = await readEditorProjection(page)
+    expect(before.current).toBe(true)
     await expect(sync()).resolves.toBe(true)
     for (let index = 0; index < 4; index++) await expect(sync()).resolves.toBe(true)
     expect(uploads).toHaveLength(1)
+    expect(await readEditorProjection(page)).toEqual(before)
 
     await page.getByRole("button", { name: "Open Rusty retry card — Engineer", exact: true }).click()
     await page.getByRole("dialog", { name: "Item overview" }).getByRole("button", { name: "Archive item", exact: true }).click()
@@ -43,10 +61,26 @@ test("Given a board on Rusty, when unchanged polls repeat around an archived car
     await expect(sync()).resolves.toBe(true)
     expect(uploads).toHaveLength(3)
     expect(uploads[2]).toEqual(uploads[1])
+    const archived = await readEditorProjection(page)
+    expect(archived.current).toBe(true)
+    expect(archived.heads).not.toEqual(before.heads)
 
+    await page.evaluate(async () => {
+      const { useTincanban } = await import("/src/test/stateFixture.ts")
+      const { openWorkspaceJournal, requestResult, transactionDone } = await import("/src/storageJournal.ts")
+      const id = useTincanban().activeWorkspace.id
+      const tx = (await openWorkspaceJournal()).transaction("revisions", "readwrite")
+      const done = transactionDone(tx)
+      const store = tx.objectStore("revisions")
+      const row = await requestResult(store.get(id))
+      store.put({ ...row, revision: crypto.randomUUID() })
+      await done
+    })
+    expect(await readEditorProjection(page)).toEqual({ ...archived, current: false })
     await page.reload()
     await page.getByRole("region", { name: "Archive", exact: true })
       .getByRole("button", { name: "Open Archive with 1 cards", exact: true }).click()
     await expect(page.getByRole("button", { name: "Open Rusty retry card — Engineer", exact: true })).toBeVisible()
+    expect(await readEditorProjection(page)).toEqual(archived)
   } finally { await rusty.close() }
 })

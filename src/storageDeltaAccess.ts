@@ -77,7 +77,7 @@ export abstract class StorageDeltaAccess {
   }
 
   protected async rememberRevisionProjection(workspaceId: string, revision: string,
-    projection: Pick<StoredWorkspaceRevision, "projectionOwner" | "startupAdmission">,
+    projection: Pick<StoredWorkspaceRevision, "projectionOwner" | "startupAdmission" | "editorRevision">,
     validatedFrontier?: WorkspaceDeltaFrontier): Promise<void> {
     const transaction = (await openWorkspaceJournal()).transaction(
       validatedFrontier ? ["revisions", "frontiers"] : "revisions", "readwrite")
@@ -93,6 +93,15 @@ export abstract class StorageDeltaAccess {
       }
     } else if (row?.revision === revision) store.put({ ...row, ...projection })
     await done
+  }
+
+  protected async rememberRecoveredEngineProjection(row: StoredWorkspaceRevision, snapshot: StoredWorkspaceSnapshot | undefined,
+    admittedBytes: Uint8Array, owner: string, heads: string[]): Promise<void> {
+    // Transport updates could drop the marker. Repair only the exact admitted snapshot at the captured revision.
+    if (row.editorRevision === row.revision || !snapshot || snapshot.ownerPersonId !== owner ||
+        !Array.isArray(snapshot.heads) || snapshot.heads.join() !== heads.join() || !(snapshot.bytes instanceof Uint8Array) ||
+        snapshot.bytes.byteLength !== admittedBytes.byteLength || !admittedBytes.every((byte, index) => byte === snapshot.bytes[index])) return
+    await this.rememberRevisionProjection(row.workspaceId, row.revision, { editorRevision: row.revision }).catch(() => undefined)
   }
 
   /** Capture the baseline without materializing a frontier that may need repair. */
