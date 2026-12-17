@@ -40,8 +40,10 @@ export function createDeviceAccessRefresh(tincanban: ReturnType<typeof useTincan
     registeredDevices.value = root?.identity.personId === owner ? Object.values(root.devices).map(value => structuredClone(value)) : []
     const origins = [...new Set([...configs.value.filter(config => !config.boardAccess), ...identityConfigs.value,
       ...state.preferenceConflicts.value].map(config => config.origin))]
-    const { readPendingRustyOperation } = await import("./pendingRustyOperation")
-    const operations = await Promise.all(origins.map(origin => readPendingRustyOperation(profile, origin)))
+    const operations = await Promise.all(origins.map(async origin => {
+      const { readPendingRustyOperation } = await import("./pendingRustyOperation")
+      return readPendingRustyOperation(profile, origin)
+    }))
     if (!isCurrent(owner, epoch)) return
     state.pendingRustyOperations.value = operations.filter(operation => operation !== undefined)
     pendingDeviceRevocations.value = operations.flatMap(operation => operation?.kind === "device-revocation"

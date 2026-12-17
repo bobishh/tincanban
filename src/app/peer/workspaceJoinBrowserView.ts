@@ -1,5 +1,5 @@
 import { offlineRetryDelay } from "./offlineRetry"
-import { parseInvitation } from "@meta-uber/mesh-pairing"
+import { parseInvitation, type WorkspaceJoinInvitation } from "@meta-uber/mesh-pairing"
 import { userMessage, type DeviceSyncState } from "./deviceSyncState"
 import { record } from "../../diagnostics/telemetry"
 import type { connectWorkspaceJoin as ConnectWorkspaceJoin } from "./workspaceJoinBrowserFlow"
@@ -9,6 +9,28 @@ export function savedWorkspaceInvite(rawInvite: string) {
     const invite = parseInvitation(rawInvite, Number.NEGATIVE_INFINITY)
     if (invite.kind === "workspace-join") return invite
   } catch { return undefined }
+}
+
+export async function showWorkspaceJoinStep(state: DeviceSyncState, invite: WorkspaceJoinInvitation, localIds: string[]) {
+  state.invitationWorkspaces.value = invite.workspaces || [{ id: invite.workspaceId, title: invite.workspaceTitle }]
+  state.invitationWorkspaceTitle.value = state.invitationWorkspaces.value.map(item => item.title).join(", ")
+  if (state.canRenewDevice.value && state.invitationWorkspaces.value.some(item => state.revokedWorkspaceIds.value.includes(item.id))) {
+    state.step.value = "workspace-reconnect-confirm"
+    return
+  }
+  if (state.networkOnline.value) {
+    // A failed shared import stays failed for this tab. Prepare joining and role checks before accepting.
+    const current = state.parsedInvite.value
+    state.step.value = "workspace-guest-preparing"
+    const loaded = await Promise.all([import("./workspaceJoinBrowserFlow"), import("../workspaceAccessLoader")]).catch(() => undefined)
+    if (state.step.value !== "workspace-guest-preparing" || state.parsedInvite.value !== current) return
+    if (!loaded) {
+      state.error.value = "Couldn’t load the invitation. Check your connection and reopen the link."
+      state.step.value = "error"
+      return
+    }
+  }
+  state.step.value = state.invitationWorkspaces.value.some(item => localIds.includes(item.id)) ? "workspace-merge-confirm" : "workspace-guest"
 }
 
 export async function connectWorkspaceJoin(...args: Parameters<typeof ConnectWorkspaceJoin>) {

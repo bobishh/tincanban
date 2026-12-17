@@ -5,6 +5,12 @@ import { populatedBoard } from "./support/detailedBoard"
 
 test.use({ trace: "off" })
 
+type QuietWindow = {
+  quietObserver: PerformanceObserver
+  quietReceive: { stopped: boolean; repeats: number; deliveries: number[]; errors: string[]; paints: number[]; events: number[];
+    version: number; eventDetails: unknown[]; finished: Promise<void> }
+}
+
 test("Given a committed peer snapshot and an unsaved card, when duplicate signed frames arrive during Body typing, then history is not replayed and input stays responsive", async ({ page }, info) => {
   await traceCheckpointReads(page)
   test.setTimeout(120_000)
@@ -26,7 +32,7 @@ test("Given a committed peer snapshot and an unsaved card, when duplicate signed
   await page.evaluate(async () => {
     const app = (await import("/src/test/stateFixture.ts")).useTincanban()
     const packet = (window as unknown as { quietPacket: { id: string; deliver(): Promise<void> } }).quietPacket
-    const state = { stopped: false, repeats: 0, errors: [] as string[], paints: [] as number[], events: [] as number[],
+    const state = { stopped: false, repeats: 0, deliveries: [] as number[], errors: [] as string[], paints: [] as number[], events: [] as number[],
       eventDetails: [] as Array<{ name: string; startTime: number; duration: number; processingStart: number; processingEnd: number }>,
       version: app.docVersion.value, finished: Promise.resolve() }
     const observer = new PerformanceObserver(list => {
@@ -39,33 +45,44 @@ test("Given a committed peer snapshot and an unsaved card, when duplicate signed
       }
     })
     observer.observe({ type: "event", durationThreshold: 16 })
-    document.querySelector('[role="dialog"][aria-label="Item details"]')!.addEventListener("input", () => {
+    const dialog = document.querySelector('[role="dialog"][aria-label="Item details"]')!
+    dialog.addEventListener("input", () => {
       const started = performance.now()
+      state.repeats = state.deliveries.length
       requestAnimationFrame(() => requestAnimationFrame(() => state.paints.push(performance.now() - started)))
     })
-    state.finished = (async () => {
+    const receive = async () => {
       while (!state.stopped) {
         try {
+          const started = performance.now()
           await packet.deliver()
-          state.repeats++
+          state.deliveries.push(performance.now() - started)
         } catch (cause) { state.errors.push(String(cause)); break }
         await new Promise(resolve => setTimeout(resolve, 40))
       }
-    })()
+    }
+    dialog.addEventListener("input", () => { state.finished = receive() }, { once: true })
     Object.assign(window, { quietReceive: state, quietObserver: observer })
   })
-  const text = "Draft stays responsive while identical peer packets arrive."
-  await body.pressSequentially(text, { delay: 25 })
+  // Keep typing at the same rate until six ACKs fall between real input events.
+  let text = ""
+  do {
+    const chunk = text ? " Still typing." : "Draft stays responsive while identical peer packets arrive."
+    await body.pressSequentially(chunk, { delay: 25 })
+    text += chunk
+  } while (await page.evaluate(() => {
+    const { repeats, errors } = (window as unknown as QuietWindow).quietReceive
+    return repeats < 6 && !errors.length
+  }))
   await expect(body).toHaveValue(text)
   const measured = await page.evaluate(async () => {
     const app = (await import("/src/test/stateFixture.ts")).useTincanban()
-    const state = (window as unknown as { quietReceive: { stopped: boolean; repeats: number; errors: string[]; paints: number[]; events: number[];
-      version: number; eventDetails: unknown[]; finished: Promise<void> } }).quietReceive
+    const { quietReceive: state, quietObserver } = window as unknown as QuietWindow
     state.stopped = true
     await state.finished
     await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-    ;(window as unknown as { quietObserver: PerformanceObserver }).quietObserver.disconnect()
-    return { repeats: state.repeats, errors: state.errors, paints: state.paints, events: state.events, eventDetails: state.eventDetails,
+    quietObserver.disconnect()
+    return { repeats: state.repeats, deliveries: state.deliveries, errors: state.errors, paints: state.paints, events: state.events, eventDetails: state.eventDetails,
       unchangedVersion: state.version === app.docVersion.value }
   })
   await session.send("Emulation.setCPUThrottlingRate", { rate: 1 })

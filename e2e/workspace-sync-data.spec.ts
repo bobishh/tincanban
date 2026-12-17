@@ -174,6 +174,7 @@ test("Given no network before accepting, when the connection returns, then the s
     await expect(dialog.getByText("Connected to Job search")).toBeVisible({ timeout: 25_000 })
     await dialog.getByRole("button", { name: "Close", exact: true }).first().click()
     await expect(guest.getByRole("button", { name: "Open Waiting for network — Engineer" })).toBeVisible()
+    await expect(guest.getByRole("button", { name: /Add lead to/ }).first()).toBeEnabled()
     await expect(guest).toHaveURL(url => url.pathname === stableBoardPath)
   } finally {
     await context.close()
@@ -239,7 +240,7 @@ test("Given a storage failure on the receiving device, when joining, then it sho
     await expect(dialog.getByRole("button", { name: "Accept and join" })).toBeVisible()
     await dialog.getByRole("button", { name: "Accept and join" }).click()
     await expect(dialog.getByRole("status")).toHaveText("Waiting for owner approval, then receiving workspaces… Keep both devices open.")
-    await guest.evaluate(() => { (window as any).__TINCANBAN_INJECT_STORAGE_FAILURE__ = true })
+    await guest.evaluate(() => { Object.assign(window, { __TINCANBAN_INJECT_STORAGE_FAILURE__: true }) })
     await page.getByLabel("Participant role").selectOption("editor")
     await page.getByRole("button", { name: "Approve access" }).click()
     await expect(dialog.getByRole("alert")).toContainText(/Storage failure/i, { timeout: 25_000 })

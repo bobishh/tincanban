@@ -1,6 +1,8 @@
 import { shallowRef, type Ref } from "vue"
 import type { BlobDescriptor } from "@meta-uber/mesh-blob"
 import type { useTincanban } from "../../state"
+import { readLocal } from "../../localDb"
+import { privateReplicaStateStorageKey } from "./privateReplicaBinding"
 import { canonicalizeJson } from "../../domain/identity"
 import type { BlindReplicaConfig, IdentityReplicaConfig, PrivateReplicaConfig } from "../../product-replica"
 import type { PrivateReplicaConflictSummary } from "./privateReplicaRepository"
@@ -44,13 +46,16 @@ export function createPrivateReplicaRuntime(app: ReturnType<typeof useTincanban>
   }
   async function reload(owner: string, epoch: number) {
     const knownOrigins = new Set([...state.configs.value, ...state.identityConfigs.value, ...(state.preferenceConflicts?.value ?? [])].map(value => value.origin))
+    const raw = await readLocal(privateReplicaStateStorageKey(owner))
+    if (raw === null && !knownOrigins.size) return
     const module = await import("./privateReplicaFactory")
     const conflicts = shallowRef<PrivateReplicaConflictSummary[]>([])
-    await module.reloadPrivateReplicas(owner, { ...state, preferenceConflicts: conflicts }, replicas, () => current(owner, epoch))
+    await module.reloadPrivateReplicas(owner, raw, { ...state, preferenceConflicts: conflicts }, replicas, () => current(owner, epoch))
     if (!current(owner, epoch) || !state.preferenceConflicts) return
     const profile = app.getCurrentProfile()
     if (!profile || profile.identity.personId !== owner) return
     for (const value of [...state.configs.value, ...state.identityConfigs.value, ...conflicts.value]) knownOrigins.add(value.origin)
+    if (!knownOrigins.size) { state.preferenceConflicts.value = []; return }
     const { readPendingRustyCredentialConflict } = await import("./replicaCredentialConflictWorkflow")
     const pending: PrivateReplicaConflictSummary[] = []
     for (const origin of knownOrigins) {

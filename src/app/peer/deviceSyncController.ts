@@ -4,7 +4,7 @@ import { parseInvitation, type ScopedInvitation } from "@meta-uber/mesh-pairing"
 import { irohTransport } from "./irohTransport"
 import { deriveTranscriptAuthCode } from "./invitations"
 import { bootstrapIdentity, type LocalProfile } from "../../domain/identity"
-import { canReconnectDevice, reconnectWorkspaceDevice, showWorkspaceJoinStep } from "./deviceReconnection"
+import { canReconnectDevice, reconnectWorkspaceDevice } from "./deviceReconnection"
 import type { SyncNode, SyncTransport } from "./transport"
 import type { WorkspaceSyncStore } from "./workspaceSyncStore"
 import { workspaceSessionActions, type LiveWorkspaceSync } from "./workspaceSetLive"
@@ -15,7 +15,7 @@ import { WorkspaceAdmissionFailure } from "../../runtime/workspaceAdmissionFailu
 import type { WorkspaceHostContext } from "./deviceSyncHost"
 import { createKeeperOperations } from "../keeper/keeperOperations"
 import type { KeeperDiscovery } from "../keeper/keeperDiscovery"
-import { connectWorkspaceJoin, isWorkspacePairingLocation, reportWorkspaceJoinFailure, savedWorkspaceInvite } from "./workspaceJoinBrowserView"
+import { connectWorkspaceJoin, isWorkspacePairingLocation, reportWorkspaceJoinFailure, savedWorkspaceInvite, showWorkspaceJoinStep } from "./workspaceJoinBrowserView"
 import { clearPairingLocation, copyInviteLink } from "./deviceSyncInviteView"
 import { meshTrace } from "../../diagnostics/meshTrace"
 import { createDeviceSyncJoinApproval } from "./deviceSyncJoinApproval"
@@ -401,8 +401,7 @@ export class DeviceSyncController {
       return
     }
     if (invite.kind !== "workspace-join") return
-    await showWorkspaceJoinStep(this.state, invite, this.availableWorkspaces.value.map(workspace => workspace.id),
-      async () => this.state.revokedWorkspaceIds.value)
+    await showWorkspaceJoinStep(this.state, invite, this.availableWorkspaces.value.map(workspace => workspace.id))
   }
 
   private async waitToReconnect(milliseconds: number) {

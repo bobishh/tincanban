@@ -5,7 +5,7 @@ import { parsePrivateReplicaConfig } from "./blindReplicaConfig"
 import type { PrivateReplicaConfig } from "../../product-replica/config"
 import { assertReplicaState,type ReplicaState } from "@meta-uber/mesh-replication/replica-engine"
 import { blindBytesLength,type BlindObject } from "@meta-uber/mesh-replication/rusty-replica"
-import { privateReplicaBinding } from "./privateReplicaBinding"
+import { privateReplicaBinding, privateReplicaStateStorageKey as stateKey } from "./privateReplicaBinding"
 import { replicaCredentialOriginCondition } from "./replicaCredentialFreezeState"
 import {
 effectivePrivateReplicaConfigs,emptyPrivateReplicaState,
@@ -13,7 +13,7 @@ parsePrivateReplicaWire,
 type PrivateReplicaState,type PrivateReplicaWire
 } from "./privateReplicaPreferences"
 
-export const stateKey = (owner: string) => `tincanban.private-replica-state.v2.${owner}`
+export { stateKey }
 export const scopeKey = (value: { origin: string; scopeId: string }) => `${value.origin}/${value.scopeId}`
 
 export function isPlainRecord(value: unknown): value is Record<string, unknown> {

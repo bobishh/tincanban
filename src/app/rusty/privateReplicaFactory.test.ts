@@ -3,11 +3,11 @@ import { beforeEach, expect, test, vi } from "vitest"
 import type { BlindReplicaConfig } from "../../product-replica/config"
 
 const mocks = vi.hoisted(() => ({
-  provision: vi.fn(async () => ({})), pending: vi.fn(), create: vi.fn(), resume: vi.fn(), configurations: vi.fn(), conflicts: vi.fn(),
+  provision: vi.fn(async () => ({})), pending: vi.fn(), create: vi.fn(), resume: vi.fn(), inventory: vi.fn(),
 }))
 
 vi.mock("./privateReplicaRepository", () => ({ privateReplicaBinding: () => "fixture-binding",
-  getPrivateReplicaConfigurations: mocks.configurations, getPrivateReplicaConflictSummaries: mocks.conflicts }))
+  parsePrivateReplicaInventory: mocks.inventory }))
 vi.mock("./provisionIdentityReplicas", () => ({ provisionIdentityReplicas: mocks.provision }))
 
 const config: BlindReplicaConfig = {
@@ -29,12 +29,11 @@ test("Given a forgotten local board, when Rusty connections reload, then omit it
     workspaces: { [config.workspaceId]: { forgotten: true } } } as never)
   const other = { ...config, workspaceId: "retained-board" }
   const identity = { ...config, purpose: "identity" }
-  mocks.configurations.mockResolvedValue([config, other, identity])
-  mocks.conflicts.mockResolvedValue([])
+  mocks.inventory.mockReturnValue({ configurations: [config, other, identity], conflicts: [] })
   const state = { configs: ref([]), identityConfigs: ref([]), statuses: ref({}), profileSetupErrors: ref({}) }
   try {
     const { reloadPrivateReplicas } = await import("./privateReplicaFactory")
-    await reloadPrivateReplicas("owner", state, new Map(), () => true)
+    await reloadPrivateReplicas("owner", "snapshot", state, new Map(), () => true)
     expect(state.configs.value).toEqual([other])
     expect(state.identityConfigs.value).toEqual([identity])
   } finally { root.mockRestore() }

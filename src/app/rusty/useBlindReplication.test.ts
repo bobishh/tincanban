@@ -10,7 +10,8 @@ import type { ReadAttachmentSource } from "./attachmentReplicationTypes"
 import type { BlobDescriptor } from "@meta-uber/mesh-blob"
 import { bootstrapIdentity, resetIdentityStorageForTest, type LocalProfile } from "../../domain/identity"
 import type { BlindReplicaConfig, IdentityReplicaConfig } from "../../product-replica/config"
-import { getReplicaConfigurations, setReplicaPreference } from "./privateReplicaRepository"
+import { readLocal } from "../../localDb"
+import { getReplicaConfigurations, setReplicaPreference, privateReplicaStateStorageKey } from "./privateReplicaRepository"
 import { identityDevicePreferencesChanged } from "../identity/identityDevicePreferenceEvents"
 import { visibleReplicationPollMs } from "./privateReplicationTriggers"
 import { replicaKey, replicaStatus } from "./replicationHealth"
@@ -279,6 +280,19 @@ async function fixture() {
   return { profile, personId, identity, workspace, current, version, localChanges, activeWorkspace,
     activeDocument, start: () => useBlindReplication(app) }
 }
+
+it("Given a new Identity with no Rusty storage, when showing local devices, then keep the private catalog absent", async () => {
+  const f = await fixture()
+  const key = privateReplicaStateStorageKey(f.personId)
+  expect(await readLocal(key)).toBeNull()
+  const controller = f.start()
+  try {
+    await vi.dynamicImportSettled()
+    await vi.waitFor(() => expect(controller.currentDeviceId.value).toBe(f.profile.device.deviceId))
+    expect(await readLocal(key)).toBeNull()
+    expect(runtime.workspaceSync).not.toHaveBeenCalled()
+  } finally { controller.dispose() }
+})
 
 it("Given the selected board is checking Rusty, when the SDK mirror confirms, then its freshness changes from checking to checked", async () => {
   const f = await fixture()

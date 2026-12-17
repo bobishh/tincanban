@@ -7,7 +7,7 @@ import { toRaw, type Ref } from "vue"
 import type { useTincanban } from "../../state"
 import type { BlindReplicaConfig, IdentityReplicaConfig, PrivateReplicaConfig } from "../../product-replica"
 import { replicaKey, type ReplicaHealth } from "./replicationHealth"
-import { getPrivateReplicaConfigurations, getPrivateReplicaConflictSummaries, type PrivateReplicaConflictSummary } from "./privateReplicaRepository"
+import { parsePrivateReplicaInventory, type PrivateReplicaConflictSummary } from "./privateReplicaRepository"
 import { provisionIdentityReplicas } from "./provisionIdentityReplicas"
 import type { AttachmentCoverageStatus } from "./attachmentReplicationTypes"
 import { defaultStorage } from "../../storage"
@@ -36,11 +36,11 @@ export async function provisionPrivateReplicas(app: ReturnType<typeof useTincanb
   return Object.entries(errors).map(([origin, reason]) => `Profile (${new URL(origin).host}): ${reason}`)
 }
 
-export async function reloadPrivateReplicas(owner: string, state: State, cache: PrivateReplicaCache, isCurrent: () => boolean): Promise<void> {
+export async function reloadPrivateReplicas(owner: string, raw: string | null, state: State, cache: PrivateReplicaCache, isCurrent: () => boolean): Promise<void> {
   const root = await defaultStorage.loadPersonalRootForIdentity(owner)
-  const saved = (await getPrivateReplicaConfigurations(owner)).filter(config => config.purpose === "identity" ||
+  const { configurations, conflicts } = parsePrivateReplicaInventory(owner, raw)
+  const saved = configurations.filter(config => config.purpose === "identity" ||
     root?.identity.personId !== owner || !root.workspaces[config.workspaceId]?.forgotten)
-  const conflicts = await getPrivateReplicaConflictSummaries(owner)
   if (!isCurrent()) return
   const previous = new Map([...state.configs.value, ...state.identityConfigs.value].map(config =>
     [replicaKey(config), privateReplicaOperationKey(owner, null, config)]))

@@ -1,6 +1,8 @@
 import { canonicalizeJson } from "../../domain/identity"
 import type { PrivateReplicaConfig } from "../../product-replica/config"
 
+export const privateReplicaStateStorageKey = (owner: string) => `tincanban.private-replica-state.v2.${owner}`
+
 /** Match installed access while ignoring replica progress. */
 export function privateReplicaConfigurationKey(config: PrivateReplicaConfig): string {
   const { cursor, lastUploaded, ...credentials } = config

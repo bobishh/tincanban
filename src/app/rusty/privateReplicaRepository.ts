@@ -34,7 +34,17 @@ export async function exportPrivateReplicaState(owner: string) { return portable
 export async function getReplicaPreferenceConflicts(owner: string) { return replicaPreferenceConflicts(await read(owner)) }
 export type PrivateReplicaConflictSummary = { origin: string; scopeId: string; workspaceIds: string[]; identityState: boolean }
 export async function getPrivateReplicaConflictSummaries(owner: string): Promise<PrivateReplicaConflictSummary[]> {
-  const state = await read(owner)
+  return conflictSummaries(await read(owner))
+}
+
+/** Resolve connections and conflicts from the same local snapshot, without creating a catalog. */
+export function parsePrivateReplicaInventory(owner: string, raw: string | null) {
+  if (raw === null) return { configurations: [], conflicts: [] }
+  const state = parseState(raw, owner)
+  return { configurations: effectivePrivateReplicaConfigs(state), conflicts: conflictSummaries(state) }
+}
+
+function conflictSummaries(state: PrivateReplicaState): PrivateReplicaConflictSummary[] {
   const conflicts = new Set(replicaPreferenceConflicts(state).map(scopeKey))
   return state.entries.filter(entry => conflicts.has(scopeKey(entry))).map(entry => ({ origin: entry.origin, scopeId: entry.scopeId,
     workspaceIds: [...new Set(entry.operations.flatMap(operation => operation.config && operation.config.purpose !== "identity"

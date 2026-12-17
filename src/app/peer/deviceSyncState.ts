@@ -11,7 +11,7 @@ export type SyncStep =
   | "enroll-host-preparing" | "enroll-host-pending" | "enroll-host-done" | "enroll-syncing"
   | "workspace-host-select" | "workspace-host" | "enroll-guest"
   | "enroll-guest-waiting" | "enroll-guest-done" | "workspace-guest"
-  | "workspace-reconnect-confirm" | "workspace-merge-confirm" | "workspace-reconnecting" | "workspace-guest-waiting"
+  | "workspace-reconnect-confirm" | "workspace-merge-confirm" | "workspace-reconnecting" | "workspace-guest-preparing" | "workspace-guest-waiting"
   | "workspace-guest-done" | "owner-reconnect-preparing" | "owner-reconnect-host"
   | "owner-reconnect-connecting" | "owner-reconnect-authorize" | "owner-reconnect-review"
   | "owner-reconnect-committing" | "owner-reconnect-done" | "synced" | "error"
@@ -68,7 +68,7 @@ export function createDeviceSyncState() {
     if (["enroll-guest", "enroll-guest-waiting", "enroll-guest-done"].includes(step.value)) return "Add your device"
     if (step.value === "workspace-reconnect-confirm") return "Reconnect device"
     if (step.value === "workspace-merge-confirm") return "Merge local copy?"
-    if (["workspace-guest", "workspace-guest-waiting", "workspace-guest-done"].includes(step.value)) return "Join workspace"
+    if (["workspace-guest", "workspace-guest-preparing", "workspace-guest-waiting", "workspace-guest-done"].includes(step.value)) return "Join workspace"
     if (["owner-reconnect-preparing", "owner-reconnect-host"].includes(step.value)) return "Connect owner device"
     if (["owner-reconnect-connecting", "owner-reconnect-authorize", "owner-reconnect-review",
       "owner-reconnect-committing", "owner-reconnect-done"].includes(step.value)) return "Sync your existing board"

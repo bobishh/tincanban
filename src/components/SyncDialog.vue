@@ -439,6 +439,9 @@ function reviewRejectedSource(trigger: EventTarget | null) {
       </template>
 
       <!-- Step 8: Workspace guest join -->
+      <template v-else-if="step === 'workspace-guest-preparing'">
+        <p class="dialog-copy" role="status">Preparing invitation to {{ invitationWorkspaceTitle || "Workspace" }}…</p>
+      </template>
       <template v-else-if="step === 'workspace-guest'">
         <p class="dialog-copy">You have been invited to join {{ invitationWorkspaceTitle || "Workspace" }}</p>
         <ul v-if="guestWorkspaces.length > 1" class="guest-workspace-list">
