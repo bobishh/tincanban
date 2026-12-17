@@ -1,3 +1,4 @@
+import { observeMirrorReceipts } from "./support/mirrorReceipts"
 import { expect, test, type BrowserContext, type Page } from "./support/coverage"
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises"
 import { createServer } from "node:net"
@@ -161,7 +162,7 @@ test("Given an archived owner-approved workspace, when an owner delta reaches Wo
     await settings.getByRole("button", { name: /^(Close|Dismiss)$/, exact: true }).click()
     const { scopeId } = activation.blind as { scopeId: string }
     const uploaded = new Set<string>()
-    const readMirrorWrites = await observeWorkspaceMirrorWrites(page)
+    const readMirrorWrites = await observeMirrorReceipts(page, scopeId)
     page.on("response", response => {
       const request = response.request()
       if (response.ok() && request.method() === "PUT" && new URL(request.url()).pathname.startsWith(`/v2/scopes/${scopeId}/objects/`)) {
@@ -213,34 +214,6 @@ test("Given an archived owner-approved workspace, when an owner delta reaches Wo
     await expect(page.getByRole("button", { name: "Open Nacre Light Integration GmbH — Principal Systems Engineer", exact: true })).toBeVisible()
   })
 })
-
-async function observeWorkspaceMirrorWrites(page: Page) {
-  type MirrorWrite = { nonce: string; changeHashes: string[] }
-  await page.evaluate(() => {
-    const writes: MirrorWrite[] = []
-    Object.defineProperty(window, "workspaceMirrorWrites", { value: writes })
-    const send = Worker.prototype.postMessage
-    Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
-      const { id, request } = message as { id?: number; request?: { kind?: string; action?: string } }
-      if (request?.kind === "workspace-engine" && request.action && JSON.parse(request.action).event?.type === "tickMirror") {
-        const receive = (reply: MessageEvent<{ id: number; result?: string }>) => {
-          if (reply.data.id !== id) return
-          this.removeEventListener("message", receive)
-          if (typeof reply.data.result !== "string") return
-          const result = JSON.parse(reply.data.result) as { effects: Array<{ type: string; object?: { nonce: string }; changeHashes?: string[] }> }
-          for (const effect of result.effects) {
-            if (effect.type === "putObject" && effect.object && effect.changeHashes) {
-              writes.push({ nonce: effect.object.nonce, changeHashes: effect.changeHashes })
-            }
-          }
-        }
-        this.addEventListener("message", receive)
-      }
-      return Reflect.apply(send, this, [message, ...args])
-    }
-  })
-  return () => page.evaluate(() => (window as Window & { workspaceMirrorWrites: MirrorWrite[] }).workspaceMirrorWrites)
-}
 
 type ApprovedWorkspace = { page: Page; context: BrowserContext; workerOrigin: string; rustyDirectory: string;
   workspace: WorkspaceSeed; activation: Record<string, unknown> }
@@ -360,7 +333,7 @@ async function approveAutomationFromUi(page: Page, workerIdentity: Record<string
   // Management UI is covered by the independent lifecycle scenario below. This scenario covers intake and mail semantics.
   return page.evaluate(async identity => {
     const { useTincanban } = await import("/src/test/stateFixture.ts")
-    const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
+    const { getReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
     const { exportApprovedAutomation } = await import("/src/app/automationActivation.ts")
     const workspace = useTincanban()
     const personId = workspace.getCurrentProfile()!.identity.personId

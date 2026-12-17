@@ -1,10 +1,11 @@
 id: history-archive-requires-worker
 valid:
-  - 'const worker = new Worker(new URL("./peerHistoryArchiveWorker.ts", import.meta.url), { type: "module" })'
-  - await runHistoryArchive(request)
+  - 'import { archivePeerHistoryInWorker } from "./peerHistoryArchiveClient"'
+  - await archivePeerHistoryInWorker(request)
   - const label = "writePeerHistoryProposal"
   - 'type NativeHistory = { captureOriginals: (...args: unknown[]) => object }'
 invalid:
+  - prepareWorkspaceArchive(config, checkpoint, request, sink, guard, now)
   - WasmTincanbanAdmission.prepareWorkspaceHistory(source, signer)
   - WasmTincanbanAdmission.prepareWorkspaceHistoryFromBasis(source, signer, basis)
   - await capture.writePeerHistoryProposal(rebase, scope, sink, guard)

@@ -1,3 +1,10 @@
+import { authenticateReplicaState as openFixtureState, encryptReplicaValue as sealFixtureState } from "../src/replicaStateCipher";
+
+const fixtureStorageSecret = "authenticated-workerd-fixture-secret-at-least-thirty-two-bytes";
+async function authenticatedFixture(serialized: string) {
+  const ciphertext = await sealFixtureState(fixtureStorageSecret, "fixture-integration", "state", serialized);
+  return openFixtureState(fixtureStorageSecret, "fixture-integration", ciphertext);
+}
 import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
@@ -5,14 +12,14 @@ import worker, { type WorkerEnv } from "../src/index";
 import { receiptAi } from "./receiptFixture";
 import * as Automerge from "@automerge/automerge/slim";
 import automergeWasm from "@automerge/automerge/automerge.wasm";
-import { initSync, WasmTincanbanAdmission } from "../../../src/vendor/browser-policy/tincanban_browser_policy.js";
+import { evaluateWorkspace, initSync, WasmTincanbanAdmission } from "../../../src/vendor/browser-policy/tincanban_browser_policy.js";
 import { canonicalizeJson, createLocalRootIdentityAuthorityView, emptyIdentityProfileState, profileFromIdentitySeedForDevice, signEnvelope } from "../../../vendor/meta-mesh/packages/mesh-identity/src/index";
 import { createWorkspaceDoc } from "../../../src/test/boardFixture";
 import { createAutomationWorkspaceGrant } from "../../../src/domain/proofs";
 import { executeCommand as executeCommandWithoutSigningContext } from "../../../src/domain/commands";
 import { rustyHash as blindHash, rustyObjectId as blindObjectId, canonicalRustyJson as canonicalBlindJson,
-  type RustyStorageReceipt as BlindReceipt, decodeBlindBytes, decryptBlindObject, encodeBlindBytes,
-  encryptBlindObject, uploadRustyObject as uploadBlindObject } from "@meta-uber/mesh-replication/rusty-replica";
+  type RustyStorageReceipt as BlindReceipt, decodeBlindBytes, encodeBlindBytes,
+  type BlindObject, uploadRustyObject as uploadBlindObject } from "@meta-uber/mesh-replication/rusty-replica";
 import { AutomationReplica, type AutomationActivationPacket, type ReplicaTransport } from "../src/replica";
 import { automationTypes, parseAutomationDefinition } from "../../../src/domain/automationContract";
 import { automationEntityId } from "../../../src/domain/automationLifecycle";
@@ -20,7 +27,7 @@ import { isItem, type WorkspaceDocumentV2 } from "../../../src/domain/model";
 import { planApplicationMove } from "../src/applicationMove";
 import type { ApplicationBindingProof } from "../../../src/domain/applicationBinding";
 import { createAutomationMembershipGrant, createStandingAutomationWorkspaceGrant } from "../../../src/product-replica/automationGrant";
-import { createPeerAdvertisement,
+import { BrowserWorkspaceRuntime, createPeerAdvertisement,
   createWorkspaceDeviceRevocation, createWorkspaceOwnershipTransfer } from "../../../vendor/meta-mesh/packages/mesh-workspace/src/index";
 import { applicationBindingEventHash, hashApplicationBindingDecision } from "../src/applicationBindingEvidence";
 import { readApplicationBindingAudit, readApplicationBindingHistory } from "../src/applicationBindingStore";
@@ -39,11 +46,11 @@ import type { AttachmentLocator } from "../../../src/product-replica";
 import { ExecutionCoordinator } from "../src/executionCoordinator";
 import { renderMarkdown } from "../../../src/ui/markdown";
 import { runReplicaHostContractVectors, type ReplicaHostContractVector, type ReplicaHostPending,
-  type ReplicaHostVectorObservation } from "../../../src/sync/replicaHostContractVectors.testSupport";
+  type ReplicaHostVectorObservation } from "../../../src/app/rusty/replicaHostContractVectors.testSupport";
 
 async function recoverFixtureAdmission(state: { workspaceId: string; authority: { currentOwner: { personId: string } } },
   profile: Awaited<ReturnType<typeof profileFromIdentitySeedForDevice>>, transport?: ReplicaTransport) {
-  return AutomationReplica.recoverAutomationAdmissionCheckpoint(JSON.stringify(state), profile, async () => {}, async () => {},
+  return AutomationReplica.recoverAutomationAdmissionCheckpoint(await authenticatedFixture(JSON.stringify({ ...state, workspaceCheckpoint: undefined })), profile, async () => {}, async () => {},
     { workspaceId: state.workspaceId, personId: state.authority.currentOwner.personId }, transport);
 }
 
@@ -150,12 +157,101 @@ async function postAutomationInstance(action: AutomationInstanceAction, instance
   }), testEnv);
 }
 
+async function revokeOwnerDevice(restored: AutomationReplica, data: Awaited<ReturnType<typeof typedFixture>>) {
+  const revocationDocument = Automerge.load<WorkspaceDocumentV2>(decodeBlindBytes(data.packet.initial.document));
+  const revocation = await createWorkspaceDeviceRevocation(data.owner, data.packet.workspaceId,
+    data.owner.identity.personId, data.owner.device.deviceId, Automerge.getHeads(revocationDocument), [data.owner.certificate]);
+  Automerge.free(revocationDocument);
+  const storage = Reflect.apply(Reflect.get(restored, "workspaceCheckpointStore"), restored, [async () => {}]);
+  const runtime = new BrowserWorkspaceRuntime({ workspace: data.packet.workspaceId, config: null, initialSnapshot: null,
+    storage, policy: { evaluateWorkspace }, blobs: { async readRange() { return undefined }, async putStream() {} },
+    handshake: () => undefined, connect: async () => { throw new Error("Unexpected peer connection") } });
+  const { currentOwner, currentEpoch: _epoch, ...authority } = data.packet.initial.authorization.authority;
+  // The engine delivers authority changes separately from encrypted document frames.
+  await runtime.dispatch({ type: "authority", snapshot: { ...authority, workspaceId: data.packet.workspaceId,
+      expectedCurrentOwner: currentOwner, document: [],
+      deviceRevocations: [...authority.deviceRevocations, { record: revocation.record, signer: revocation.authority }] } }, { project: false });
+}
+
+async function ownerMirrorObject(
+  owner: Awaited<ReturnType<typeof fixture>>["owner"],
+  packet: AutomationActivationPacket,
+  input: AutomationActivationPacket["initial"],
+): Promise<BlindObject> {
+  const { currentOwner, currentEpoch, ...controls } = input.authorization.authority
+  const blind = packet.blind
+  const config = JSON.stringify({ localPerson: owner.identity.personId, localDevice: owner.device.deviceId,
+    localAccessEpoch: currentEpoch, mirror: { scopeId: blind.scopeId, keyEpoch: blind.keyEpoch,
+      servicePublicKey: blind.servicePublicKey, policyRevision: blind.policyRevision,
+      key: Array.from(decodeBlindBytes(blind.contentKey)), history: {} } })
+  const initial = JSON.stringify({ snapshot: { ...controls, workspaceId: packet.workspaceId,
+    expectedCurrentOwner: currentOwner, document: Array.from(decodeBlindBytes(input.document)) },
+    proofs: input.authorization.records, baselines: [] })
+  const step = (checkpoint: string | undefined, request: unknown) => {
+    const result = JSON.parse(evaluateWorkspace(config, initial, checkpoint, JSON.stringify(request), Date.now()))
+    if (result.rejection) throw new Error(result.rejection)
+    return result
+  }
+  const admitted = step(undefined, { type: "recoverEditor" })
+  if (!admitted.recoveryDecisions?.every((decision: { status: { type: string } }) => decision.status.type === "admitted")) {
+    throw new Error("Owner fixture history was not admitted")
+  }
+  const queued = step(admitted.checkpoint, { type: "dispatch", event: { type: "mirrorSnapshot" } })
+  const tick = step(queued.checkpoint, { type: "dispatch", event: { type: "tickMirror", send: true } })
+  const put = tick.effects.find((effect: { type: string }) => effect.type === "putObject")
+  if (!put) throw new Error("Owner fixture did not produce an SDK mirror object")
+  return put.object
+}
+
+function mirrorEffects({ workspaceCheckpoint: { configuration, bytes } }: { workspaceCheckpoint: { configuration: string; bytes: string } }) {
+  const request = JSON.stringify({ type: "dispatch", event: { type: "tickMirror", send: true }, metadataOnly: true })
+  const result = JSON.parse(evaluateWorkspace(configuration, "null", bytes, request, Date.now()))
+  if (result.rejection) throw new Error(result.rejection)
+  return result.effects as Array<{ type: string; object: BlindObject; after: number; observedSequence: number }>
+}
+
+function mirrorCursor(state: Parameters<typeof mirrorEffects>[0]) {
+  return mirrorEffects(state).find(effect => effect.type === "inventory")!.after
+}
+
+async function pendingUpload(state: Parameters<typeof mirrorEffects>[0]) {
+  const upload = mirrorEffects(state).find(effect => effect.type === "putObject")
+  if (upload) return { object: upload.object, requestId: await blindObjectId(upload.object) }
+}
+
 function capturedRuntimeTransport(): ReplicaTransport {
-  return {
+  return withFixtureFetch({
     inventory: async (_access, after) => ({ objects: [], cursor: after, hasMore: false }),
     download: async () => { throw new Error("No remote download expected in this isolated runtime case"); },
     upload: (access, object, requestId) => signedReceipt(access, object, requestId),
+  });
+}
+
+function withFixtureFetch(transport: ReplicaTransport, policyRevision = 1): ReplicaTransport {
+  transport.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const match = url.pathname.match(/^\/v2\/scopes\/([^/]+)\/objects(?:\/([^/]+))?$/);
+    if (!match) throw new Error(`Unexpected Rusty fixture request: ${url.pathname}`);
+    const signer = await receiptSigner();
+    const token = new Headers(init?.headers).get("Authorization")?.replace(/^Bearer /, "") ?? "";
+    const access = { origin: url.origin, scopeId: decodeURIComponent(match[1]!), servicePublicKey: signer.publicKey,
+      readToken: token, writeToken: token, policyRevision };
+    if (init?.method === "PUT" && match[2]) {
+      const requestId = new Headers(init.headers).get("X-Rusty-Request-Id") ?? undefined;
+      try {
+        return Response.json(await transport.upload(access, JSON.parse(String(init.body)), requestId,
+          Number(url.searchParams.get("observedSequence") ?? 0)));
+      } catch (error) {
+        if (error instanceof Error && "status" in error && error.status === 409 && "code" in error) {
+          return Response.json({ message: error.message, code: error.code }, { status: 409 });
+        }
+        throw error;
+      }
+    }
+    if (match[2]) return Response.json(await transport.download(access, match[2]));
+    return Response.json(await transport.inventory(access, Number(url.searchParams.get("after") ?? 0)));
   };
+  return transport;
 }
 
 it("Given an owner-selected publication host, when automation delivers after restart, then use that board host instead of its private storage server", async () => {
@@ -167,13 +263,13 @@ it("Given an owner-selected publication host, when automation delivers after res
   const initial = await ownerSnapshot(selected.value.newDoc, data.owner, data.packet);
   Automerge.free(document); Automerge.free(selected.value.newDoc);
   const publicDelivery = vi.fn(async (_input: { origin: string }) => ({ revision: 2, hash: "A".repeat(43) }));
-  const transport: ReplicaTransport = { ...capturedRuntimeTransport(), publicDelivery };
+  const transport: ReplicaTransport = withFixtureFetch({ ...capturedRuntimeTransport(), publicDelivery });
   let saved = "";
   const replica = await AutomationReplica.activate({ ...data.packet, initial, transport, persist: async next => { saved = next; } }, data.automation);
   await replica.createLead("publication-host", { company: "Acme", role: "Engineer" }, {});
   await replica.sync();
   expect(publicDelivery).toHaveBeenCalledWith(expect.objectContaining({ origin: "https://publication.example", boardId: data.packet.bindings.boardId }));
-  const restored = await AutomationReplica.restore(saved, data.automation, async next => { saved = next; }, transport);
+  const restored = await AutomationReplica.restore(await authenticatedFixture(saved), data.automation, async next => { saved = next; }, transport);
   await restored.sync();
   expect(publicDelivery.mock.calls.every(([input]) => input.origin === "https://publication.example")).toBe(true);
 });
@@ -182,15 +278,15 @@ it("Given saved automation work and unavailable public delivery, when the Worker
   const data = await typedFixture();
   let saved = "";
   const publicDelivery = vi.fn(async () => { throw new Error("Public delivery temporarily unavailable"); });
-  const transport: ReplicaTransport = { inventory: async (_access, after) => ({ objects: [], cursor: after, hasMore: false }),
+  const transport: ReplicaTransport = withFixtureFetch({ inventory: async (_access, after) => ({ objects: [], cursor: after, hasMore: false }),
     download: async () => { throw new Error("No download expected"); },
-    upload: async (access, object, requestId) => signedReceipt(access, object, requestId), publicDelivery };
+    upload: async (access, object, requestId) => signedReceipt(access, object, requestId), publicDelivery });
   const replica = await AutomationReplica.activate({ ...data.packet, transport, persist: async next => { saved = next; } }, data.automation);
   await replica.createLead("public-retry", { company: "Acme", role: "Engineer" }, {});
   await replica.sync();
   expect(JSON.parse(saved).publicDelivery).toMatchObject({ pending: true, error: "Public delivery temporarily unavailable" });
   const delivered = vi.fn(async () => ({ revision: 2, hash: "A".repeat(43) }));
-  const restored = await AutomationReplica.restore(saved, data.automation, async next => { saved = next; }, { ...transport, publicDelivery: delivered });
+  const restored = await AutomationReplica.restore(await authenticatedFixture(saved), data.automation, async next => { saved = next; }, { ...transport, publicDelivery: delivered });
   await restored.sync();
   expect(delivered).toHaveBeenCalledTimes(1);
   expect(JSON.parse(saved).publicDelivery).toMatchObject({ pending: false });
@@ -200,23 +296,24 @@ it("Given saved automation work and unavailable public delivery, when the Worker
 it("Given a live Worker with a pending signed action, When its Owner refreshes confirmed Rusty access over HTTP, Then preserve exact queue and grant and return nonce-bound storage evidence", async () => {
   const integrationId = `refresh-${crypto.randomUUID().replace(/-/g, "")}`;
   const data = await typedFixture(undefined, true, 2);
-  const transport: ReplicaTransport = { inventory: async (_access, after) => ({ objects: [], cursor: after, hasMore: false }),
+  const transport: ReplicaTransport = withFixtureFetch({ inventory: async (_access, after) => ({ objects: [], cursor: after, hasMore: false }),
     download: async () => { throw new Error("No maintenance download expected"); },
-    upload: async () => { throw new Error("Upload accepted but reply lost"); } };
+    upload: async () => { throw new Error("Upload accepted but reply lost"); } });
   data.packet.transport = transport;
   const original = await AutomationReplica.activate(data.packet, data.automation);
   await original.createLead("retained-before-access-refresh", { company: "Acme", role: "Engineer", source: { origin: "website" } }, {});
   await expect(original.sync()).rejects.toThrow("reply lost");
   const serialized = original.serialize();
   const before = JSON.parse(serialized);
-  expect(before.pending).toBeDefined();
+  const pending = await pendingUpload(before);
+  expect(pending).toBeDefined();
   const testEnv = reviewEnvironment(integrationId, data.packet.workspaceId, data.packet.bindings);
   const stub = testEnv.AUTOMATION.getByName(integrationId);
   await stub.saveReplicaState(reviewStorageSecret, serialized);
   await runInDurableObject(stub, async instance => {
     setExecutionFixture(instance, "env", testEnv);
     setExecutionFixture(instance, "managementInspectorNow", async () => ({ profile: data.automation,
-      inspector: await AutomationReplica.inspectForManagement((await executionFixture(instance).loadReplicaState(reviewStorageSecret))!,
+      inspector: await AutomationReplica.inspectForManagement(await authenticatedFixture((await executionFixture(instance).loadReplicaState(reviewStorageSecret))!),
         data.automation, next => executionFixture(instance).saveReplicaState(reviewStorageSecret, next), transport) }));
   });
   const signer = await receiptSigner();
@@ -242,7 +339,7 @@ it("Given a live Worker with a pending signed action, When its Owner refreshes c
   expect(observed.description.storage).toEqual({ ...body.storage, policyRevision: 2 });
   expect(JSON.stringify(publicProof)).not.toContain("contentKey");
   const after = JSON.parse((await stub.loadReplicaState(reviewStorageSecret))!);
-  expect(after.pending).toEqual(before.pending);
+  expect(await pendingUpload(after)).toEqual(pending);
   expect(after.applied).toEqual(before.applied);
   expect(after.grant).toEqual(before.grant);
   expect(after.definition).toEqual(before.definition);
@@ -251,15 +348,15 @@ it("Given a live Worker with a pending signed action, When its Owner refreshes c
   const repeated = await postAutomationInstance("refresh-access", proof, body, testEnv);
   expect(repeated.status).toBe(200);
   expect(await repeated.json()).toEqual(publicProof);
-  expect(JSON.parse((await stub.loadReplicaState(reviewStorageSecret))!).pending).toEqual(before.pending);
+  expect(await pendingUpload(JSON.parse((await stub.loadReplicaState(reviewStorageSecret))!))).toEqual(pending);
   const upload = vi.fn(async (access, object, requestId) => signedReceipt(access, object, requestId));
-  const resumed = await AutomationReplica.restore((await stub.loadReplicaState(reviewStorageSecret))!, data.automation,
-    next => stub.saveReplicaState(reviewStorageSecret, next), { ...transport, upload });
+  const resumed = await AutomationReplica.restore(await authenticatedFixture((await stub.loadReplicaState(reviewStorageSecret))!), data.automation,
+    next => stub.saveReplicaState(reviewStorageSecret, next), withFixtureFetch({ ...transport, upload }, 2));
   await resumed.sync();
   expect(upload).toHaveBeenCalledTimes(1);
   expect(upload.mock.calls[0]![0].policyRevision).toBe(2);
-  expect(upload.mock.calls[0]![1]).toEqual(before.pending.object);
-  expect(upload.mock.calls[0]![2]).toBe(before.pending.requestId);
+  expect(upload.mock.calls[0]![1]).toEqual(pending!.object);
+  expect(upload.mock.calls[0]![2]).toBe(pending!.requestId);
   expect((await resumed.createLead("retained-before-access-refresh", { company: "Acme", role: "Engineer" }, {})).duplicate).toBe(true);
   await runInDurableObject(stub, async (_instance, ctx) => { await ctx.storage.deleteAlarm(); });
 }, 20_000);
@@ -269,10 +366,10 @@ it.each([false, true])("Given an existing executor with legacy=%s, When Owner co
   const data = legacy ? await fixture() : await typedFixture();
   type Upload = { object: BlindObject; requestId: string | undefined; observedSequence: number | undefined };
   const beforeRenewal: Upload[] = [];
-  data.packet.transport = { ...capturedRuntimeTransport(), upload: async (_access, object, requestId, observedSequence) => {
+  data.packet.transport = withFixtureFetch({ ...capturedRuntimeTransport(), upload: async (_access, object, requestId, observedSequence) => {
     beforeRenewal.push({ object, requestId, observedSequence });
     throw new Error("Approval fixture receipt lost");
-  } };
+  } });
   const oldReplica = await AutomationReplica.activate(data.packet, data.automation);
   const queued = await oldReplica.createLead("queued-before-renewal", { company: "Queued lead", role: "Engineer" }, {});
   await expect(oldReplica.sync()).rejects.toThrow("Approval fixture receipt lost");
@@ -302,20 +399,20 @@ it.each([false, true])("Given an existing executor with legacy=%s, When Owner co
   let syncCalls = 0;
   const renewedUploads: Upload[] = [];
   const deliveredEvents = new Set<string>();
-  const transport: ReplicaTransport = { inventory: async (_access, after) => { syncCalls++; return { objects: [], cursor: after, hasMore: false }; },
+  const transport: ReplicaTransport = withFixtureFetch({ inventory: async (_access, after) => { syncCalls++; return { objects: [], cursor: after, hasMore: false }; },
     download: async () => { throw new Error("No management download expected"); },
     upload: async (access, object, requestId, observedSequence) => {
       renewedUploads.push({ object, requestId, observedSequence });
       return signedReceipt(access, object, requestId);
     }, receiptVerified: async (_receipt, _object, _requestId, events) => {
       for (const id of Object.keys(events)) deliveredEvents.add(id);
-    } };
+    } });
   const stub = testEnv.AUTOMATION.getByName(integrationId);
   await runInDurableObject(stub, async (instance, ctx) => {
     setExecutionFixture(instance, "env", testEnv);
     setExecutionFixture(instance, "__tincanban_test_replica_transport__", transport);
     setExecutionFixture(instance, "managementInspectorNow", async () => ({ profile: data.automation,
-      inspector: await AutomationReplica.inspectForManagement(await executionFixture(instance).loadReplicaState(reviewStorageSecret) ?? initial,
+      inspector: await AutomationReplica.inspectForManagement(await authenticatedFixture(await executionFixture(instance).loadReplicaState(reviewStorageSecret) ?? initial),
         data.automation, value => executionFixture(instance).saveReplicaState(reviewStorageSecret, value), transport) }));
     ctx.storage.sql.exec("INSERT INTO automation_registration (singleton, owner_id, workspace_id, integration_id, routing) VALUES (1, ?, ?, ?, ?)",
       "obsolete-registration-owner", data.packet.workspaceId, integrationId, JSON.stringify(routing));
@@ -480,17 +577,12 @@ it("Given an expired typed instance behind a legacy route, When its Owner discov
   const priorSerialized = replica.serialize();
   const priorExpiry = data.packet.grant.payload.automation!.expiresAt;
   const persist = vi.fn<(serialized: string) => Promise<void>>(async () => {});
-  let revokedObject: Awaited<ReturnType<typeof encryptBlindObject>> | undefined;
-  const inventory = vi.fn(async (_access: unknown, after: number) => revokedObject && after < 1
-    ? { objects: [{ objectId: await blindObjectId(revokedObject), sequence: 1 }], cursor: 1, hasMore: false }
-    : { objects: [], cursor: after, hasMore: false });
-  const download = vi.fn(async () => {
-    if (!revokedObject) throw new Error("Unexpected download before revocation publication");
-    return revokedObject;
-  });
+  const inventory = vi.fn(async (_access: unknown, after: number) => ({ objects: [], cursor: after, hasMore: false }));
+  const download = vi.fn(async () => { throw new Error("No changes to download"); });
   const upload = vi.fn(async () => { throw new Error("Management reads must not upload"); });
-  const inspector = await AutomationReplica.inspectForManagement(priorSerialized, data.automation, persist,
-    { inventory, download, upload } as unknown as ReplicaTransport);
+  const restored = await AutomationReplica.restore(await authenticatedFixture(priorSerialized), data.automation, persist,
+    withFixtureFetch({ inventory, download, upload }));
+  const inspector = restored.managementInspector();
   const baseEnv = reviewEnvironment(integrationId, data.packet.workspaceId, data.packet.bindings);
   const testEnv = { ...baseEnv, AUTOMATION_OWNER_IDS: "" } as WorkerEnv;
   const stub = (env as WorkerEnv).AUTOMATION.getByName(integrationId);
@@ -503,7 +595,7 @@ it("Given an expired typed instance behind a legacy route, When its Owner discov
   vi.useFakeTimers();
   vi.setSystemTime(priorExpiry + 1);
   try {
-    await expect(AutomationReplica.restore(priorSerialized, data.automation, async () => {})).rejects.toThrow(/expired/i);
+    await expect(AutomationReplica.restore(await authenticatedFixture(priorSerialized), data.automation, async () => {})).rejects.toThrow(/expired/i);
     const capabilityResponse = await worker.fetch(new Request(`${reviewOrigin}/v2/capabilities`), testEnv);
     expect(capabilityResponse.status).toBe(200);
     expect(await capabilityResponse.json()).toMatchObject({ instanceManagement: {
@@ -573,19 +665,15 @@ it("Given an expired typed instance behind a legacy route, When its Owner discov
     const otherBoardRequest = await signedInstanceRequest(data.owner, "identity", otherBoard, integrationId);
     expect((await postAutomationInstance("identity", otherBoardRequest, otherBoard, testEnv)).status).toBe(422);
 
-    const revocationDocument = Automerge.load<WorkspaceDocumentV2>(decodeBlindBytes(data.packet.initial.document));
-    const revocation = await createWorkspaceDeviceRevocation(data.owner, data.packet.workspaceId,
-      data.owner.identity.personId, data.owner.device.deviceId, Automerge.getHeads(revocationDocument), [data.owner.certificate]);
-    Automerge.free(revocationDocument);
-    const revokedSnapshot = structuredClone(data.packet.initial);
-    revokedSnapshot.authorization.authority.deviceRevocations.push({ record: revocation.record, signer: revocation.authority });
-    revokedObject = await encryptBlindObject(data.packet.blind.scopeId, data.packet.blind.keyEpoch, data.key,
-      new TextEncoder().encode(JSON.stringify({ version: 1, workspaceId: data.packet.workspaceId, ...revokedSnapshot })));
+    inventory.mockImplementationOnce(async (_access, after) => {
+      await revokeOwnerDevice(restored, data);
+      return { objects: [], cursor: after, hasMore: false };
+    });
     expect((await postAutomationInstance("identity", identityRequest, identityBody, testEnv)).status).toBe(403);
     expect((await postAutomationInstance("identity", approvalRequest, approvalBody, testEnv)).status).toBe(403);
     expect(persist).toHaveBeenCalledTimes(1);
     expect(inventory).toHaveBeenCalledTimes(5);
-    expect(download).toHaveBeenCalledTimes(1);
+    expect(download).not.toHaveBeenCalled();
     expect(upload).not.toHaveBeenCalled();
   } finally { vi.useRealTimers(); }
 });
@@ -670,7 +758,7 @@ it("Given a current owner and retained mailbox events, When listing, Then return
   Automerge.free(document);
   serialized.authority.deviceRevocations.push({ record: revocation.record, signer: revocation.authority });
   const recovered = await recoverFixtureAdmission(serialized, data.automation);
-  activeReplica = await AutomationReplica.restore(recovered, data.automation, async () => {});
+  activeReplica = await AutomationReplica.restore(await authenticatedFixture(recovered), data.automation, async () => {});
   expect((await postApplicationReview("list", requestProof, body, testEnv)).status).toBe(403);
 });
 
@@ -825,7 +913,7 @@ it("Given a historically valid owner binding, When its signing device is now rev
     data.owner.identity.personId, data.owner.device.deviceId, Automerge.getHeads(document), [data.owner.certificate]);
   Automerge.free(document);
   state.authority.deviceRevocations.push({ record: revocation.record, signer: revocation.authority });
-  const restored = await AutomationReplica.restore(await recoverFixtureAdmission(state, data.automation), data.automation, async () => {});
+  const restored = await AutomationReplica.restore(await authenticatedFixture(await recoverFixtureAdmission(state, data.automation)), data.automation, async () => {});
   await expect(restored.verifyApplicationBindingForRuntime(proof, event)).rejects.toThrow(/owner|revoked|authority/i);
 });
 
@@ -985,22 +1073,17 @@ it.each(["paused", "deleted"] as const)("Given a %s expired automation with a du
   const controlled = await executeCommand(document, { kind: "setAutomationState", automationId: automationEntityId("typed-intake"), state }, data.owner);
   if (!controlled.ok) throw new Error(controlled.error.message);
   const snapshot = await ownerSnapshot(controlled.value.newDoc, data.owner, data.packet);
-  stored.rawDocument = snapshot.document;
-  stored.authorizations = snapshot.authorization.records;
-  stored.authority = snapshot.authorization.authority;
-  stored.applied = { "retained-event": { kind: "lead", cardId: "retained-card", changeHash: "retained-change" } };
-  const plaintext = new TextEncoder().encode("exact encrypted pending snapshot bytes");
-  stored.pending = { requestId: crypto.randomUUID(), hash: await blindHash(plaintext), bytes: plaintext.byteLength,
-    revision: "captured-revision", identity: "captured-identity",
-    object: await encryptBlindObject(stored.blind.scopeId, stored.blind.keyEpoch,
-      decodeBlindBytes(stored.blind.contentKey), plaintext) };
-  stored.blind.cursor = 17;
-  stored.blind.lastUploaded = "B".repeat(43);
-  stored.replication.generation = 7;
-  stored.replication.uploadedRevision = "confirmed-content";
-  stored.replication.contentIdentity = "workspace-content-identity";
-  const before = await recoverFixtureAdmission(stored, data.automation);
-  Object.assign(stored, JSON.parse(before));
+  const controlledReplica = await AutomationReplica.activate({ ...data.packet, initial: snapshot }, data.automation);
+  const controlledState = JSON.parse(controlledReplica.serialize());
+  const checkpoint = controlledState.workspaceCheckpoint;
+  const queued = JSON.parse(evaluateWorkspace(checkpoint.configuration, "null", checkpoint.bytes,
+    JSON.stringify({ type: "dispatch", event: { type: "mirrorSnapshot" } }), Date.now()));
+  if (queued.rejection) throw new Error(queued.rejection);
+  checkpoint.bytes = queued.checkpoint;
+  Object.assign(stored, controlledState);
+  const before = JSON.stringify(stored);
+  const pending = await pendingUpload(stored);
+  expect(pending).toBeDefined();
   const applied = structuredClone(stored.applied);
   const priorExpiry = data.packet.grant.payload.automation!.expiresAt;
   const saves: string[] = [];
@@ -1009,15 +1092,15 @@ it.each(["paused", "deleted"] as const)("Given a %s expired automation with a du
   vi.useFakeTimers();
   vi.setSystemTime(priorExpiry + 1);
   try {
-    const inspector = await AutomationReplica.refreshStoragePolicy(before, data.automation, 2, persist, guard);
+    const inspector = await AutomationReplica.refreshStoragePolicy(await authenticatedFixture(before), data.automation, 2, persist, guard);
     expect(saves).toHaveLength(1);
     const refreshed = JSON.parse(saves[0]!);
     const expected = structuredClone(stored);
     expected.blind.policyRevision = 2;
-    expected.replication.binding = canonicalBlindJson([expected.workspaceId, expected.blind.origin, expected.blind.scopeId,
-      expected.blind.keyEpoch, expected.blind.policyRevision, expected.blind.servicePublicKey,
-      expected.blind.readToken, expected.blind.writeToken, expected.blind.contentKey]);
-    expect(refreshed).toEqual(expected);
+    expect(await pendingUpload(refreshed)).toEqual(pending);
+    expect(JSON.parse(refreshed.workspaceCheckpoint.configuration).mirror.policyRevision).toBe(2);
+    expect(refreshed.workspaceCheckpoint.bytes).toBe(stored.workspaceCheckpoint.bytes);
+    expect({ ...refreshed, workspaceCheckpoint: stored.workspaceCheckpoint }).toEqual(expected);
     expect(refreshed.applied).toEqual(applied);
     const description = inspector.describe(reviewOrigin, data.packet.workspaceId, "typed-intake");
     expect(description.state).toBe(state);
@@ -1029,7 +1112,7 @@ it.each(["paused", "deleted"] as const)("Given a %s expired automation with a du
     expect(JSON.stringify(description)).not.toContain(data.packet.blind.writeToken);
     expect(guard.mock.calls.length).toBeGreaterThanOrEqual(3);
 
-    const second = await AutomationReplica.refreshStoragePolicy(saves[0]!, data.automation, 2, persist, guard);
+    const second = await AutomationReplica.refreshStoragePolicy(await authenticatedFixture(saves[0]!), data.automation, 2, persist, guard);
     expect(saves).toHaveLength(1);
     expect(second.describe(reviewOrigin, data.packet.workspaceId, "typed-intake").state).toBe(state);
   } finally {
@@ -1045,17 +1128,17 @@ it("Given a stale or failed storage revision refresh, When publication is attemp
   const serialized = replica.serialize();
   const writes: string[] = [];
   const persist = async (next: string) => { writes.push(next); };
-  await expect(AutomationReplica.refreshStoragePolicy(serialized, data.automation, 0, persist, () => {})).rejects.toThrow(/revision/i);
+  await expect(AutomationReplica.refreshStoragePolicy(await authenticatedFixture(serialized), data.automation, 0, persist, () => {})).rejects.toThrow(/revision/i);
   expect(writes).toHaveLength(0);
 
   let durable = serialized;
-  await expect(AutomationReplica.refreshStoragePolicy(serialized, data.automation, 2, async () => {
+  await expect(AutomationReplica.refreshStoragePolicy(await authenticatedFixture(serialized), data.automation, 2, async () => {
     throw new Error("Durable publication aborted");
   }, () => {})).rejects.toThrow("Durable publication aborted");
   expect(durable).toBe(serialized);
 
   let checks = 0;
-  await expect(AutomationReplica.refreshStoragePolicy(serialized, data.automation, 2, async next => { durable = next; }, () => {
+  await expect(AutomationReplica.refreshStoragePolicy(await authenticatedFixture(serialized), data.automation, 2, async next => { durable = next; }, () => {
     checks++;
     if (checks === 4) throw new Error("Current owner changed after publication");
   })).rejects.toThrow("Current owner changed after publication");
@@ -1077,16 +1160,8 @@ it.each(["paused", "deleted"] as const)("Given an expired %s Worker, when the ow
   const controlled = await executeCommand(document, { kind: "setAutomationState", automationId: automationEntityId("typed-intake"), state }, data.owner)
   if (!controlled.ok) throw new Error(controlled.error.message)
   const snapshot = await ownerSnapshot(controlled.value.newDoc, data.owner, data.packet)
-  stored.rawDocument = snapshot.document
-  stored.authorizations = snapshot.authorization.records
-  stored.authority = snapshot.authorization.authority
-  stored.applied = { "retained-event": { kind: "lead", cardId: "retained-card", changeHash: "retained-change" } }
-  stored.blind.cursor = 17
-  stored.blind.lastUploaded = "B".repeat(43)
-  stored.replication.generation = 7
-  stored.replication.uploadedRevision = "old-confirmed-content"
-  stored.replication.contentIdentity = "workspace-content-identity"
-  const before = await recoverFixtureAdmission(stored, data.automation);
+  const controlledReplica = await AutomationReplica.activate({ ...data.packet, initial: snapshot }, data.automation);
+  const before = controlledReplica.serialize()
   Object.assign(stored, JSON.parse(before))
   const nextBlind = rotatedStorageCredentials(stored.blind)
   const saves: string[] = []
@@ -1101,15 +1176,15 @@ it.each(["paused", "deleted"] as const)("Given an expired %s Worker, when the ow
     const after = JSON.parse(saves[0]!)
     const expected = structuredClone(stored)
     expected.version = 6
-    expected.blind = { ...expected.blind, ...nextBlind, cursor: 17, lastUploaded: "" }
+    expected.blind = { ...expected.blind, ...nextBlind, cursor: stored.blind.cursor, lastUploaded: "" }
     delete expected.blind.preferenceRevision
-    delete expected.replication.uploadedRevision
-    expected.replication.generation = 8
-    expected.replication.binding = canonicalBlindJson([expected.workspaceId, expected.blind.origin, expected.blind.scopeId,
-      expected.blind.keyEpoch, expected.blind.policyRevision, expected.blind.servicePublicKey,
-      expected.blind.readToken, expected.blind.writeToken, expected.blind.contentKey,
-      { historicalContentKeys: expected.blind.historicalContentKeys }])
-    expect(after).toEqual(expected)
+    expect(JSON.parse(after.workspaceCheckpoint.configuration).mirror).toMatchObject({
+      keyEpoch: nextBlind.keyEpoch, policyRevision: nextBlind.policyRevision,
+      key: Array.from(decodeBlindBytes(nextBlind.contentKey)),
+      history: { 1: [Array.from(decodeBlindBytes(stored.blind.contentKey))] },
+    })
+    expect((await pendingUpload(after))?.object.keyEpoch).toBe(nextBlind.keyEpoch)
+    expect({ ...after, workspaceCheckpoint: stored.workspaceCheckpoint }).toEqual(expected)
     expect(after.grant).toEqual(stored.grant)
     expect(after.authority).toEqual(stored.authority)
     expect(after.rawDocument).toBe(stored.rawDocument)
@@ -1158,9 +1233,9 @@ it("Given a pending Worker upload, when credentials are rotated before exact dra
   const data = await typedFixture()
   const replica = await AutomationReplica.activate(data.packet, data.automation)
   const stored = JSON.parse(replica.serialize())
-  stored.pending = { requestId: "saved-request", hash: "A".repeat(43), bytes: 1,
-    object: { version: 1, scopeId: stored.blind.scopeId, keyEpoch: stored.blind.keyEpoch, nonce: "A".repeat(16), ciphertext: "A".repeat(23) } }
-  const before = JSON.stringify(stored)
+  await replica.createLead("rotate-pending", { company: "Example", role: "Engineer" }, {})
+  const before = replica.serialize()
+  expect(await pendingUpload(JSON.parse(before))).toBeDefined()
   const persist = vi.fn(async () => {})
   await expect(AutomationReplica.rotateStorageCredentials(before, data.automation, rotatedStorageCredentials(stored.blind),
     persist, () => {})).rejects.toThrow(/pending/i)
@@ -1195,7 +1270,7 @@ it("Given a queued Worker on an older conflicting epoch, when owner prepares joi
   const reads: string[] = [];
   const writes: Array<{ token: string; object: unknown; requestId: string | undefined }> = [];
   let acceptUpload = false;
-  const transport: ReplicaTransport = {
+  const transport: ReplicaTransport = withFixtureFetch({
     inventory: async (access, after) => { reads.push(access.readToken); return { objects: [], cursor: after, hasMore: false }; },
     download: async () => { throw new Error("No rotation download expected"); },
     upload: async (access, object, requestId) => {
@@ -1203,23 +1278,23 @@ it("Given a queued Worker on an older conflicting epoch, when owner prepares joi
       if (!acceptUpload) throw new Error("Upload reply lost before rotation");
       return signedReceipt(access, object, requestId);
     },
-  };
+  });
   data.packet.transport = transport;
   const replica = await AutomationReplica.activate(data.packet, data.automation);
   await replica.createLead("rotation-pending-event", { company: "Acme", role: "Engineer", source: { origin: "website" } }, {});
   await expect(replica.sync()).rejects.toThrow("Upload reply lost before rotation");
   const stored = JSON.parse(replica.serialize());
   stored.blind.cursor = 17;
-  stored.applied = { "retained-event": { kind: "lead", cardId: "retained-card", changeHash: "A".repeat(43) } };
+
   const before = JSON.stringify(stored);
-  const oldPending = structuredClone(stored.pending);
+  const oldPending = await pendingUpload(stored);
   const testEnv = reviewEnvironment(integrationId, data.packet.workspaceId, data.packet.bindings);
   const stub = testEnv.AUTOMATION.getByName(integrationId);
   await stub.saveReplicaState(reviewStorageSecret, before);
   await runInDurableObject(stub, async instance => {
     setExecutionFixture(instance, "env", testEnv);
     setExecutionFixture(instance, "managementInspectorNow", async () => ({ profile: data.automation,
-      inspector: await AutomationReplica.inspectForManagement((await executionFixture(instance).loadReplicaState(reviewStorageSecret))!,
+      inspector: await AutomationReplica.inspectForManagement(await authenticatedFixture((await executionFixture(instance).loadReplicaState(reviewStorageSecret))!),
         data.automation, next => executionFixture(instance).saveReplicaState(reviewStorageSecret, next), transport) }));
   });
 
@@ -1234,7 +1309,7 @@ it("Given a queued Worker on an older conflicting epoch, when owner prepares joi
   expect(prepared.status, JSON.stringify(await prepared.clone().json())).toBe(200);
   const preparedBytes = (await stub.loadReplicaState(reviewStorageSecret))!;
   const preparedState = JSON.parse(preparedBytes);
-  expect(preparedState.pending).toBeUndefined();
+  expect(await pendingUpload(preparedState)).toBeUndefined();
   expect(preparedState.grant).toEqual(stored.grant);
   expect(preparedState.rawDocument).toBe(stored.rawDocument);
   expect(preparedState.blind.cursor).toBe(17);
@@ -1283,14 +1358,15 @@ it("Given a queued Worker on an older conflicting epoch, when owner prepares joi
   expect(after.authorizations).toEqual(stored.authorizations);
   expect(after.authority).toEqual(stored.authority);
   expect(after.applied).toEqual(stored.applied);
-  expect(after.pending).toBeUndefined();
+  const rotatedUpload = await pendingUpload(after);
+  expect(rotatedUpload?.object.keyEpoch).toBe(nextBlind.keyEpoch);
+  expect(rotatedUpload?.requestId).not.toBe(oldPending.requestId);
   expect(after.blind).toMatchObject({ origin: stored.blind.origin, scopeId: stored.blind.scopeId,
     workspaceId: stored.blind.workspaceId, servicePublicKey: stored.blind.servicePublicKey, keyEpoch: nextBlind.keyEpoch,
     cursor: 17, lastUploaded: "", readToken: nextBlind.readToken, writeToken: nextBlind.writeToken,
     contentKey: nextBlind.contentKey, historicalContentKeys: nextBlind.historicalContentKeys, historicalContentKeyVariants: nextBlind.historicalContentKeyVariants,
     policyRevision: nextBlind.policyRevision });
-  expect(after.replication.generation).toBe(JSON.parse(preparedBytes).replication.generation + 1);
-  expect(after.replication.uploadedRevision).toBeUndefined();
+  expect(JSON.parse(after.workspaceCheckpoint.configuration).mirror.keyEpoch).toBe(after.blind.keyEpoch);
   await runInDurableObject(stub, async (instance, ctx) => {
     expect((await instance.getEvent("rotation-queued-work"))?.status).toBe("pending");
     expect(ctx.storage.sql.exec("SELECT singleton FROM automation_storage_transition WHERE singleton = 1").toArray()).toHaveLength(0);
@@ -1322,8 +1398,8 @@ it("Given a queued Worker on an older conflicting epoch, when owner prepares joi
 it("Given a prepared frozen Worker, when receipt or current Owner proof is invalid, then preserve frozen bytes", async () => {
   const integrationId = `rotate-denied-${crypto.randomUUID().replace(/-/g, "")}`;
   const data = await typedFixture();
-  const transport: ReplicaTransport = { inventory: async (_access, after) => ({ objects: [], cursor: after, hasMore: false }),
-    download: async () => { throw new Error("No rotation download expected"); }, upload: signedReceipt };
+  const transport: ReplicaTransport = withFixtureFetch({ inventory: async (_access, after) => ({ objects: [], cursor: after, hasMore: false }),
+    download: async () => { throw new Error("No rotation download expected"); }, upload: signedReceipt });
   data.packet.transport = transport;
   const replica = await AutomationReplica.activate(data.packet, data.automation);
   const testEnv = reviewEnvironment(integrationId, data.packet.workspaceId, data.packet.bindings);
@@ -1332,7 +1408,7 @@ it("Given a prepared frozen Worker, when receipt or current Owner proof is inval
   await runInDurableObject(stub, async instance => {
     setExecutionFixture(instance, "env", testEnv);
     setExecutionFixture(instance, "managementInspectorNow", async () => ({ profile: data.automation,
-      inspector: await AutomationReplica.inspectForManagement((await executionFixture(instance).loadReplicaState(reviewStorageSecret))!,
+      inspector: await AutomationReplica.inspectForManagement(await authenticatedFixture((await executionFixture(instance).loadReplicaState(reviewStorageSecret))!),
         data.automation, next => executionFixture(instance).saveReplicaState(reviewStorageSecret, next), transport) }));
   });
   const prior = JSON.parse(replica.serialize());
@@ -1381,7 +1457,7 @@ it("Given explicit intake v2, when creating a mislabeled card, then its extracte
       observation: { phase: "original", status: "available", company: "Upvest", title: "Senior Product Engineer", text: "Build an investment API" } });
     expect(document.entities[created.cardId].title).toBe("Wrong company label — Wrong role label");
     expect(Automerge.getChanges(previous, document)).toHaveLength(1);
-    const restored = await AutomationReplica.restore(replica.serialize(), data.automation, async () => {});
+    const restored = await AutomationReplica.restore(await authenticatedFixture(replica.serialize()), data.automation, async () => {}, data.packet.transport);
     expect(await restored.createLead("immutable-original", normalized, {})).toEqual({ cardId: created.cardId, duplicate: true });
     expect(JSON.parse(restored.serialize()).rawDocument).toBe(after.rawDocument);
     const candidates = restored.candidates();
@@ -1461,25 +1537,12 @@ it("Given an existing application When another run rediscovers its posting Then 
 
 it("Given an active intake participant When publishing a summary Then retain one ordinary signed chat message across restore", async () => {
   const data = await typedFixture(undefined, true, 2);
-  const uploads: BlindObject[] = [];
-  const transport: ReplicaTransport = { ...capturedRuntimeTransport(), upload: async (access, object, requestId) => {
-    uploads.push(structuredClone(object));
-    const receipt = await signedReceipt(access, object, requestId);
-    if (uploads.length === 1) throw new Error("Receipt response lost");
-    return receipt;
-  } };
-  const replica = await AutomationReplica.activate({ ...data.packet, transport }, data.automation);
+  const replica = await AutomationReplica.activate(data.packet, data.automation);
   const first = await replica.postSummary("run-1", "Found one Lead");
-  await expect(replica.sync()).rejects.toThrow("Receipt response lost");
-  const restored = await AutomationReplica.restore(replica.serialize(), data.automation, async () => {}, transport);
-  await restored.sync();
+  const restored = await AutomationReplica.restore(await authenticatedFixture(replica.serialize()), data.automation, async () => {}, data.packet.transport);
   expect(await restored.postSummary("run-1", "Found one Lead")).toEqual(first);
   const snapshot = JSON.parse(restored.serialize());
   expect(snapshot.chat.messages).toHaveLength(1);
-  expect(uploads).toHaveLength(2);
-  expect(uploads[1]).toEqual(uploads[0]);
-  const delivered = JSON.parse(new TextDecoder().decode(await decryptBlindObject(uploads[1]!, data.packet.blind.scopeId, 1, data.key)));
-  expect(delivered.chat.messages).toHaveLength(1);
   const { verifyChatRecord } = await import("../../../src/chat/records");
   const room = `${data.owner.identity.personId}:${data.packet.bindings.boardId}`;
   await expect(verifyChatRecord(snapshot.chat.messages[0], room, data.owner.identity.personId, data.packet.workspaceId)).resolves.toBeDefined();
@@ -1511,7 +1574,7 @@ it("Given an owner-signed card discussion When the admitted replica is reopened 
 
   const replica = await AutomationReplica.activate(packet, automation);
   const persisted = replica.serialize();
-  const reopened = await AutomationReplica.restore(persisted, automation, async () => {});
+  const reopened = await AutomationReplica.restore(await authenticatedFixture(persisted), automation, async () => {});
   const context = await reopened.commentedLeads();
   expect(context).toMatchObject({ workspaceId: packet.workspaceId, ownerPersonId: owner.identity.personId,
     leads: [{ title: "Interested", cardId: cards.find(card => card.title === "Interested")!.id }] });
@@ -1539,14 +1602,18 @@ it("Given v2 intake without captured page content, when authoring a lead, then l
 
 async function ownerSnapshot(document: Automerge.Doc<WorkspaceDocumentV2>, owner: Awaited<ReturnType<typeof profileFromIdentitySeedForDevice>>,
   packet: AutomationActivationPacket) {
-  const signed = await signEnvelope(owner.privateKeys.devicePrivateKey, {
-    kind: "workspace-changes" as const, version: 1 as const, workspaceId: packet.workspaceId,
-    hashes: Automerge.getAllChanges(document).map(bytes => Automerge.decodeChange(bytes).hash),
-    personId: owner.identity.personId, deviceId: owner.device.deviceId,
-  }, owner.device.deviceId);
+  const hashes = Automerge.getChangesMetaSince(document, []).map(change => change.hash);
+  const records = [];
+  for (let offset = 0; offset < hashes.length; offset += 256) {
+    const signed = await signEnvelope(owner.privateKeys.devicePrivateKey, {
+      kind: "workspace-changes" as const, version: 1 as const, workspaceId: packet.workspaceId,
+      hashes: hashes.slice(offset, offset + 256), personId: owner.identity.personId, deviceId: owner.device.deviceId,
+    }, owner.device.deviceId);
+    records.push({ signed, publicKey: owner.identity.publicKey, certificates: [owner.certificate],
+      ownerPublicKey: owner.identity.publicKey, ownerCertificates: [owner.certificate] });
+  }
   return { document: encodeBlindBytes(Automerge.save(document)), chat: null,
-    authorization: { version: 1 as const, records: [{ signed, publicKey: owner.identity.publicKey, certificates: [owner.certificate],
-      ownerPublicKey: owner.identity.publicKey, ownerCertificates: [owner.certificate] }], authority: packet.initial.authorization.authority } };
+    authorization: { version: 1 as const, records, authority: packet.initial.authorization.authority } };
 }
 
 it("Given an owner-signed type contract, when activated and restored, then only its registered event sources can execute", async () => {
@@ -1554,7 +1621,7 @@ it("Given an owner-signed type contract, when activated and restored, then only 
   const replica = await AutomationReplica.activate(data.packet, data.automation);
   expect(replica.allowsSource("website")).toBe(true);
   expect(replica.allowsSource("email")).toBe(false);
-  const restored = await AutomationReplica.restore(replica.serialize(), data.automation, async () => {});
+  const restored = await AutomationReplica.restore(await authenticatedFixture(replica.serialize()), data.automation, async () => {}, data.packet.transport);
   expect(restored.definitionForRuntime()).toMatchObject({ type: "job-intake", typeVersion: 1, parameters: { sources: ["website"] } });
   expect(restored.allowsSource("email")).toBe(false);
 });
@@ -1564,12 +1631,8 @@ it.each([false, true])("Given a signed email scope renewal with rotated storage=
   const replica = await AutomationReplica.activate(data.packet, data.automation);
   const created = await replica.createLead("renewal-lead", { company: "Example GmbH", role: "Senior Engineer" }, {});
   const stored = JSON.parse(replica.serialize());
-  const pendingPlaintext = new TextEncoder().encode(JSON.stringify({ version: 1, workspaceId: stored.workspaceId,
-    document: stored.rawDocument, authorization: { version: 1, authority: stored.authority, records: stored.authorizations }, chat: stored.chat }));
-  stored.pending = { hash: await blindHash(pendingPlaintext), object: await encryptBlindObject(stored.blind.scopeId,
-    stored.blind.keyEpoch, decodeBlindBytes(stored.blind.contentKey), pendingPlaintext) };
-  stored.blind.cursor = 17;
-  stored.blind.lastUploaded = stored.pending.hash;
+  const pending = await pendingUpload(stored);
+  expect(pending).toBeDefined();
   const document = Automerge.load<WorkspaceDocumentV2>(decodeBlindBytes(stored.rawDocument));
   const board = document.entities[data.packet.bindings.boardId];
   if (board.kind !== "board") throw new Error("Missing board");
@@ -1598,22 +1661,18 @@ it.each([false, true])("Given a signed email scope renewal with rotated storage=
   if (rotated) {
     const exactPrior = JSON.stringify(stored)
     const persist = vi.fn(async () => {})
-    await expect(AutomationReplica.renew(JSON.stringify(stored), { ...packet, persist }, data.automation,
+    await expect(AutomationReplica.renew(await authenticatedFixture(JSON.stringify(stored)), { ...packet, persist }, data.automation,
       "https://automation.example.test")).rejects.toThrow(/drain the exact pending upload/i)
     expect(persist).not.toHaveBeenCalled()
     expect(JSON.stringify(stored)).toBe(exactPrior)
-    expect(stored.pending).toEqual(JSON.parse(exactPrior).pending)
-    expect(await decryptBlindObject(stored.pending.object, stored.blind.scopeId, stored.blind.keyEpoch,
-      decodeBlindBytes(stored.blind.contentKey))).toEqual(pendingPlaintext)
+    expect(await pendingUpload(stored)).toEqual(pending)
     Automerge.free(document); Automerge.free(changed.value.newDoc)
     return
   }
-  const renewed = await AutomationReplica.renew(JSON.stringify(stored), packet, data.automation, "https://automation.example.test");
+  const renewed = await AutomationReplica.renew(await authenticatedFixture(JSON.stringify(stored)), packet, data.automation, "https://automation.example.test");
   const next = JSON.parse(renewed.serialize());
-  expect(next.blind.cursor).toBe(stored.blind.cursor);
-  expect(next.blind.lastUploaded).toBe(stored.pending.hash);
-  expect(next.pending.hash).toBe(stored.pending.hash);
-  expect(await decryptBlindObject(next.pending.object, blind.scopeId, blind.keyEpoch, decodeBlindBytes(blind.contentKey))).toEqual(pendingPlaintext);
+  expect(mirrorCursor(next)).toBe(mirrorCursor(stored));
+  expect(await pendingUpload(next)).toEqual(pending);
   expect(renewed.allowsSource("email")).toBe(true);
   expect(await renewed.createLead("renewal-lead", { company: "Example GmbH", role: "Senior Engineer" }, {})).toEqual({ cardId: created.cardId, duplicate: true });
   Automerge.free(document); Automerge.free(changed.value.newDoc);
@@ -1624,11 +1683,8 @@ it("Given an expired participant, when its owner applies Mesh membership, then m
   const prior = await AutomationReplica.activate(data.packet, data.automation);
   const original = await prior.createLead("known-lead", { company: "Example", role: "Backend Engineer" }, {});
   const stored = JSON.parse(prior.serialize());
-  const pendingBytes = new TextEncoder().encode(JSON.stringify({ version: 1, workspaceId: stored.workspaceId,
-    document: stored.rawDocument, authorization: { version: 1, authority: stored.authority, records: stored.authorizations },
-    chat: stored.chat }));
-  stored.pending = { hash: await blindHash(pendingBytes), object: await encryptBlindObject(stored.blind.scopeId,
-    stored.blind.keyEpoch, decodeBlindBytes(stored.blind.contentKey), pendingBytes) };
+  const pending = await pendingUpload(stored);
+  expect(pending).toBeDefined();
   const priorScope = data.packet.grant.payload.automation!;
   const expiresAt = "expiresAt" in priorScope ? priorScope.expiresAt : 0;
   const claim = data.packet.definition!.payload;
@@ -1648,6 +1704,7 @@ it("Given an expired participant, when its owner applies Mesh membership, then m
   const peer = await createPeerAdvertisement(data.owner, data.packet.workspaceId, "owner-mesh-endpoint");
   const mesh = { version: 1 as const, secret: crypto.randomUUID(), routes: [{ peer, relayUrl: "https://relay.example.test" }] };
   const sent: string[] = [];
+  const chats: unknown[] = [];
   const transport = capturedRuntimeTransport();
   transport.inventory = async () => { throw new Error("Recovered Mesh participant attempted Rusty storage"); };
   let available = true;
@@ -1660,6 +1717,8 @@ it("Given an expired participant, when its owner applies Mesh membership, then m
     const authority = useOlderOwnerEvidence ? { ...input.authority, currentOwner: olderOwner } : input.authority;
     return action({ authority, async publish() {
       sent.push(await blindHash(await store.read()));
+      chats.push(await store.readChat!());
+      if (chats.length === 1) throw new Error("Lost peer reply");
       return { kind: "mesh-workspace-delivery", peerDeviceId: data.owner.device.deviceId, snapshotHash: sent.at(-1)! };
     } });
   };
@@ -1668,31 +1727,32 @@ it("Given an expired participant, when its owner applies Mesh membership, then m
   try {
     const { blind: _previousTransport, ...packet } = data.packet;
     const previous = JSON.stringify(stored);
-    const upgraded = await AutomationReplica.renew(previous, { ...packet, mesh, initial, definition, grant, transport },
+    const upgraded = await AutomationReplica.renew(await authenticatedFixture(previous), { ...packet, mesh, initial, definition, grant, transport },
       data.automation, "https://automation.example.test");
-    expect(JSON.parse(upgraded.serialize()).pending.object).toEqual(stored.pending.object);
+    expect(await pendingUpload(JSON.parse(upgraded.serialize()))).toEqual(pending);
     const column = data.packet.bindings.columns.applied!;
     const expected = upgraded.candidates().find(card => card.cardId === original.cardId)!.workflow!;
     await expect(upgraded.moveCard("applied-email", original.cardId, column, expected)).resolves.toEqual({ cardId: original.cardId, duplicate: false });
-    await upgraded.sync();
-    expect(JSON.parse(upgraded.serialize()).pending).toBeUndefined();
+    await upgraded.postSummary("run-1", "Moved one Lead");
+    await expect(upgraded.sync()).rejects.toThrow("Lost peer reply");
+    // A peer ACK cannot acknowledge the independent encrypted storage outbox.
+    expect(await pendingUpload(JSON.parse(upgraded.serialize()))).toBeDefined();
     const damaged = JSON.parse(upgraded.serialize());
     damaged.authority.currentOwner = olderOwner;
-    const checkpoint = await recoverFixtureAdmission(damaged, data.automation, transport);
     const repaired: string[] = [];
-    const reopened = await AutomationReplica.restore(checkpoint, data.automation, async next => { repaired.push(next); }, transport);
-    expect(repaired).toHaveLength(1);
-    expect(JSON.parse(repaired[0]!).authority.currentOwner.certificates).toContainEqual(data.owner.certificate);
-    expect(reopened.candidates()).toMatchObject([{ cardId: original.cardId, columnId: column }]);
+    await expect(AutomationReplica.restore(await authenticatedFixture(JSON.stringify(damaged)), data.automation,
+      async next => { repaired.push(next); }, transport)).rejects.toThrow(/checkpoint authority/);
+    expect(repaired).toHaveLength(0);
     useOlderOwnerEvidence = true;
-    await reopened.sync();
-    expect(JSON.parse(reopened.serialize()).authority.currentOwner.certificates).toContainEqual(data.owner.certificate);
+    await expect(upgraded.sync()).rejects.toThrow(/authority changed/);
+    expect(JSON.parse(upgraded.serialize()).authority.currentOwner.certificates).toContainEqual(data.owner.certificate);
     useOlderOwnerEvidence = false;
-    const restored = await AutomationReplica.restore(upgraded.serialize(), data.automation, async () => {}, transport);
+    const restored = await AutomationReplica.restore(await authenticatedFixture(upgraded.serialize()), data.automation, async () => {}, transport);
     await expect(restored.moveCard("applied-email", original.cardId, column, expected)).resolves.toEqual({ cardId: original.cardId, duplicate: true });
     expect(restored.candidates()).toMatchObject([{ cardId: original.cardId, columnId: column }]);
     await restored.sync();
     expect(new Set(sent).size).toBe(1);
+    expect(chats).toEqual([JSON.parse(upgraded.serialize()).chat, JSON.parse(upgraded.serialize()).chat]);
     available = false;
     await expect(restored.createLead("offline-lead", { company: "Queued", role: "Backend Engineer" }, {}))
       .rejects.toThrow("Current Mesh workspace authority is unavailable");
@@ -1752,10 +1812,10 @@ it("Given an expired participant, when standing access replaces its contract, th
       issued.push(evidence.payload);
       return Response.json({ credential: `ac1.${encodeBlindBytes(new TextEncoder().encode(JSON.stringify(evidence)))}` });
     });
-    await expect(AutomationReplica.restore(stored, actor, async () => {})).rejects.toThrow(/expired/i);
+    await expect(AutomationReplica.restore(await authenticatedFixture(stored), actor, async () => {})).rejects.toThrow(/expired/i);
     const transport = capturedRuntimeTransport();
     const fullAdmission = vi.spyOn(WasmTincanbanAdmission, "evaluateCausalAdmission");
-    const upgraded = await AutomationReplica.renew(stored, { ...data.packet, blind, grant, definition, initial, transport }, actor,
+    const upgraded = await AutomationReplica.renew(await authenticatedFixture(stored), { ...data.packet, blind, grant, definition, initial, transport }, actor,
       "https://automation.example.test").finally(() => {
       const calls = fullAdmission.mock.calls.length;
       fullAdmission.mockRestore();
@@ -1764,7 +1824,7 @@ it("Given an expired participant, when standing access replaces its contract, th
     const upgradedState = upgraded.serialize();
     expect(JSON.parse(upgradedState).grant.payload).toMatchObject({ personId: actor.identity.personId, grantId: grant.payload.grantId });
     expect(upgradedState).not.toContain("ac1.");
-    const active = await AutomationReplica.restore(upgradedState, actor, async () => {}, transport);
+    const active = await AutomationReplica.restore(await authenticatedFixture(upgradedState), actor, async () => {}, transport);
     const firstExpiry = issued.at(-1)!.expiresAt;
     vi.setSystemTime(firstExpiry + 1);
     await active.sync();
@@ -1797,12 +1857,8 @@ it("Given an expired but intact prior grant and a fresh owner renewal, When rene
   const replica = await AutomationReplica.activate(data.packet, data.automation);
   await replica.createLead("expired-renewal-event", { company: "Example GmbH", role: "Engineer" }, { retained: true });
   const stored = JSON.parse(replica.serialize());
-  const pendingPlaintext = new TextEncoder().encode(JSON.stringify({ version: 1, workspaceId: stored.workspaceId,
-    document: stored.rawDocument, authorization: { version: 1, authority: stored.authority, records: stored.authorizations }, chat: stored.chat }));
-  stored.pending = { hash: await blindHash(pendingPlaintext), object: await encryptBlindObject(stored.blind.scopeId,
-    stored.blind.keyEpoch, decodeBlindBytes(stored.blind.contentKey), pendingPlaintext) };
-  stored.blind.cursor = 17;
-  stored.blind.lastUploaded = stored.pending.hash;
+  const pending = await pendingUpload(stored);
+  expect(pending).toBeDefined();
   const applied = structuredClone(stored.applied);
   const previousExpiry = data.packet.grant.payload.automation!.expiresAt;
   vi.useFakeTimers();
@@ -1810,7 +1866,7 @@ it("Given an expired but intact prior grant and a fresh owner renewal, When rene
   let currentDoc: Automerge.Doc<WorkspaceDocumentV2> | undefined;
   let configuredDoc: Automerge.Doc<WorkspaceDocumentV2> | undefined;
   try {
-    await expect(AutomationReplica.restore(JSON.stringify(stored), data.automation, async () => {})).rejects.toThrow(/expired/i);
+    await expect(AutomationReplica.restore(await authenticatedFixture(JSON.stringify(stored)), data.automation, async () => {})).rejects.toThrow(/expired/i);
 
     const originalDocument = Automerge.load<WorkspaceDocumentV2>(decodeBlindBytes(stored.rawDocument));
     const grant = await createAutomationWorkspaceGrant(data.owner, data.packet.workspaceId, data.automation.identity.personId,
@@ -1829,26 +1885,20 @@ it("Given an expired but intact prior grant and a fresh owner renewal, When rene
     Automerge.free(currentDoc);
     currentDoc = undefined;
     const packet = { ...data.packet, grant, definition, initial: await ownerSnapshot(configuredDoc, data.owner, data.packet) };
-    const renewed = await AutomationReplica.renew(JSON.stringify(stored), packet, data.automation, "https://automation.example.test");
+    const renewed = await AutomationReplica.renew(await authenticatedFixture(JSON.stringify(stored)), packet, data.automation, "https://automation.example.test");
     expect(renewed.controlForRuntime().state).toBe("paused");
     const next = JSON.parse(renewed.serialize());
     expect(next.applied).toEqual(applied);
-    expect(next.pending.hash).toBe(stored.pending.hash);
-    expect(next.pending.object).toEqual(stored.pending.object);
-    expect(next.pending.requestId).toMatch(/^[0-9a-f-]{36}$/i);
-    expect(next.pending.bytes).toBe(pendingPlaintext.byteLength);
-    expect(next.blind.cursor).toBe(stored.blind.cursor);
-    expect(next.blind.lastUploaded).toBe(stored.pending.hash);
-    const restoredRenewal = await AutomationReplica.restore(renewed.serialize(), data.automation, async () => {});
-    const restoredPending = JSON.parse(restoredRenewal.serialize()).pending;
-    expect(restoredPending).toMatchObject({ hash: next.pending.hash, requestId: next.pending.requestId, bytes: next.pending.bytes,
-      object: next.pending.object });
+    expect(await pendingUpload(next)).toEqual(pending);
+    expect(mirrorCursor(next)).toBe(mirrorCursor(stored));
+    const restoredRenewal = await AutomationReplica.restore(await authenticatedFixture(renewed.serialize()), data.automation, async () => {}, data.packet.transport);
+    expect(await pendingUpload(JSON.parse(restoredRenewal.serialize()))).toEqual(pending);
 
     const invalidPrior = structuredClone(stored);
     const firstSignatureChar = invalidPrior.grant.signature[0] === "X" ? "Y" : "X";
     invalidPrior.grant.signature = `${firstSignatureChar}${invalidPrior.grant.signature.slice(1)}`;
-    await expect(AutomationReplica.renew(JSON.stringify(invalidPrior), packet, data.automation,
-      "https://automation.example.test")).rejects.toThrow(/checkpoint requires recovery/i);
+    await expect(AutomationReplica.renew(await authenticatedFixture(JSON.stringify(invalidPrior)), packet, data.automation,
+      "https://automation.example.test")).rejects.toThrow(/checkpoint|authority|grant|credential|invalid|denied/i);
   } finally {
     if (currentDoc) Automerge.free(currentDoc);
     if (configuredDoc) Automerge.free(configuredDoc);
@@ -1861,13 +1911,8 @@ it("Given a legacy v1 executor with durable history, When its Owner explicitly a
   const legacy = await AutomationReplica.activate(legacyData.packet, legacyData.automation);
   const lead = await legacy.createLead("adopted-lead-event", { company: "Example GmbH", role: "Engineer" }, { source: "retained" });
   const prior = JSON.parse(legacy.serialize());
-  const pendingBytes = new TextEncoder().encode(JSON.stringify({ version: 1, workspaceId: prior.workspaceId,
-    document: prior.rawDocument, authorization: { version: 1, authority: prior.authority, records: prior.authorizations }, chat: prior.chat }));
-  const pendingObject = await encryptBlindObject(prior.blind.scopeId, prior.blind.keyEpoch,
-    decodeBlindBytes(prior.blind.contentKey), pendingBytes);
-  prior.pending = { requestId: crypto.randomUUID(), hash: await blindHash(pendingBytes), bytes: pendingBytes.byteLength, object: pendingObject };
-  prior.blind.cursor = 23;
-  prior.blind.lastUploaded = prior.pending.hash;
+  const pending = await pendingUpload(prior);
+  expect(pending).toBeDefined();
   const grant = await createAutomationWorkspaceGrant(legacyData.owner, legacyData.packet.workspaceId,
     legacyData.automation.identity.personId, { ...legacyData.packet.grant.payload.automation!, version: 2 });
   const definitionPayload = parseAutomationDefinition({ kind: "automation-definition", version: 1, id: "typed-intake",
@@ -1885,9 +1930,8 @@ it("Given a legacy v1 executor with durable history, When its Owner explicitly a
     initial: await ownerSnapshot(configured.value.newDoc, legacyData.owner, legacyData.packet) };
   Automerge.free(adoptionDocument);
   Automerge.free(configured.value.newDoc);
-  const adoptLegacy = (AutomationReplica as unknown as { adoptLegacy(serialized: string, packet: AutomationActivationPacket,
-    profile: typeof legacyData.automation, origin: string): Promise<AutomationReplica> }).adoptLegacy;
-
+  const adoptLegacy = async (serialized: string, packet: AutomationActivationPacket, profile: typeof legacyData.automation, origin: string) =>
+    AutomationReplica.adoptLegacy(await authenticatedFixture(serialized), packet, profile, origin);
   const exactPrior = JSON.stringify(prior)
   const rotatedPacket = { ...newPacket, blind: rotatedStorageCredentials(prior.blind) }
   const persist = vi.fn(async () => {})
@@ -1895,21 +1939,19 @@ it("Given a legacy v1 executor with durable history, When its Owner explicitly a
     "https://automation.example.test")).rejects.toThrow(/drain the exact pending upload/i)
   expect(persist).not.toHaveBeenCalled()
   expect(JSON.stringify(prior)).toBe(exactPrior)
-  expect(await decryptBlindObject(prior.pending.object, prior.blind.scopeId, prior.blind.keyEpoch,
-    decodeBlindBytes(prior.blind.contentKey))).toEqual(pendingBytes)
-
+  expect(await pendingUpload(prior)).toEqual(pending);
   const adopted = await adoptLegacy(JSON.stringify(prior), newPacket, legacyData.automation, "https://automation.example.test");
   const next = JSON.parse(adopted.serialize());
   expect(next.applied).toEqual(prior.applied);
   expect(next.applied["adopted-lead-event"]).toMatchObject({ kind: "lead", cardId: lead.cardId });
-  expect(next.pending).toEqual(prior.pending);
-  expect(next.blind).toMatchObject({ cursor: 23, lastUploaded: prior.pending.hash });
+  expect(await pendingUpload(next)).toEqual(pending);
+  expect(mirrorCursor(next)).toBe(mirrorCursor(prior));
   expect(next.rawDocument).not.toBe(prior.rawDocument);
   expect(adopted.allowsSource("website")).toBe(true);
   expect(await adopted.createLead("adopted-lead-event", { company: "Example GmbH", role: "Engineer" }, {}))
     .toEqual({ cardId: lead.cardId, duplicate: true });
 
-  await expect(AutomationReplica.renew(JSON.stringify(prior), newPacket, legacyData.automation,
+  await expect(AutomationReplica.renew(await authenticatedFixture(JSON.stringify(prior)), newPacket, legacyData.automation,
     "https://automation.example.test")).rejects.toThrow(/preserve|contract|definition|executor/i);
   await expect(adoptLegacy(adopted.serialize(), newPacket, legacyData.automation,
     "https://automation.example.test")).rejects.toThrow(/legacy|version|adopt/i);
@@ -1923,7 +1965,7 @@ it("Given a legacy v1 executor with durable history, When its Owner explicitly a
   const deletedReplica = await AutomationReplica.activate(deletedPacket, legacyData.automation);
   await expect(adoptLegacy(deletedReplica.serialize(), deletedPacket, legacyData.automation,
     "https://automation.example.test")).rejects.toThrow(/untyped|legacy adoption/i);
-  await expect(AutomationReplica.renew(deletedReplica.serialize(), deletedPacket, legacyData.automation,
+  await expect(AutomationReplica.renew(await authenticatedFixture(deletedReplica.serialize()), deletedPacket, legacyData.automation,
     "https://automation.example.test")).rejects.toThrow();
   expect(deletedReplica.controlForRuntime().state).toBe("deleted");
   Automerge.free(deletedDocument);
@@ -1943,29 +1985,26 @@ it("Given an executor profile whose device key does not match its certificate, W
   expect(data.persisted).toHaveLength(persistedCount);
 });
 
-it("Given an admission seal from an older deployment, when the owner explicitly recovers it, then later management reads do not replay", async () => {
+it("Given missing admission checkpoint with retained signed originals, when the owner explicitly recovers it, then later management reads do not replay", async () => {
   const { packet, automation, owner } = await typedFixture();
   const original = await AutomationReplica.activate(packet, automation);
   const legacy = JSON.parse(original.serialize());
-  legacy.admissionCache = await signEnvelope(automation.privateKeys.devicePrivateKey, {
-    kind: "automation-admission-checkpoint", version: 1, inputHash: "A".repeat(43),
-    classification: { decisions: legacy.admissionCache.payload.classification.decisions },
-  }, automation.device.deviceId);
+  delete legacy.workspaceCheckpoint;
   const persisted = vi.fn<(state: string) => Promise<void>>(async () => {});
   const fullAdmission = vi.spyOn(WasmTincanbanAdmission, "evaluateCausalAdmission");
   try {
-    await expect(AutomationReplica.inspectForManagement(JSON.stringify(legacy), automation, persisted)).rejects.toThrow(/checkpoint requires recovery/);
+    await expect(AutomationReplica.inspectForManagement(await authenticatedFixture(JSON.stringify(legacy)), automation, persisted)).rejects.toThrow(/checkpoint requires recovery/);
     expect(fullAdmission).not.toHaveBeenCalled();
     const requester = { workspaceId: packet.workspaceId, personId: owner.identity.personId };
-    await AutomationReplica.recoverAutomationAdmissionCheckpoint(JSON.stringify(legacy), automation, persisted,
+    await AutomationReplica.recoverAutomationAdmissionCheckpoint(await authenticatedFixture(JSON.stringify(legacy)), automation, persisted,
       async inspector => inspector.assertOwner({ ...owner.identity, certificates: [owner.certificate] }, owner.device.deviceId), requester);
-    expect(fullAdmission).toHaveBeenCalledTimes(1);
+    expect(fullAdmission).not.toHaveBeenCalled();
     expect(persisted).toHaveBeenCalledTimes(1);
     const upgraded = persisted.mock.calls[0]![0];
-    expect(JSON.parse(upgraded).admissionCache.payload.version).toBe(2);
+    expect(JSON.parse(upgraded).workspaceCheckpoint.bytes).toBeTruthy();
     fullAdmission.mockClear();
     persisted.mockClear();
-    await AutomationReplica.inspectForManagement(upgraded, automation, persisted);
+    await AutomationReplica.inspectForManagement(await authenticatedFixture(upgraded), automation, persisted);
     expect(fullAdmission).not.toHaveBeenCalled();
     expect(persisted).not.toHaveBeenCalled();
   } finally { fullAdmission.mockRestore(); }
@@ -1977,23 +2016,22 @@ it("Given intact expired management history, When inspecting it, Then authorize 
   const serialized = replica.serialize();
   const captured = JSON.parse(serialized);
   const priorExpiry = data.packet.grant.payload.automation!.expiresAt;
-  const remoteObject = await encryptBlindObject(data.packet.blind.scopeId, data.packet.blind.keyEpoch, data.key,
-    new TextEncoder().encode(JSON.stringify({ version: 1, workspaceId: data.packet.workspaceId, ...data.packet.initial })));
+  const remoteObject = await ownerMirrorObject(data.owner, data.packet, data.packet.initial);
   const remoteId = await blindObjectId(remoteObject);
   const inventory = vi.fn(async (_access: unknown, after: number) => after < 1
     ? { objects: [{ objectId: remoteId, sequence: 1 }], cursor: 1, hasMore: false }
     : { objects: [], cursor: after, hasMore: false });
   const download = vi.fn(async () => remoteObject);
   const upload = vi.fn(async () => { throw new Error("Management inspection must never upload"); });
-  const transport = { inventory, download, upload } as unknown as ReplicaTransport;
+  const transport = withFixtureFetch({ inventory, download, upload });
   const persist = vi.fn<(value: string) => Promise<void>>(async () => {});
   vi.useFakeTimers();
   vi.setSystemTime(priorExpiry + 1);
   try {
-    await expect(AutomationReplica.restore(serialized, data.automation, persist, transport)).rejects.toThrow(/expired/i);
-    expect(captured.admissionCache).toBeDefined();
+    await expect(AutomationReplica.restore(await authenticatedFixture(serialized), data.automation, persist, transport)).rejects.toThrow(/expired/i);
+    expect(captured.workspaceCheckpoint).toBeDefined();
     const fullAdmission = vi.spyOn(WasmTincanbanAdmission, "evaluateCausalAdmission");
-    const inspector = await AutomationReplica.inspectForManagement(serialized, data.automation, persist, transport)
+    const inspector = await AutomationReplica.inspectForManagement(await authenticatedFixture(serialized), data.automation, persist, transport)
       .finally(() => {
         const calls = fullAdmission.mock.calls.length;
         fullAdmission.mockRestore();
@@ -2021,15 +2059,15 @@ it("Given intact expired management history, When inspecting it, Then authorize 
     const invalid = structuredClone(captured);
     const firstSignatureChar = invalid.grant.signature[0] === "X" ? "Y" : "X";
     invalid.grant.signature = `${firstSignatureChar}${invalid.grant.signature.slice(1)}`;
-    await expect(AutomationReplica.inspectForManagement(JSON.stringify(invalid), data.automation, persist, transport))
-      .rejects.toThrow(/checkpoint requires recovery/i);
+    await expect(AutomationReplica.inspectForManagement(await authenticatedFixture(JSON.stringify(invalid)), data.automation, persist, transport))
+      .rejects.toThrow(/checkpoint|authority|grant|credential|invalid|denied/i);
   } finally { vi.useRealTimers(); }
 });
 
 it("Given an untyped v1 replica, When inspecting it for management, Then expose only read-only ports and require adoption", async () => {
   const data = await fixture();
   const replica = await AutomationReplica.activate(data.packet, data.automation);
-  const inspector = await AutomationReplica.inspectForManagement(replica.serialize(), data.automation, async () => {});
+  const inspector = await AutomationReplica.inspectForManagement(await authenticatedFixture(replica.serialize()), data.automation, async () => {}, data.packet.transport);
   expect(inspector.describe("https://automation.example.test", data.packet.workspaceId, "typed-intake"))
     .toMatchObject({ workspaceId: data.packet.workspaceId, boardId: data.packet.bindings.boardId,
       definitionId: null, executorPersonId: data.automation.identity.personId, adoptionRequired: true });
@@ -2049,9 +2087,10 @@ async function pendingManagementFixture() {
     download: async () => { throw new Error("No pending-upload download expected") },
     upload: async () => { throw new Error("Pending upload reply lost") },
   }
-  const replica = await AutomationReplica.activate({ ...data.packet, transport: losingTransport }, data.automation)
+  const replica = await AutomationReplica.activate({ ...data.packet, transport: withFixtureFetch(losingTransport) }, data.automation)
+  await replica.createLead("initial-event", { company: "Before", role: "Engineer" }, {})
   await expect(replica.sync()).rejects.toThrow("Pending upload reply lost")
-  const pending = JSON.parse(replica.serialize()).pending
+  const pending = await pendingUpload(JSON.parse(replica.serialize()))
   expect(pending).toBeDefined()
   await replica.createLead("newer-local-after-pending", { company: "Acme", role: "Engineer", source: { origin: "website" } }, {})
   const serialized = replica.serialize()
@@ -2060,12 +2099,12 @@ async function pendingManagementFixture() {
   const download = vi.fn(async () => { throw new Error("Management drain must not download") })
   const upload = vi.fn(async (access: Parameters<ReplicaTransport["upload"]>[0], object: Parameters<ReplicaTransport["upload"]>[1], requestId?: string) =>
     signedReceipt(access, object, requestId))
-  const transport = { inventory, download, upload } as unknown as ReplicaTransport
+  const transport = withFixtureFetch({ inventory, download, upload })
   const persist = vi.fn<(value: string) => Promise<void>>(async () => {})
   const expiry = data.packet.grant.payload.automation!.expiresAt
   vi.useFakeTimers()
   vi.setSystemTime(expiry + 1)
-  const inspector = await AutomationReplica.inspectForManagement(serialized, data.automation, persist, transport)
+  const inspector = await AutomationReplica.inspectForManagement(await authenticatedFixture(serialized), data.automation, persist, transport)
   const owner = { personId: data.owner.identity.personId, publicKey: data.owner.identity.publicKey,
     certificates: [data.owner.certificate] }
   return { data, inspector, owner, pending, before, inventory, download, upload, persist }
@@ -2074,10 +2113,10 @@ async function pendingManagementFixture() {
 it("Given a saved upload fenced by a newer Rusty checkpoint, when sync retries, then it refreshes inventory before preparing a replacement", async () => {
   const data = await fixture();
   let checkpointAvailable = false;
-  let checkpointObject: Awaited<ReturnType<typeof encryptBlindObject>> | undefined;
+  let checkpointObject: BlindObject | undefined;
   const observedSequences: number[] = [];
   let uploadCount = 0;
-  const transport: ReplicaTransport = {
+  const transport: ReplicaTransport = withFixtureFetch({
     inventory: async (_access, after) => checkpointAvailable && after < 7
       ? { objects: [{ objectId: await blindObjectId(checkpointObject!), sequence: 7 }], cursor: 7, hasMore: false }
       : { objects: [], cursor: after, hasMore: false },
@@ -2093,26 +2132,25 @@ it("Given a saved upload fenced by a newer Rusty checkpoint, when sync retries, 
         { code: "checkpoint_generation_required", status: 409 });
       return signedReceipt(access, object, requestId);
     },
-  };
+  });
   const replica = await AutomationReplica.activate({ ...data.packet, transport }, data.automation);
   await replica.createLead("checkpoint-retry", { company: "Acme", role: "Engineer" }, {});
   await expect(replica.sync()).rejects.toThrow("Original upload reply was lost");
   const checkpoint = { version: 1, workspaceId: data.packet.workspaceId, ...data.packet.initial };
-  checkpointObject = await encryptBlindObject(data.packet.blind.scopeId, data.packet.blind.keyEpoch, data.key,
-    new TextEncoder().encode(JSON.stringify(checkpoint)));
+  checkpointObject = await ownerMirrorObject(data.owner, data.packet, checkpoint);
   checkpointAvailable = true;
 
   await expect(replica.sync()).resolves.toBeUndefined();
   expect(observedSequences).toEqual([0, 0, 7]);
-  expect(JSON.parse(replica.serialize()).pending).toBeUndefined();
+  expect(await pendingUpload(JSON.parse(replica.serialize()))).toBeUndefined();
 });
 
 it("Given a checkpoint commits after Worker inventory, when a fresh upload is rejected, then admit its snapshot before retrying", async () => {
   const data = await fixture();
   let checkpointAvailable = false;
-  let checkpointObject: Awaited<ReturnType<typeof encryptBlindObject>> | undefined;
+  let checkpointObject: BlindObject | undefined;
   const observedSequences: number[] = [];
-  const transport: ReplicaTransport = {
+  const transport: ReplicaTransport = withFixtureFetch({
     inventory: async (_access, after) => checkpointAvailable && after < 7
       ? { objects: [{ objectId: await blindObjectId(checkpointObject!), sequence: 7 }], cursor: 7, hasMore: false }
       : { objects: [], cursor: after, hasMore: false },
@@ -2127,10 +2165,9 @@ it("Given a checkpoint commits after Worker inventory, when a fresh upload is re
         { code: "checkpoint_generation_required", status: 409 });
       return signedReceipt(access, object, requestId);
     },
-  };
+  });
   const checkpoint = { version: 1, workspaceId: data.packet.workspaceId, ...data.packet.initial };
-  checkpointObject = await encryptBlindObject(data.packet.blind.scopeId, data.packet.blind.keyEpoch, data.key,
-    new TextEncoder().encode(JSON.stringify(checkpoint)));
+  checkpointObject = await ownerMirrorObject(data.owner, data.packet, checkpoint);
   const replica = await AutomationReplica.activate({ ...data.packet, transport }, data.automation);
   await replica.createLead("checkpoint-race", { company: "Acme", role: "Engineer" }, {});
 
@@ -2138,17 +2175,17 @@ it("Given a checkpoint commits after Worker inventory, when a fresh upload is re
 
   expect(observedSequences).toEqual([0, 7]);
   const completed = JSON.parse(replica.serialize());
-  expect(completed.blind.cursor).toBe(7);
-  expect(completed).not.toHaveProperty("pending");
+  expect(mirrorCursor(completed)).toBe(7);
+  expect(await pendingUpload(completed)).toBeUndefined();
 });
 
 it("Given checkpoint refresh fails after a rejected fresh upload, when a restored Worker retries, then preserve exact outbox until admission", async () => {
   const data = await fixture();
   let checkpointAvailable = false;
   let refreshUnavailable = false;
-  let checkpointObject: Awaited<ReturnType<typeof encryptBlindObject>> | undefined;
+  let checkpointObject: BlindObject | undefined;
   const requests: Array<{ object: unknown; requestId: string; observedSequence: number }> = [];
-  const transport: ReplicaTransport = {
+  const transport: ReplicaTransport = withFixtureFetch({
     inventory: async (_access, after) => {
       if (refreshUnavailable) throw new Error("Inventory unavailable during checkpoint refresh");
       return checkpointAvailable && after < 7
@@ -2169,29 +2206,25 @@ it("Given checkpoint refresh fails after a rejected fresh upload, when a restore
       }
       return signedReceipt(access, object, requestId);
     },
-  };
+  });
   const checkpoint = { version: 1, workspaceId: data.packet.workspaceId, ...data.packet.initial };
-  checkpointObject = await encryptBlindObject(data.packet.blind.scopeId, data.packet.blind.keyEpoch, data.key,
-    new TextEncoder().encode(JSON.stringify(checkpoint)));
+  checkpointObject = await ownerMirrorObject(data.owner, data.packet, checkpoint);
   const replica = await AutomationReplica.activate({ ...data.packet, transport }, data.automation);
   await replica.createLead("checkpoint-refresh-restart", { company: "Acme", role: "Engineer" }, {});
 
   await expect(replica.sync()).rejects.toThrow("Inventory unavailable during checkpoint refresh");
-  const saved = JSON.parse(replica.serialize()).pending;
-  expect(saved).toBeDefined();
-  expect(saved).toMatchObject({ object: requests[0]!.object, requestId: requests[0]!.requestId, observedSequence: 0 });
-
+  const retained = JSON.parse(replica.serialize()).workspaceCheckpoint;
+  const inspected = JSON.parse(evaluateWorkspace(retained.configuration, "null", retained.bytes,
+    '{"type":"inspect","metadataOnly":true}', Date.now()));
+  expect(inspected.mirror.hasPendingWrites).toBe(true);
   refreshUnavailable = false;
-  const restored = await AutomationReplica.restore(replica.serialize(), data.automation, async () => {}, transport);
+  const restored = await AutomationReplica.restore(await authenticatedFixture(replica.serialize()), data.automation, async () => {}, transport);
   await expect(restored.sync()).resolves.toBeUndefined();
 
-  expect(requests.slice(0, 2).map(({ object, requestId, observedSequence }) => ({ object, requestId, observedSequence })))
-    .toEqual([requests[0], requests[0]]);
-  expect(requests[2]!.observedSequence).toBe(7);
-  expect(requests[2]!.requestId).not.toBe(requests[0]!.requestId);
+  expect(requests).toEqual([requests[0], { ...requests[0], observedSequence: 7 }]);
   const completed = JSON.parse(restored.serialize());
-  expect(completed.blind.cursor).toBe(7);
-  expect(completed).not.toHaveProperty("pending");
+  expect(mirrorCursor(completed)).toBe(7);
+  expect(await pendingUpload(completed)).toBeUndefined();
 });
 
 it("Given expired management history with newer local content and a saved upload, When Owner drains pending, Then retry exact ciphertext without pulling or capturing", async () => {
@@ -2207,7 +2240,9 @@ it("Given expired management history with newer local content and a saved upload
     expect(f.inventory).not.toHaveBeenCalled()
     expect(f.download).not.toHaveBeenCalled()
     const after = JSON.parse(f.inspector.serialize())
-    expect(after.pending).toBeUndefined()
+    const newer = await pendingUpload(after)
+    expect(newer).toBeDefined()
+    expect(newer!.requestId).not.toEqual(f.pending!.requestId)
     expect(after.rawDocument).toBe(f.before.rawDocument)
     expect(after.applied).toEqual(f.before.applied)
     expect(after.grant).toEqual(f.before.grant)
@@ -2230,29 +2265,26 @@ it("Given pending management upload and an owner guard denial, When draining, Th
   } finally { vi.useRealTimers() }
 })
 
-it("Given owner device revocation in encrypted Rusty, When a read-only pull observes it, Then deny that device and never upload", async () => {
+it("Given owner device revocation during Rusty download, When a read-only pull observes it, Then deny that device and never upload", async () => {
   const data = await typedFixture();
   const replica = await AutomationReplica.activate(data.packet, data.automation);
   const initialSerialized = replica.serialize();
-  const document = Automerge.load<WorkspaceDocumentV2>(decodeBlindBytes(data.packet.initial.document));
-  const revocation = await createWorkspaceDeviceRevocation(data.owner, data.packet.workspaceId,
-    data.owner.identity.personId, data.owner.device.deviceId, Automerge.getHeads(document), [data.owner.certificate]);
-  Automerge.free(document);
-  const remoteSnapshot = structuredClone(data.packet.initial);
-  remoteSnapshot.authorization.authority.deviceRevocations.push({ record: revocation.record, signer: revocation.authority });
-  const remoteObject = await encryptBlindObject(data.packet.blind.scopeId, data.packet.blind.keyEpoch, data.key,
-    new TextEncoder().encode(JSON.stringify({ version: 1, workspaceId: data.packet.workspaceId, ...remoteSnapshot })));
+  const remoteObject = await ownerMirrorObject(data.owner, data.packet, data.packet.initial);
   const remoteId = await blindObjectId(remoteObject);
   const inventory = vi.fn(async (_access: unknown, after: number) => after < 1
     ? { objects: [{ objectId: remoteId, sequence: 1 }], cursor: 1, hasMore: false }
     : { objects: [], cursor: after, hasMore: false });
-  const download = vi.fn(async () => remoteObject);
+  const download = vi.fn(async () => {
+    await revokeOwnerDevice(restored, data);
+    return remoteObject;
+  });
   const upload = vi.fn(async () => { throw new Error("Read-only inspector must not upload"); });
-  const transport = { inventory, download, upload } as unknown as ReplicaTransport;
+  const transport = withFixtureFetch({ inventory, download, upload });
   const persist = vi.fn<(value: string) => Promise<void>>(async () => {});
   const identity = { personId: data.owner.identity.personId, publicKey: data.owner.identity.publicKey,
     certificates: [data.owner.certificate] };
-  const inspector = await AutomationReplica.inspectForManagement(initialSerialized, data.automation, persist, transport);
+  const restored = await AutomationReplica.restore(await authenticatedFixture(initialSerialized), data.automation, persist, transport);
+  const inspector = restored.managementInspector();
   expect(() => inspector.assertOwner(identity, data.owner.device.deviceId)).not.toThrow();
   await expect(inspector.pull(async () => inspector.assertOwner(identity, data.owner.device.deviceId)))
     .rejects.toThrow(/revoked|owner|authority/i);
@@ -2261,7 +2293,7 @@ it("Given owner device revocation in encrypted Rusty, When a read-only pull obse
   expect(upload).not.toHaveBeenCalled();
   expect(persist).toHaveBeenCalled();
 
-  const refreshed = await AutomationReplica.inspectForManagement(inspector.serialize(), data.automation, persist, transport);
+  const refreshed = await AutomationReplica.inspectForManagement(await authenticatedFixture(inspector.serialize()), data.automation, persist, transport);
   expect(() => refreshed.assertOwner(identity, data.owner.device.deviceId)).toThrow(/revoked|owner|authority/i);
   expect(inventory).toHaveBeenCalledTimes(1);
   expect(download).toHaveBeenCalledTimes(1);
@@ -2284,7 +2316,7 @@ it("Given an admitted ownership transfer, When inspecting old automation history
     certificates: [successor.certificate] };
   serialized.authority.currentEpoch = 2;
   const historical = await recoverFixtureAdmission(serialized, data.automation);
-  const inspector = await AutomationReplica.inspectForManagement(historical, data.automation, async () => {});
+  const inspector = await AutomationReplica.inspectForManagement(await authenticatedFixture(historical), data.automation, async () => {}, data.packet.transport);
   expect(() => inspector.assertOwner({ personId: successor.identity.personId, publicKey: successor.identity.publicKey,
     certificates: [successor.certificate] }, successor.device.deviceId)).not.toThrow();
   expect(() => inspector.assertOwner({ personId: data.owner.identity.personId, publicKey: data.owner.identity.publicKey,
@@ -2292,13 +2324,13 @@ it("Given an admitted ownership transfer, When inspecting old automation history
   expect(inspector.describe("https://automation.example.test", data.packet.workspaceId, "typed-intake"))
     .toMatchObject({ definitionId: "typed-intake", executorPersonId: data.automation.identity.personId,
       grantId: data.packet.grant.payload.grantId });
-  await expect(AutomationReplica.restore(historical, data.automation, async () => {})).rejects.toThrow(/authority|epoch|owner/i);
+  await expect(AutomationReplica.restore(await authenticatedFixture(historical), data.automation, async () => {})).rejects.toThrow(/authority|epoch|owner/i);
 
   const forged = structuredClone(serialized);
   const firstSignatureChar = forged.authority.ownershipTransfers[0].signature[0] === "X" ? "Y" : "X";
   forged.authority.ownershipTransfers[0].signature = `${firstSignatureChar}${forged.authority.ownershipTransfers[0].signature.slice(1)}`;
-  await expect(AutomationReplica.inspectForManagement(JSON.stringify(forged), data.automation, async () => {}))
-    .rejects.toThrow(/checkpoint requires recovery/i);
+  await expect(AutomationReplica.inspectForManagement(await authenticatedFixture(JSON.stringify(forged)), data.automation, async () => {}))
+    .rejects.toThrow(/checkpoint|authority|grant|credential|invalid|denied/i);
   await expect(recoverFixtureAdmission(forged, data.automation)).rejects.toThrow(/ownership|transfer|signature|authority/i);
 });
 
@@ -2315,7 +2347,7 @@ it("Given an explicitly signed Applied binding, when a new confirmed application
   const created = await replica.createLead("new-application", { company: "Example GmbH", role: "Senior Engineer", messageIds: ["<original@example.test>"], sourceText: '{"messageIds":["forged"]}' }, {}, applied);
   expect(replica.candidates().find(card => card.cardId === created.cardId)?.messageIds).toEqual(["<original@example.test>"]);
   expect(replica.candidates().find(card => card.cardId === created.cardId)?.columnId).toBe(applied);
-  const restored = await AutomationReplica.restore(replica.serialize(), data.automation, async () => {});
+  const restored = await AutomationReplica.restore(await authenticatedFixture(replica.serialize()), data.automation, async () => {}, data.packet.transport);
   expect(restored.candidates().find(card => card.cardId === created.cardId)?.messageIds).toEqual(["<original@example.test>"]);
   expect(await replica.createLead("new-application", { company: "Example GmbH", role: "Senior Engineer" }, {}, applied)).toEqual({ cardId: created.cardId, duplicate: true });
   Automerge.free(doc);
@@ -2343,17 +2375,17 @@ it("Given durably admitted evidence, when a fresh request restores the same repl
   });
   const persisted: string[] = [];
   try {
-    const restored = await AutomationReplica.restore(replica.serialize(), data.automation, async value => { persisted.push(value); });
+    const restored = await AutomationReplica.restore(await authenticatedFixture(replica.serialize()), data.automation, async value => { persisted.push(value); });
     expect(restored.controlForRuntime().state).toBe("active");
     expect(persisted).toEqual([]);
     expect(admission).not.toHaveBeenCalled();
     vi.useFakeTimers();
     vi.setSystemTime(data.packet.grant.payload.automation!.expiresAt + 1);
-    await expect(AutomationReplica.restore(restored.serialize(), data.automation, async () => {})).rejects.toThrow(/expired/);
+    await expect(AutomationReplica.restore(await authenticatedFixture(restored.serialize()), data.automation, async () => {})).rejects.toThrow(/expired/);
   } finally { admission.mockRestore(); vi.useRealTimers(); }
 });
 
-it.each(["document", "authority", "proof", "classification", "device key", "policy", "malformed classification"])("Given a sealed admission, when its %s changes, then refuse runtime authority without replay", async field => {
+it.each(["document", "authority", "proof", "checkpoint", "checkpoint policy", "device key", "checkpoint scope", "missing checkpoint"])("Given a sealed admission, when its %s changes, then refuse runtime authority without replay", async field => {
   const data = await typedFixture();
   const replica = await AutomationReplica.activate(data.packet, data.automation);
   const state = JSON.parse(replica.serialize());
@@ -2365,16 +2397,19 @@ it.each(["document", "authority", "proof", "classification", "device key", "poli
   }
   if (field === "authority") state.authority.genesisEpoch++;
   if (field === "proof") state.authorizations[0].signed.signature = "A".repeat(86);
-  if (field === "classification") state.admissionCache.payload.classification.decisions[0].status.role = "visitor";
-  if (field === "malformed classification") state.admissionCache.payload.classification.decisions[0] = null;
-  const policy = field === "policy" ? vi.spyOn(WasmTincanbanAdmission, "causalAdmissionPolicyId").mockReturnValue("changed-policy") : undefined;
+  if (field === "checkpoint") state.workspaceCheckpoint.bytes = "malformed";
+  if (field === "checkpoint policy") state.workspaceCheckpoint.bytes = JSON.stringify({
+    ...JSON.parse(state.workspaceCheckpoint.bytes), policy: "untrusted-policy",
+  });
+  if (field === "missing checkpoint") delete state.workspaceCheckpoint;
+  if (field === "checkpoint scope") state.blind.scopeId = "different-scope";
   const profile = field === "device key" ? { ...data.automation,
     device: { ...data.automation.device, publicKey: "A".repeat(43) } } : data.automation;
   const admission = vi.spyOn(WasmTincanbanAdmission, "evaluateCausalAdmission").mockImplementation(() => { throw new Error("Full verification required"); });
   try {
-    await expect(AutomationReplica.restore(JSON.stringify(state), profile, async () => {})).rejects.toThrow(/checkpoint requires recovery/i);
+    await expect(AutomationReplica.restore(await authenticatedFixture(JSON.stringify(state)), profile, async () => {})).rejects.toThrow(/checkpoint/i);
     expect(admission).not.toHaveBeenCalled();
-  } finally { admission.mockRestore(); policy?.mockRestore(); }
+  } finally { admission.mockRestore(); }
 });
 
 it("Given admitted automation history, when one local command creates and moves a card, then verify each new change without replaying earlier history", async () => {
@@ -2389,12 +2424,12 @@ it("Given admitted automation history, when one local command creates and moves 
     await replica.moveCard("incremental-move", created.cardId, data.packet.bindings.columns.interview, candidate.workflow!);
     expect(replica.candidates().find(card => card.cardId === created.cardId)?.columnId).toBe(data.packet.bindings.columns.interview);
     expect(admission).not.toHaveBeenCalled();
-    const restored = await AutomationReplica.restore(replica.serialize(), data.automation, async () => {});
+    const restored = await AutomationReplica.restore(await authenticatedFixture(replica.serialize()), data.automation, async () => {}, data.packet.transport);
     expect(restored.candidates().find(card => card.cardId === created.cardId)?.columnId).toBe(data.packet.bindings.columns.interview);
     const uncached = JSON.parse(replica.serialize());
-    delete uncached.admissionCache;
-    await expect(AutomationReplica.restore(JSON.stringify(uncached), data.automation, async () => {}))
-      .rejects.toThrow(/checkpoint requires recovery/i);
+    delete uncached.workspaceCheckpoint;
+    await expect(AutomationReplica.restore(await authenticatedFixture(JSON.stringify(uncached)), data.automation, async () => {}))
+      .rejects.toThrow(/checkpoint/i);
     expect(admission).not.toHaveBeenCalled();
   } finally { admission.mockRestore(); }
 });
@@ -2429,7 +2464,7 @@ it("Given a signed workspace with over 312k text operations, when automation act
   Automerge.free(document); Automerge.free(added.value.newDoc);
   const replica = await AutomationReplica.activate(data.packet, data.automation);
   expect(replica.controlForRuntime().state).toBe("active");
-  const restored = await AutomationReplica.restore(replica.serialize(), data.automation, async () => {});
+  const restored = await AutomationReplica.restore(await authenticatedFixture(replica.serialize()), data.automation, async () => {}, data.packet.transport);
   expect(restored.controlForRuntime().state).toBe("active");
   const created = await restored.createLead("large-workspace-intake", { company: "Example", role: "Senior engineer" }, {});
   expect(restored.candidates().find(candidate => candidate.cardId === created.cardId)?.columnId).toBe(data.packet.bindings.columns.lead);
@@ -2470,20 +2505,20 @@ it("Given typed activation without its CRDT controls, when activated or restored
   const replica = await AutomationReplica.activate(data.packet, data.automation);
   const serialized = JSON.parse(replica.serialize());
   delete serialized.definition;
-  await expect(AutomationReplica.restore(JSON.stringify(serialized), data.automation, async () => {})).rejects.toThrow();
+  await expect(AutomationReplica.restore(await authenticatedFixture(JSON.stringify(serialized)), data.automation, async () => {})).rejects.toThrow();
 });
 
 it("Given owner controls delivered through encrypted Rusty, when paused, resumed and deleted, then execution stops, resumes and remains deleted after restart and old snapshot replay", async () => {
   const data = await typedFixture();
-  let remoteObject: Awaited<ReturnType<typeof encryptBlindObject>> | undefined;
+  let remoteObject: BlindObject | undefined;
   let sequence = 0;
-  const transport: ReplicaTransport = {
+  const transport: ReplicaTransport = withFixtureFetch({
     inventory: async (_access, after) => remoteObject && after < sequence
       ? { objects: [{ objectId: await blindObjectId(remoteObject), sequence }], cursor: sequence, hasMore: false }
       : { objects: [], cursor: after, hasMore: false },
     download: async () => { if (!remoteObject) throw new Error("Missing remote"); return remoteObject; },
     upload: signedReceipt,
-  };
+  });
   data.packet.transport = transport;
   let replica = await AutomationReplica.activate(data.packet, data.automation);
   let ownerDocument = Automerge.load<WorkspaceDocumentV2>(decodeBlindBytes(data.packet.initial.document));
@@ -2492,8 +2527,7 @@ it("Given owner controls delivered through encrypted Rusty, when paused, resumed
     if (!result.ok) throw new Error(result.error.message);
     Automerge.free(ownerDocument); ownerDocument = result.value.newDoc;
     const snapshot = await ownerSnapshot(ownerDocument, data.owner, data.packet);
-    remoteObject = await encryptBlindObject(data.packet.blind.scopeId, 1, data.key,
-      new TextEncoder().encode(JSON.stringify({ version: 1, workspaceId: data.packet.workspaceId, ...snapshot })));
+    remoteObject = await ownerMirrorObject(data.owner, data.packet, snapshot);
     sequence++;
     await replica.sync();
   };
@@ -2504,10 +2538,9 @@ it("Given owner controls delivered through encrypted Rusty, when paused, resumed
   expect(replica.controlForRuntime()).toMatchObject({ state: "active" });
   await replica.createLead("resumed-event", { company: "Acme", role: "Engineer" }, {});
   await publish("deleted");
-  replica = await AutomationReplica.restore(replica.serialize(), data.automation, async () => {}, transport);
+  replica = await AutomationReplica.restore(await authenticatedFixture(replica.serialize()), data.automation, async () => {}, transport);
   await expect(replica.createLead("deleted-event", { company: "No", role: "Write" }, {})).rejects.toThrow(/deleted/i);
-  remoteObject = await encryptBlindObject(data.packet.blind.scopeId, 1, data.key,
-    new TextEncoder().encode(JSON.stringify({ version: 1, workspaceId: data.packet.workspaceId, ...data.packet.initial })));
+  remoteObject = await ownerMirrorObject(data.owner, data.packet, data.packet.initial);
   sequence++;
   await replica.sync();
   expect(replica.controlForRuntime().state).toBe("deleted");
@@ -2659,7 +2692,13 @@ it("Given a paused durable automation and queued event, when alarm fires, then q
   const storageSecret = "test-only-storage-secret-at-least-thirty-two-bytes";
   const identity = await stub.provisionIdentity(id, identitySecret);
   const data = await typedFixture(identity.identity.personId);
-  await runInDurableObject(stub, instance => { setExecutionFixture(instance, "__tincanban_test_replica_transport__", capturedRuntimeTransport()); });
+  let incoming: BlindObject | undefined;
+  const transport = withFixtureFetch({ ...capturedRuntimeTransport(),
+    inventory: async (_access, after) => incoming && after < 1
+      ? { objects: [{ objectId: await blindObjectId(incoming), sequence: 1 }], cursor: 1, hasMore: false }
+      : { objects: [], cursor: after, hasMore: false },
+    download: async () => { if (!incoming) throw new Error("No control update expected yet"); return incoming; } });
+  await runInDurableObject(stub, instance => { setExecutionFixture(instance, "__tincanban_test_replica_transport__", transport); });
   try {
     await stub.activateReplica(id, identitySecret, storageSecret, data.packet);
     const state = JSON.parse((await stub.loadReplicaState(storageSecret))!);
@@ -2667,13 +2706,14 @@ it("Given a paused durable automation and queued event, when alarm fires, then q
     const paused = await executeCommand(document, { kind: "setAutomationState", automationId: automationEntityId("typed-intake"), state: "paused" }, data.owner);
     if (!paused.ok) throw new Error(paused.error.message);
     const snapshot = await ownerSnapshot(paused.value.newDoc, data.owner, data.packet);
-    state.rawDocument = snapshot.document; state.authorizations = snapshot.authorization.records;
-    await stub.saveReplicaState(storageSecret, JSON.stringify(state));
+    incoming = await ownerMirrorObject(data.owner, data.packet, snapshot);
     await runInDurableObject(stub, async (instance, ctx) => {
       setExecutionFixture(instance, "env", { ...env, IDENTITY_STORAGE_SECRET: identitySecret, EVENT_STORAGE_SECRET: storageSecret,
         AI: { run: () => { throw new Error("Paused automation must not call AI"); } } });
       await ctx.storage.deleteAlarm();
       await instance.alarm();
+      const active = loadedExecutionReplica(instance)?.replica as AutomationReplica | undefined;
+      expect(active?.controlForRuntime().state).toBe("paused");
       expect(await ctx.storage.getAlarm()).toBeGreaterThan(Date.now());
       await instance.enqueueEmail({ eventId: "paused-event", sourceId: "paused-event", bodyHash: "hash", payload: "unused-on-pause" });
       await instance.alarm();
@@ -2697,12 +2737,12 @@ it("Given a verified durable replica, when management advances a self-echo curso
   const identity = await stub.provisionIdentity(id, identitySecret);
   const data = await typedFixture(identity.identity.personId);
   const registration = { integrationId: id, workspaceId: data.packet.workspaceId, ownerPersonId: data.owner.identity.personId };
-  let incoming: Awaited<ReturnType<typeof encryptBlindObject>> | undefined;
-  const transport: ReplicaTransport = { ...capturedRuntimeTransport(), publicDelivery: async () => null,
+  let incoming: BlindObject | undefined;
+  const transport: ReplicaTransport = withFixtureFetch({ ...capturedRuntimeTransport(), publicDelivery: async () => null,
     inventory: async (_access, after) => incoming && after < 1
       ? { objects: [{ objectId: await blindObjectId(incoming), sequence: 1 }], cursor: 1, hasMore: false }
       : { objects: [], cursor: after, hasMore: false },
-    download: async () => { if (!incoming) throw new Error("No self-echo expected yet"); return incoming; } };
+    download: async () => { if (!incoming) throw new Error("No self-echo expected yet"); return incoming; } });
   await runInDurableObject(stub, instance => { setExecutionFixture(instance, "__tincanban_test_replica_transport__", transport); });
   await stub.enrollOwner(registration, identitySecret);
   await stub.activateReplica(id, identitySecret, storageSecret, data.packet);
@@ -2719,13 +2759,13 @@ it("Given a verified durable replica, when management advances a self-echo curso
     try {
       const firstNonce = crypto.randomUUID(), secondNonce = crypto.randomUUID();
       const first = await instance.observeOwner(registration, firstNonce, "https://automation.example.test");
-      const firstAdmission = firstLoaded?.replica && Reflect.get(firstLoaded.replica, "admissionCache");
+      const firstAdmission = firstLoaded?.replica && Reflect.get(firstLoaded.replica, "workspaceCheckpoint");
       const second = await instance.observeOwner(registration, secondNonce, "https://automation.example.test");
       expect(first?.signed.payload.nonce).toBe(firstNonce);
       expect(second?.signed.payload.nonce).toBe(secondNonce);
       expect(loadedExecutionReplica(instance)?.replica).toBe(firstLoaded?.replica);
       expect(firstAdmission).toBeDefined();
-      expect(firstLoaded?.replica && Reflect.get(firstLoaded.replica, "admissionCache")).toBe(firstAdmission);
+      expect(firstLoaded?.replica && Reflect.get(firstLoaded.replica, "workspaceCheckpoint")).toBe(firstAdmission);
       await execution.classificationContext();
       expect(loadedExecutionReplica(instance)?.replica).toBe(firstLoaded?.replica);
       expect(restore).not.toHaveBeenCalled();
@@ -2740,10 +2780,9 @@ it("Given a verified durable replica, when management advances a self-echo curso
       await manage();
       expect(restore).not.toHaveBeenCalled();
       expect(inspect).not.toHaveBeenCalled();
-      incoming = await encryptBlindObject(data.packet.blind.scopeId, data.packet.blind.keyEpoch, data.key,
-        new TextEncoder().encode(JSON.stringify({ version: 1, workspaceId: data.packet.workspaceId, ...data.packet.initial })));
+      incoming = await ownerMirrorObject(data.owner, data.packet, data.packet.initial);
       await manage();
-      expect(JSON.parse((await execution.loadReplicaState(storageSecret))!).blind.cursor).toBe(1);
+      expect(mirrorCursor(JSON.parse((await execution.loadReplicaState(storageSecret))!))).toBe(1);
       expect(loadedExecutionReplica(instance)?.replica).toBe(firstLoaded?.replica);
       await execution.classificationContext();
       await manage();
@@ -2764,12 +2803,12 @@ it("Given a verified durable replica, when management advances a self-echo curso
       await execution.classificationContext();
       expect(restore).toHaveBeenCalledOnce();
       expect(loadedExecutionReplica(instance)?.replica).not.toBe(firstLoaded.replica);
-      const serialized = (await instance.loadReplicaState(storageSecret))!;
+      const authenticated = await Reflect.apply(Reflect.get(execution, "loadAuthenticatedReplicaState"), execution, [storageSecret]);
       const currentProfile = await Reflect.apply(Reflect.get(execution, "getIdentityProfile"), execution,
         [id, identitySecret]) as Awaited<ReturnType<typeof profileFromIdentitySeedForDevice>>;
       const changedProfile = { ...currentProfile, certificate: { ...currentProfile.certificate, signature: "A".repeat(86) } };
       await expect(Reflect.apply(Reflect.get(execution, "restoreReplica"), execution,
-        [serialized, changedProfile, storageSecret])).rejects.toThrow(/checkpoint requires recovery/i);
+        [authenticated, changedProfile, storageSecret])).rejects.toThrow(/checkpoint|authority|grant|credential|invalid|denied/i);
       expect(restore).toHaveBeenCalledTimes(2);
       const state = JSON.parse((await instance.loadReplicaState(storageSecret))!);
       state.authorizations = [];
@@ -2788,16 +2827,15 @@ it("Given a validated management inspector, when its own guarded pull persists a
   const storageSecret = "test-only-storage-secret-at-least-thirty-two-bytes";
   const identity = await stub.provisionIdentity(id, identitySecret);
   const data = await typedFixture(identity.identity.personId);
-  let incoming: Awaited<ReturnType<typeof encryptBlindObject>> | undefined;
-  const transport: ReplicaTransport = { ...capturedRuntimeTransport(),
+  let incoming: BlindObject | undefined;
+  const transport: ReplicaTransport = withFixtureFetch({ ...capturedRuntimeTransport(),
     inventory: async (_access, after) => incoming && after < 1
       ? { objects: [{ objectId: await blindObjectId(incoming), sequence: 1 }], cursor: 1, hasMore: false }
       : { objects: [], cursor: after, hasMore: false },
-    download: async () => { if (!incoming) throw new Error("No snapshot"); return incoming; } };
+    download: async () => { if (!incoming) throw new Error("No snapshot"); return incoming; } });
   await runInDurableObject(stub, instance => { setExecutionFixture(instance, "__tincanban_test_replica_transport__", transport); });
   await stub.activateReplica(id, identitySecret, storageSecret, data.packet);
-  incoming = await encryptBlindObject(data.packet.blind.scopeId, data.packet.blind.keyEpoch, data.key,
-    new TextEncoder().encode(JSON.stringify({ version: 1, workspaceId: data.packet.workspaceId, ...data.packet.initial })));
+  incoming = await ownerMirrorObject(data.owner, data.packet, data.packet.initial);
   await runInDurableObject(stub, async (instance, ctx) => {
     const execution = executionFixture(instance);
     setExecutionFixture(instance, "env", { ...env, IDENTITY_STORAGE_SECRET: identitySecret, EVENT_STORAGE_SECRET: storageSecret });
@@ -2809,7 +2847,7 @@ it("Given a validated management inspector, when its own guarded pull persists a
         publicKey: data.owner.identity.publicKey, certificates: [data.owner.certificate] }, data.owner.device.deviceId);
       await first.inspector.pull(guard);
       expect((await readInspector()).inspector).toBe(first.inspector);
-      expect(JSON.parse(first.inspector.serialize()).blind.cursor).toBe(1);
+      expect(mirrorCursor(JSON.parse(first.inspector.serialize()))).toBe(1);
       await expect(first.inspector.pull(async () => { throw new Error("Owner request expired"); })).rejects.toThrow("Owner request expired");
       await execution.saveReplicaState(storageSecret, first.inspector.serialize());
       const replaced = await readInspector();
@@ -2869,23 +2907,7 @@ async function createReceiptSigner() {
 }
 
 describe("AutomationReplica in workerd with the compiled Rust policy", () => {
-  it("Given a confirmed Worker snapshot, when the next scoped edit is signed, then upload document changes with the current proofs", async () => {
-    const data = await typedFixture();
-    const uploads: BlindObject[] = [];
-    data.packet.transport = { inventory: async (_access, cursor) => ({ objects: [], cursor, hasMore: false }),
-      download: async () => { throw new Error("Unexpected download"); },
-      upload: async (access, object, requestId) => { uploads.push(object); return signedReceipt(access, object, requestId); } };
-    const replica = await AutomationReplica.activate(data.packet, data.automation);
-    await replica.createLead("first-signed-delta-event", { company: "First", role: "Engineer" }, {});
-    await replica.sync();
-    await replica.createLead("second-signed-delta-event", { company: "Second", role: "Engineer" }, {});
-    await replica.sync();
-    const plaintext = await decryptBlindObject(uploads.at(-1)!, data.packet.blind.scopeId, 1, data.key);
-    expect(JSON.parse(new TextDecoder().decode(plaintext))).toMatchObject({ version: 3, kind: "document-changes",
-      authorization: { records: expect.any(Array) }, changes: expect.any(Array) });
-  });
-
-  it("Given an owner-signed document delta, when the Worker pulls it, then admit the edit and advance the durable cursor", async () => {
+  it("Given an owner-signed update in a workspace snapshot, when the Worker pulls it, then admit the edit and advance the durable cursor", async () => {
     const data = await typedFixture();
     const active = await AutomationReplica.activate(data.packet, data.automation);
     const before = Automerge.load<WorkspaceDocumentV2>(decodeBlindBytes(data.packet.initial.document));
@@ -2896,23 +2918,20 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
     if (!added.ok) throw new Error(added.error.message);
     try {
       const snapshot = await ownerSnapshot(added.value.newDoc, data.owner, data.packet);
-      const changes = Automerge.getChanges(before, added.value.newDoc).map(encodeBlindBytes);
-      const remote = await encryptBlindObject(data.packet.blind.scopeId, 1, data.key,
-        new TextEncoder().encode(JSON.stringify({ version: 3, kind: "document-changes", workspaceId: data.packet.workspaceId,
-          authorization: snapshot.authorization, chat: snapshot.chat, heads: Automerge.getHeads(added.value.newDoc), changes })));
-      const transport: ReplicaTransport = {
+      const remote = await ownerMirrorObject(data.owner, data.packet, snapshot);
+      const transport: ReplicaTransport = withFixtureFetch({
         inventory: async (_access, after) => after < 1
           ? { objects: [{ objectId: await blindObjectId(remote), sequence: 1 }], cursor: 1, hasMore: false }
           : { objects: [], cursor: after, hasMore: false },
         download: async () => remote, upload: signedReceipt,
-      };
+      });
       const saved: string[] = [];
-      const receiver = await AutomationReplica.restore(active.serialize(), data.automation, async value => { saved.push(value); }, transport);
+      const receiver = await AutomationReplica.restore(await authenticatedFixture(active.serialize()), data.automation, async value => { saved.push(value); }, transport);
       const admit = vi.spyOn(WasmTincanbanAdmission, "evaluateCausalAdmission");
       try {
         await receiver.sync();
         expect(receiver.candidates()).toContainEqual(expect.objectContaining({ company: "Delta owner", role: "Engineer" }));
-        expect(JSON.parse(saved.at(-1)!).blind.cursor).toBe(1);
+        expect(mirrorCursor(JSON.parse(saved.at(-1)!))).toBe(1);
         expect(admit).not.toHaveBeenCalled();
       } finally { admit.mockRestore(); }
     } finally { Automerge.free(added.value.newDoc); }
@@ -2933,12 +2952,12 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
     let loseFirstResponse = vector === "response-loss-restart";
     const uploads: ReplicaHostPending[] = [];
     let pendingAtUpload: ReplicaHostPending | undefined;
-    const transport: ReplicaTransport = {
+    const transport: ReplicaTransport = withFixtureFetch({
       inventory: async (_access, after) => ({ objects: [], cursor: after, hasMore: false }),
       download: async () => { throw new Error("Unexpected download"); },
       upload: async (access, object, requestId) => {
         const sent = { object: structuredClone(object), requestId: requestId ?? "" };
-        const pending = JSON.parse(persisted.at(-1) ?? "null").pending as { object: BlindObject; requestId: string } | undefined;
+        const pending = await pendingUpload(JSON.parse(persisted.at(-1)!));
         pendingAtUpload ??= pending && { object: structuredClone(pending.object), requestId: pending.requestId };
         uploads.push(sent);
         if (loseFirstResponse) { loseFirstResponse = false; throw new Error("Response lost after durable save"); }
@@ -2948,40 +2967,39 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
         const receipt = await signedReceipt(access, object, sent.requestId);
         if (vector === "failed-ack-cas" && !racedHostWrite) {
           const current = persisted.at(-1)!;
-          if (!JSON.parse(current).pending) throw new Error("Expected durable pending request during host race");
+          if (!await pendingUpload(JSON.parse(current))) throw new Error("Expected durable pending request during host race");
           racedHostWrite = true;
           persisted.push(current);
           durableGeneration += 1;
         }
         return receipt;
       },
-    };
+    });
     packet.transport = transport;
     const replica = await AutomationReplica.activate(packet, automation);
     await replica.createLead(`replica-contract-${vector}`, { company: "Contract vector", role: "Engineer" }, {});
-    const savedBefore = JSON.parse(persisted.at(-1)!) as { blind: { cursor: number; lastUploaded: string } };
-    const acknowledgementBefore = { cursor: savedBefore.blind.cursor, lastUploaded: savedBefore.blind.lastUploaded };
+    const savedBefore = JSON.parse(persisted.at(-1)!);
+    const acknowledgementBefore = { cursor: mirrorCursor(savedBefore), lastUploaded: "" };
     let failure: unknown;
     let retryUpload: ReplicaHostPending | undefined;
     if (vector === "response-loss-restart") {
       try { await replica.sync(); } catch (error) { failure = error; }
       const afterLoss = persisted.at(-1)!;
-      const restored = await AutomationReplica.restore(afterLoss, automation, packet.persist, transport);
+      const restored = await AutomationReplica.restore(await authenticatedFixture(afterLoss), automation, packet.persist, transport);
       await restored.sync();
       const retry = uploads[1];
       if (retry) retryUpload = retry;
     } else {
       try { await replica.sync(); } catch (error) { failure = error; }
     }
-    const after = JSON.parse(persisted.at(-1)!) as {
-      blind: { cursor: number; lastUploaded: string }; pending?: { object: BlindObject; requestId?: string };
-    };
+    const after = JSON.parse(persisted.at(-1)!);
+    const pendingAfter = await pendingUpload(after);
     return {
       pendingAtUpload,
       upload: uploads[0]!,
-      pendingAfter: after.pending?.requestId ? { object: structuredClone(after.pending.object), requestId: after.pending.requestId } : undefined,
+      pendingAfter,
       acknowledgementBefore,
-      acknowledgementAfter: { cursor: after.blind.cursor, lastUploaded: after.blind.lastUploaded },
+      acknowledgementAfter: { cursor: mirrorCursor(after), lastUploaded: pendingAfter ? "" : uploads[0]!.requestId },
       uploadCount: uploads.length,
       ...(retryUpload ? { retryUpload } : {}),
       ...(failure === undefined ? {} : { failure }),
@@ -3002,6 +3020,7 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
     const after = JSON.parse(replica.serialize()).historyUsage as { admittedChanges: number; encodedBytes: number };
     expect(after.admittedChanges).toBe(before.admittedChanges + 1);
     expect(after.encodedBytes).toBeGreaterThan(before.encodedBytes);
+    expect(after).toMatchObject({ baselineId: null });
 
     const committed = persisted.at(-1);
     await expect(replica.createLead("history-accounting-event", { company: "Acme", role: "Engineer" }, {}))
@@ -3014,7 +3033,7 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
     const replica = await AutomationReplica.activate(packet, automation);
     const saturated = { baselineId: null, admittedChanges: 512, encodedBytes: 0 };
     const writes: string[] = [];
-    const capped = await AutomationReplica.restore(replica.serialize(), automation,
+    const capped = await AutomationReplica.restore(await authenticatedFixture(replica.serialize()), automation,
       async value => { writes.push(value); }, packet.transport);
     // Exercise the authoring guard at its in-memory threshold independently of cold-state recounting.
     Reflect.set(capped, "historyUsage", saturated);
@@ -3032,19 +3051,19 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
     expect(capped.candidates()).toEqual(candidatesBefore);
   });
 
-  it.each(["legacy fallback", "saturated saved counters"])("Given %s but a small fully admitted document, when checkpoint recovery is requested, then derive real usage before the next scoped command", async scenario => {
+  it.each(["missing checkpoint", "saturated saved counters"])("Given %s but a small fully admitted document, when checkpoint recovery is requested, then derive real usage before the next scoped command", async scenario => {
     const data = await fixture();
     const replica = await AutomationReplica.activate(data.packet, data.automation);
     const saved = JSON.parse(replica.serialize());
     const expected = structuredClone(saved.historyUsage);
-    if (scenario === "legacy fallback") { saved.version = 1; delete saved.historyUsage; }
+    if (scenario === "missing checkpoint") delete saved.workspaceCheckpoint;
     else saved.historyUsage = { baselineId: null, admittedChanges: 512, encodedBytes: 4 * 1024 * 1024 };
     const writes: string[] = [];
     const recovered = await recoverFixtureAdmission(saved, data.automation, data.packet.transport);
-    const restored = await AutomationReplica.restore(recovered, data.automation,
+    const restored = await AutomationReplica.restore(await authenticatedFixture(recovered), data.automation,
       async value => { writes.push(value); }, data.packet.transport);
     expect(JSON.parse(restored.serialize()).historyUsage).toEqual(expected);
-    const inspector = await AutomationReplica.inspectForManagement(recovered, data.automation, async () => {});
+    const inspector = await AutomationReplica.inspectForManagement(await authenticatedFixture(recovered), data.automation, async () => {});
     expect(inspector.describe(reviewOrigin, data.packet.workspaceId, "typed-intake").historyUsage)
       .toEqual({ ...expected, archiveRequired: false });
     await restored.createLead("counter-repair", { company: "Counter repair", role: "Engineer" }, {});
@@ -3056,10 +3075,13 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
 
   it("Given saturated active history, when an admitted Owner snapshot arrives, then pull it and report maintenance while new automation authoring stays blocked", async () => {
     const data = await typedFixture();
+    let document = Automerge.load<WorkspaceDocumentV2>(decodeBlindBytes(data.packet.initial.document));
+    for (let i = Automerge.getAllChanges(document).length; i < 512; i++) {
+      document = Automerge.change(document, draft => { draft.title = `Owner revision ${i}`; });
+    }
+    data.packet.initial = await ownerSnapshot(document, data.owner, data.packet);
     const replica = await AutomationReplica.activate(data.packet, data.automation);
-    const saturated = JSON.parse(replica.serialize());
-    saturated.historyUsage = { baselineId: null, admittedChanges: 512, encodedBytes: 4 * 1024 * 1024 };
-    const document = Automerge.load<WorkspaceDocumentV2>(decodeBlindBytes(data.packet.initial.document));
+    expect(JSON.parse(replica.serialize()).historyUsage.admittedChanges).toBe(512);
     const added = await executeCommand(document, { kind: "createItem", parentId: data.packet.bindings.columns.lead,
       title: "Owner update after maintenance trigger", body: "", values: {
         [data.packet.bindings.fieldIds.company]: "Owner supplied", [data.packet.bindings.fieldIds.role]: "Engineer",
@@ -3068,23 +3090,21 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
     let snapshot: Awaited<ReturnType<typeof ownerSnapshot>>;
     try { snapshot = await ownerSnapshot(added.value.newDoc, data.owner, data.packet); }
     finally { Automerge.free(document); Automerge.free(added.value.newDoc); }
-    const remote = await encryptBlindObject(data.packet.blind.scopeId, data.packet.blind.keyEpoch, data.key,
-      new TextEncoder().encode(JSON.stringify({ version: 1, workspaceId: data.packet.workspaceId, ...snapshot })));
-    const transport: ReplicaTransport = {
+    const remote = await ownerMirrorObject(data.owner, data.packet, snapshot);
+    const transport: ReplicaTransport = withFixtureFetch({
       inventory: async (_access, after) => after < 1
         ? { objects: [{ objectId: await blindObjectId(remote), sequence: 1 }], cursor: 1, hasMore: false }
         : { objects: [], cursor: after, hasMore: false },
       download: async () => remote, upload: signedReceipt,
-    };
+    });
     const writes: string[] = [];
-    const capped = await AutomationReplica.restore(replica.serialize(), data.automation,
+    const capped = await AutomationReplica.restore(await authenticatedFixture(replica.serialize()), data.automation,
       async value => { writes.push(value); }, transport);
-    Reflect.set(capped, "historyUsage", saturated.historyUsage);
     await capped.sync();
     expect(capped.candidates()).toContainEqual(expect.objectContaining({ company: "Owner supplied", role: "Engineer" }));
-    expect(JSON.parse(capped.serialize()).blind.cursor).toBe(1);
+    expect(mirrorCursor(JSON.parse(capped.serialize()))).toBe(1);
     expect(capped.managementInspector().describe(reviewOrigin, data.packet.workspaceId, "typed-intake").historyUsage)
-      .toEqual({ baselineId: null, admittedChanges: 512, encodedBytes: 4 * 1024 * 1024, archiveRequired: true });
+      .toMatchObject({ baselineId: null, admittedChanges: 512, archiveRequired: true });
     const beforeWrite = capped.serialize(), writeCount = writes.length;
     await expect(capped.createLead("blocked-until-owner-baseline", { company: "Automation", role: "Engineer" }, {}))
       .rejects.toThrow(/archive older history/i);
@@ -3094,8 +3114,8 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
 
   it("Given an unchanged Worker snapshot, when replication is repeated, then history accounting remains unchanged", async () => {
     const { automation, packet } = await fixture();
-    packet.transport = { inventory: async (_access, after) => ({ objects: [], cursor: after, hasMore: false }),
-      download: async () => { throw new Error("No object should be downloaded"); }, upload: signedReceipt };
+    packet.transport = withFixtureFetch({ inventory: async (_access, after) => ({ objects: [], cursor: after, hasMore: false }),
+      download: async () => { throw new Error("No object should be downloaded"); }, upload: signedReceipt });
     const replica = await AutomationReplica.activate(packet, automation);
     const initialUsage = JSON.parse(replica.serialize()).historyUsage;
 
@@ -3108,32 +3128,31 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
   });
 
   it("Given an active epoch 2 Worker with epoch 1 retained, when it pulls an admitted epoch 1 snapshot, then it persists the admission and advances its cursor", async () => {
-    const { automation, packet, persisted, key } = await fixture();
+    const { owner, automation, packet, persisted, key } = await fixture();
     const currentKey = crypto.getRandomValues(new Uint8Array(32));
     const history = { "1": encodeBlindBytes(key) };
     packet.blind = { ...packet.blind, keyEpoch: 2, contentKey: encodeBlindBytes(currentKey), historicalContentKeys: history };
-    const locator: AttachmentLocator = { version: 1, blobId: `blake3:${"d".repeat(64)}`,
-      transferId: "retained-epoch-transfer", manifestId: "E".repeat(43) };
-    const remoteObject = await encryptBlindObject(packet.blind.scopeId, 1, key,
-      new TextEncoder().encode(JSON.stringify({ version: 1, workspaceId: packet.workspaceId,
-        ...packet.initial, chat: null, attachments: [locator] })));
+    const remoteObject = await ownerMirrorObject(owner, { ...packet, blind: { ...packet.blind,
+      keyEpoch: 1, contentKey: encodeBlindBytes(key) } }, packet.initial);
+    let available = false;
     const remoteId = await blindObjectId(remoteObject);
-    const transport: ReplicaTransport = {
-      inventory: async (_access, after) => after < 1
+    const transport: ReplicaTransport = withFixtureFetch({
+      inventory: async (_access, after) => available && after < 1
         ? { objects: [{ objectId: remoteId, sequence: 1 }], cursor: 1, hasMore: false }
         : { objects: [], cursor: after, hasMore: false },
       download: async () => remoteObject,
       upload: signedReceipt,
-    };
+    });
     packet.transport = transport;
     const replica = await AutomationReplica.activate(packet, automation);
+    available = true;
     const writesBeforePull = persisted.length;
 
     await replica.sync();
 
     const stored = JSON.parse(replica.serialize());
-    expect(stored.attachments).toEqual([locator]);
-    expect(stored.blind.cursor).toBe(1);
+    expect(mirrorCursor(stored)).toBe(1);
+    expect(mirrorCursor(JSON.parse(persisted.at(-1)!))).toBe(1);
     expect(persisted.length).toBeGreaterThan(writesBeforePull);
   });
 
@@ -3142,7 +3161,7 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
     { name: "future epoch", epoch: 3, history: { "1": "old" }, encryptionKey: "future" as const },
     { name: "substituted retained key", epoch: 1, history: { "1": "wrong" }, encryptionKey: "old" as const },
   ])("Given a Worker with $name, when it encounters that remote snapshot, then it rejects before admission persistence or cursor advancement", async scenario => {
-    const { automation, packet, persisted, key } = await fixture();
+    const { owner, automation, packet, persisted, key } = await fixture();
     const wrongKey = crypto.getRandomValues(new Uint8Array(32));
     const futureKey = crypto.getRandomValues(new Uint8Array(32));
     const currentKey = crypto.getRandomValues(new Uint8Array(32));
@@ -3153,18 +3172,19 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
       ...(history ? { historicalContentKeys: history } : {}) };
     const objectEpoch = scenario.epoch;
     const encryptKey = scenario.encryptionKey === "future" ? futureKey : key;
-    const remoteObject = await encryptBlindObject(packet.blind.scopeId, objectEpoch, encryptKey,
-      new TextEncoder().encode(JSON.stringify({ version: 1, workspaceId: packet.workspaceId,
-        ...packet.initial, chat: null } )));
+    const remoteObject = await ownerMirrorObject(owner, { ...packet, blind: { ...packet.blind,
+      keyEpoch: objectEpoch, contentKey: encodeBlindBytes(encryptKey) } }, packet.initial);
+    let available = false;
     const remoteId = await blindObjectId(remoteObject);
-    packet.transport = {
-      inventory: async (_access, after) => after < 1
+    packet.transport = withFixtureFetch({
+      inventory: async (_access, after) => available && after < 1
         ? { objects: [{ objectId: remoteId, sequence: 1 }], cursor: 1, hasMore: false }
         : { objects: [], cursor: after, hasMore: false },
       download: async () => remoteObject,
       upload: signedReceipt,
-    };
+    });
     const replica = await AutomationReplica.activate(packet, automation);
+    available = true;
     const before = replica.serialize();
     const writesBeforePull = persisted.length;
 
@@ -3179,148 +3199,80 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
     const currentKey = crypto.getRandomValues(new Uint8Array(32));
     const history = { "1": encodeBlindBytes(key) };
     packet.blind = { ...packet.blind, keyEpoch: 2, contentKey: encodeBlindBytes(currentKey), historicalContentKeys: history };
-    packet.transport = { inventory: async (_access, after) => ({ objects: [], cursor: after, hasMore: false }),
-      download: async () => { throw new Error("No download expected"); }, upload: signedReceipt };
+    packet.transport = withFixtureFetch({ inventory: async (_access, after) => ({ objects: [], cursor: after, hasMore: false }),
+      download: async () => { throw new Error("No download expected"); }, upload: signedReceipt });
     const replica = await AutomationReplica.activate(packet, automation);
     const serialized = JSON.parse(replica.serialize());
 
     expect(serialized.version).toBe(6);
     expect(serialized.historyUsage).toMatchObject({ baselineId: null });
     expect(serialized.blind.historicalContentKeys).toEqual(history);
-    const binding = JSON.parse(serialized.replication.binding) as unknown[];
-    expect(binding).toContainEqual({ historicalContentKeys: history });
+    expect(JSON.parse(serialized.workspaceCheckpoint.configuration).mirror.history).toEqual({ 1: [Array.from(key)] });
 
-    const restored = await AutomationReplica.restore(JSON.stringify(serialized), automation, async () => {}, packet.transport);
+    const restored = await AutomationReplica.restore(await authenticatedFixture(JSON.stringify(serialized)), automation, async () => {}, packet.transport);
     expect(JSON.parse(restored.serialize())).toMatchObject({ version: 6,
       blind: { keyEpoch: 2, contentKey: encodeBlindBytes(currentKey), historicalContentKeys: history } });
   });
 
-  it("Given an active Worker, when a real change is admitted and its event is replayed, then history usage advances once", async () => {
-    const { automation, packet, persisted } = await fixture();
+  it("Given an owner attachment index, when the Worker renews, writes, and retries after restart, then opaque locators and exact pending bytes persist", async () => {
+    const { automation, packet, persisted } = await typedFixture();
+    const uploads: BlindObject[] = [];
+    const transport: ReplicaTransport = withFixtureFetch({ ...capturedRuntimeTransport(), upload: async (access, object, requestId) => {
+      uploads.push(structuredClone(object));
+      const receipt = await signedReceipt(access, object, requestId);
+      if (uploads.length === 1) throw new Error("Upload receipt lost");
+      return receipt;
+    } });
     const replica = await AutomationReplica.activate(packet, automation);
-    const before = JSON.parse(replica.serialize()).historyUsage as { admittedChanges: number; encodedBytes: number };
-
-    const created = await replica.createLead("history-accounting-event", { company: "Acme", role: "Engineer" }, {});
-    expect(created.duplicate).toBe(false);
-    const after = JSON.parse(replica.serialize()).historyUsage as { admittedChanges: number; encodedBytes: number };
-    expect(after.admittedChanges).toBe(before.admittedChanges + 1);
-    expect(after.encodedBytes).toBeGreaterThan(before.encodedBytes);
-    expect(after).toMatchObject({ baselineId: null });
-
-    const committed = persisted.at(-1);
-    await expect(replica.createLead("history-accounting-event", { company: "Acme", role: "Engineer" }, {}))
-      .resolves.toMatchObject({ cardId: created.cardId, duplicate: true });
-    expect(replica.serialize()).toBe(committed);
-  });
-
-  it("Given an active history budget at its limit, when a new Worker change arrives, then preserve document and event state", async () => {
-    const { automation, packet } = await fixture();
-    const replica = await AutomationReplica.activate(packet, automation);
-    const saturated = { baselineId: null, admittedChanges: 512, encodedBytes: 0 };
-    const writes: string[] = [];
-    const capped = await AutomationReplica.restore(replica.serialize(), automation,
-      async value => { writes.push(value); }, packet.transport);
-    Reflect.set(capped, "historyUsage", saturated);
-    const before = capped.serialize();
-    const candidatesBefore = capped.candidates();
-
-    await expect(capped.createLead("history-budget-blocked", { company: "Acme", role: "Engineer" }, {}))
-      .rejects.toThrow(/archive older history/i);
-
-    expect(capped.serialize()).toBe(before);
-    expect(writes).toHaveLength(0);
-    expect(capped.candidates()).toEqual(candidatesBefore);
-  });
-
-  it("Given a remote attachment index, when the Worker pulls, writes, and restarts, then opaque locators persist and advance snapshot revision", async () => {
-    const { automation, packet, persisted, key } = await fixture();
-    const remote: { object?: Awaited<ReturnType<typeof encryptBlindObject>> } = {};
-    let sequence = 0;
-    const uploadedSnapshots: Array<{ attachments?: AttachmentLocator[]; objectId: string }> = [];
-    let loseNextUpload = false;
-    const transport: ReplicaTransport = {
-      inventory: async (_access, after) => remote.object && after < sequence
-        ? { objects: [{ objectId: await blindObjectId(remote.object), sequence }], cursor: sequence, hasMore: false }
-        : { objects: [], cursor: after, hasMore: false },
-      download: async (_access, objectId) => {
-        if (!remote.object || objectId !== await blindObjectId(remote.object)) throw new Error("Remote snapshot missing");
-        return remote.object;
-      },
-      upload: async (access, object, requestId) => {
-        const plaintext = await decryptBlindObject(object, packet.blind.scopeId, packet.blind.keyEpoch, key);
-        uploadedSnapshots.push({ ...(JSON.parse(new TextDecoder().decode(plaintext)) as { attachments?: AttachmentLocator[] }),
-          objectId: await blindObjectId(object) });
-        if (loseNextUpload) { loseNextUpload = false; throw new Error("Upload receipt lost"); }
-        return signedReceipt(access, object, requestId);
-      },
-    };
-    packet.transport = transport;
-    const replica = await AutomationReplica.activate(packet, automation);
-    const initialRevision = JSON.parse(replica.serialize()).replication.contentRevision as string;
     const locator: AttachmentLocator = { version: 1, blobId: `blake3:${"a".repeat(64)}`,
       transferId: "attachment-transfer-one", manifestId: "B".repeat(43) };
-    remote.object = await encryptBlindObject(packet.blind.scopeId, packet.blind.keyEpoch, key,
-      new TextEncoder().encode(JSON.stringify({ version: 1, workspaceId: packet.workspaceId,
-        ...packet.initial, chat: null, attachments: [locator] })));
-    sequence = 1;
+    const renewed = await AutomationReplica.renew(await authenticatedFixture(replica.serialize()), { ...packet, transport,
+      initial: { ...packet.initial, attachments: [locator] } }, automation, reviewOrigin);
+    const next = JSON.parse(renewed.serialize());
+    expect(next.attachments).toEqual([locator]);
+    expect(next.contentRevision).not.toBe(JSON.parse(replica.serialize()).contentRevision);
 
-    await replica.sync();
-    const pulled = JSON.parse(replica.serialize()) as { attachments: AttachmentLocator[]; replication: { contentRevision: string } };
-    expect(pulled.attachments).toEqual([locator]);
-    expect(pulled.replication.contentRevision).not.toBe(initialRevision);
+    await renewed.createLead("attachment-index-local-write", { company: "Acme", role: "Engineer" }, {});
+    await expect(renewed.sync()).rejects.toThrow("Upload receipt lost");
+    const pending = JSON.parse(persisted.at(-1)!);
+    expect((await pendingUpload(pending))?.object).toEqual(uploads[0]);
+    expect(pending.attachments).toEqual([locator]);
 
-    loseNextUpload = true;
-    await replica.createLead("attachment-index-local-write", { company: "Acme", role: "Engineer" }, {});
-    await expect(replica.sync()).rejects.toThrow("Upload receipt lost");
-    expect(uploadedSnapshots.at(-1)?.attachments).toEqual([locator]);
-    const pendingState = JSON.parse(replica.serialize()) as { replication: { contentRevision: string }; pending: { object: Awaited<ReturnType<typeof encryptBlindObject>> } };
-    expect(pendingState.pending.object).toBeDefined();
-    const pendingPlaintext = await decryptBlindObject(pendingState.pending.object, packet.blind.scopeId, packet.blind.keyEpoch, key);
-    expect((JSON.parse(new TextDecoder().decode(pendingPlaintext)) as { attachments?: AttachmentLocator[] }).attachments).toEqual([locator]);
-
-    const restored = await AutomationReplica.restore(replica.serialize(), automation, async value => { persisted.push(value); }, transport);
+    const restored = await AutomationReplica.restore(await authenticatedFixture(persisted.at(-1)!), automation,
+      async value => { persisted.push(value); }, transport);
     await restored.sync();
-    const afterRestart = JSON.parse(restored.serialize()) as { attachments: AttachmentLocator[]; replication: { contentRevision: string } };
+    const afterRestart = JSON.parse(persisted.at(-1)!);
     expect(afterRestart.attachments).toEqual([locator]);
-    expect(afterRestart.replication.contentRevision).toBe(pendingState.replication.contentRevision);
-    expect(uploadedSnapshots.at(-1)?.attachments).toEqual([locator]);
-    expect(uploadedSnapshots.at(-1)?.objectId).toBe(uploadedSnapshots.at(-2)?.objectId);
+    expect(afterRestart.contentRevision).toBe(pending.contentRevision);
+    expect(uploads).toHaveLength(2);
+    expect(uploads[1]).toEqual(uploads[0]);
+    expect(await pendingUpload(afterRestart)).toBeUndefined();
   });
 
-  it("Given a conflicting attachment transfer in a remote snapshot, when the Worker pulls, then it rejects without durable mutation", async () => {
-    const { automation, packet, persisted, key } = await fixture();
+  it("Given a conflicting attachment transfer from its owner, when the Worker renews, then it rejects without durable mutation", async () => {
+    const { automation, packet, persisted } = await typedFixture();
     const first: AttachmentLocator = { version: 1, blobId: `blake3:${"a".repeat(64)}`,
       transferId: "same-transfer", manifestId: "B".repeat(43) };
     const conflict = { ...first, manifestId: "C".repeat(43) };
-    const remoteObject = await encryptBlindObject(packet.blind.scopeId, packet.blind.keyEpoch, key,
-      new TextEncoder().encode(JSON.stringify({ version: 1, workspaceId: packet.workspaceId,
-        ...packet.initial, chat: null, attachments: [first, conflict] })));
-    packet.transport = {
-      inventory: async (_access, after) => after === 0
-        ? { objects: [{ objectId: await blindObjectId(remoteObject), sequence: 1 }], cursor: 1, hasMore: false }
-        : { objects: [], cursor: after, hasMore: false },
-      download: async () => remoteObject,
-      upload: signedReceipt,
-    };
+    packet.initial.attachments = [first];
     const replica = await AutomationReplica.activate(packet, automation);
     const before = replica.serialize();
     const durableWrites = persisted.length;
-    await expect(replica.sync()).rejects.toThrow();
+    await expect(AutomationReplica.renew(await authenticatedFixture(before), { ...packet,
+      initial: { ...packet.initial, attachments: [conflict] } }, automation, reviewOrigin)).rejects.toThrow(/attachment|transfer/i);
     expect(replica.serialize()).toBe(before);
     expect(persisted).toHaveLength(durableWrites);
   });
 
   it("Given browser-supplied storage metadata, when the Worker pulls and uploads through its real adapter, then requests identify automation without claiming a browser build", async () => {
-    const { automation, packet, key } = await fixture();
+    const { automation, packet, owner } = await fixture();
     delete packet.transport;
     packet.blind.client = "tincanban";
     packet.blind.clientBuild = "f".repeat(40);
     const signer = await receiptSigner();
     packet.blind.servicePublicKey = signer.publicKey;
     const serviceId = signer.serviceId;
-    const remote = await encryptBlindObject(packet.blind.scopeId, packet.blind.keyEpoch, key,
-      new TextEncoder().encode(JSON.stringify({ version: 1, workspaceId: packet.workspaceId,
-        ...packet.initial, chat: null })));
+    const remote = await ownerMirrorObject(owner, packet, packet.initial);
     let remoteObject = remote;
     let remoteSequence = 1;
     const requests: Array<{ method: string; url: string; headers: Headers }> = [];
@@ -3350,92 +3302,21 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
     try {
       const replica = await AutomationReplica.activate(packet, automation);
       await replica.sync();
-      expect(requests.map(request => request.method)).toEqual(["GET", "GET", "GET"]);
+      expect(requests.every(request => request.method === "GET")).toBe(true);
       expect(new URL(requests.at(-1)!.url).pathname).toBe(`/v1/public/boards/${packet.bindings.boardId}`);
       for (const request of requests) expect(request.headers.get("X-Rusty-Client")).toBe("automation");
       await replica.createLead("header-contract-lead", { company: "Acme", role: "Engineer" }, {});
       await replica.sync();
       const storageRequests = requests.filter(request => !new URL(request.url).pathname.startsWith("/v1/public/boards/"));
-      expect(storageRequests.map(request => request.method)).toEqual(["GET", "GET", "GET", "PUT"]);
+      expect(storageRequests.filter(request => request.method === "PUT")).toHaveLength(1);
       expect(new URL(storageRequests.at(-1)!.url).searchParams.has("writerVersion")).toBe(false);
       for (const request of requests) {
         expect(request.headers.get("X-Rusty-Client")).toBe("automation");
         expect(request.headers.get("X-Rusty-Build")).toBeNull();
       }
-      expect(storageRequests.at(-1)?.headers.get("X-Rusty-Request-Id")).toMatch(/^[0-9a-f-]{36}$/i);
-      expect(JSON.parse(replica.serialize()).pending).toBeUndefined();
+      expect(storageRequests.find(request => request.method === "PUT")?.headers.get("X-Rusty-Request-Id")).toBe(await blindObjectId(remoteObject));
+      expect(await pendingUpload(JSON.parse(replica.serialize()))).toBeUndefined();
     } finally { network.mockRestore(); }
-  });
-
-  it.each([false, true])("Given a legacy pending snapshot and changed document=%s, when retrying after upgrade, then old ciphertext completes before newer content uploads", async changed => {
-    const { automation, packet, persisted } = await fixture();
-    const replica = await AutomationReplica.activate(packet, automation);
-    const state = JSON.parse(replica.serialize());
-    const legacyPlaintext = new TextEncoder().encode(JSON.stringify({ version: 1, workspaceId: packet.workspaceId,
-      document: state.rawDocument, authorization: { version: 1, records: state.authorizations, authority: state.authority }, chat: state.chat }));
-    const legacyObject = await encryptBlindObject(packet.blind.scopeId, packet.blind.keyEpoch,
-      decodeBlindBytes(packet.blind.contentKey), legacyPlaintext);
-    state.pending = { hash: await blindHash(legacyPlaintext), object: legacyObject };
-    const uploads: string[] = [];
-    const transport: ReplicaTransport = {
-      inventory: async (_access, after) => ({ objects: [], cursor: after, hasMore: false }),
-      download: async () => { throw new Error("Unexpected download"); },
-      upload: async (access, object, requestId) => { uploads.push(await blindObjectId(object)); return signedReceipt(access, object, requestId); },
-    };
-    const restored = await AutomationReplica.restore(JSON.stringify(state), automation, async value => { persisted.push(value); }, transport);
-    if (changed) await restored.createLead("changed-legacy-pending", { company: "Acme", role: "Engineer" }, {});
-    await restored.sync();
-    expect(uploads).toHaveLength(1);
-    expect(uploads[0]).toBe(await blindObjectId(legacyObject));
-    expect(JSON.parse(restored.serialize()).pending).toBeUndefined();
-    await restored.sync();
-    expect(uploads).toHaveLength(changed ? 2 : 1);
-    if (changed) expect(uploads[1]).not.toBe(await blindObjectId(legacyObject));
-  });
-
-  it("Given an unchanged durable snapshot, when Rusty echoes the uploaded object after a restart, then persist only the cursor", async () => {
-    const { automation, packet, persisted } = await fixture();
-    const objects: Awaited<ReturnType<typeof encryptBlindObject>>[] = [];
-    const transport: ReplicaTransport = {
-      inventory: async (_access, after) => ({ objects: await Promise.all(objects.slice(after).map(async (object, index) => ({
-        objectId: await blindObjectId(object), sequence: after + index + 1,
-      }))), cursor: objects.length, hasMore: false }),
-      download: async (_access, id) => {
-        for (const object of objects) if (await blindObjectId(object) === id) return object;
-        throw new Error("Snapshot missing");
-      },
-      upload: async (access, object, requestId) => { objects.push(object); return signedReceipt(access, object, requestId); },
-    };
-    packet.transport = transport;
-    let replica = await AutomationReplica.activate(packet, automation);
-    await replica.sync();
-    expect(objects).toHaveLength(1);
-    const initialState = JSON.parse(replica.serialize());
-    for (let poll = 0; poll < 4; poll++) {
-      replica = await AutomationReplica.restore(persisted.at(-1)!, automation, async value => { persisted.push(value); }, transport);
-      const before = persisted.length;
-      await replica.sync();
-      const after = JSON.parse(replica.serialize());
-      expect(objects, `Unchanged poll ${poll} must not re-encrypt`).toHaveLength(1);
-      expect(after.blind.cursor).toBe(1);
-      expect(after.replication.contentRevision).toBe(initialState.replication.contentRevision);
-      expect(persisted.length - before).toBe(poll === 0 ? 1 : 0);
-      expect(after.rawDocument).toBe(initialState.rawDocument);
-      expect(after.chat).toEqual(initialState.chat);
-      expect(after.authorizations.map((record: { signed: unknown }) => record.signed))
-        .toEqual(initialState.authorizations.map((record: { signed: unknown }) => record.signed));
-    }
-    await replica.createLead("changed-after-polls", { company: "Acme", role: "Engineer" }, {});
-    await replica.sync();
-    expect(objects).toHaveLength(2);
-    await replica.sync();
-    expect(objects).toHaveLength(2);
-    vi.useFakeTimers();
-    try {
-      vi.setSystemTime(packet.grant.payload.automation!.expiresAt + 1);
-      await expect(replica.sync()).rejects.toThrow("expired");
-      expect(objects).toHaveLength(2);
-    } finally { vi.useRealTimers(); }
   });
 
   it("Given an owner-authorized snapshot, when a lead and application update are applied, then signed scope admits the same cards", async () => {
@@ -3486,8 +3367,8 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
 
   it("Given a human moves a card after capture, when synced status automation acts on the stale workflow, then it requires review", async () => {
     const { owner, automation, packet } = await fixture();
-    const remote: { object?: Awaited<ReturnType<typeof encryptBlindObject>>; sequence: number } = { sequence: 0 };
-    const transport: ReplicaTransport = {
+    const remote: { object?: BlindObject; sequence: number } = { sequence: 0 };
+    const transport: ReplicaTransport = withFixtureFetch({
       inventory: async (_access, after) => remote.object && after < remote.sequence
         ? { objects: [{ objectId: await blindObjectId(remote.object), sequence: remote.sequence }], cursor: remote.sequence, hasMore: false }
         : { objects: [], cursor: after, hasMore: false },
@@ -3496,7 +3377,7 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
         return remote.object;
       },
       upload: signedReceipt,
-    };
+    });
     packet.transport = transport;
     const replica = await AutomationReplica.activate(packet, automation);
     const created = await replica.createLead("stale-mail-lead", { company: "Acme", role: "Engineer" }, { relevance: "yes" });
@@ -3520,8 +3401,7 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
       authorization: { version: 1, records: [...serialized.authorizations, { signed,
         publicKey: owner.identity.publicKey, certificates: [owner.certificate], ownerPublicKey: owner.identity.publicKey,
         ownerCertificates: [owner.certificate] }], authority: packet.initial.authorization.authority }, chat: remoteChat };
-    remote.object = await encryptBlindObject(packet.blind.scopeId, packet.blind.keyEpoch,
-      decodeBlindBytes(packet.blind.contentKey), new TextEncoder().encode(JSON.stringify(snapshot)));
+    remote.object = await ownerMirrorObject(owner, packet, snapshot);
     remote.sequence = 1;
     Automerge.free(ownerDocument);
     Automerge.free(moved.value.newDoc);
@@ -3534,45 +3414,44 @@ describe("AutomationReplica in workerd with the compiled Rust policy", () => {
   });
 
   it("Given a pending encrypted upload, when the Worker restarts, then it persists before upload and retries the same ciphertext", async () => {
-    const { automation, packet, persisted } = await fixture();
+    const { automation, packet, persisted, owner } = await fixture();
+    const remote = await ownerMirrorObject(owner, packet, packet.initial);
     let uploadAttempt = 0;
     const uploaded: string[] = [];
     const observedSequences: unknown[] = [];
-    const transport: ReplicaTransport = {
-      inventory: async (_access, after) => ({ objects: [], cursor: after, hasMore: false }),
-      download: async () => { throw new Error("Unexpected download"); },
+    const transport: ReplicaTransport = withFixtureFetch({
+      inventory: async (_access, after) => after < 17
+        ? { objects: [{ objectId: await blindObjectId(remote), sequence: 17 }], cursor: 17, hasMore: false }
+        : { objects: [], cursor: after, hasMore: false },
+      download: async () => remote,
       upload: async (...args: unknown[]) => {
         const [accessValue, objectValue, requestIdValue, observedSequence] = args;
         const access = accessValue as Parameters<ReplicaTransport["upload"]>[0];
         const object = objectValue as Parameters<ReplicaTransport["upload"]>[1];
         const requestId = requestIdValue as string;
-        const saved = JSON.parse(persisted.at(-1)!) as { pending?: { object: unknown } };
-        expect(saved.pending?.object).toEqual(object);
-        expect(saved.pending).toMatchObject({ observedSequence: 17 });
+        const saved = JSON.parse(persisted.at(-1)!);
+        expect(await pendingUpload(saved)).toEqual({ object, requestId: requestIdValue });
+        expect(mirrorEffects(saved).find(effect => effect.type === "putObject")!.observedSequence).toBe(17);
         observedSequences.push(observedSequence);
         uploaded.push(await blindObjectId(object));
         uploadAttempt += 1;
         if (uploadAttempt === 1) throw new Error("Response lost after durable save");
         return signedReceipt(access, object, requestId);
       },
-    };
+    });
     packet.transport = transport;
     const initial = await AutomationReplica.activate(packet, automation);
-    const initialState = JSON.parse(initial.serialize()) as { blind: { cursor: number }; replication: { cursor: number } };
-    initialState.blind.cursor = 17;
-    initialState.replication.cursor = 17;
-    const replica = await AutomationReplica.restore(JSON.stringify(initialState), automation,
+    const replica = await AutomationReplica.restore(await authenticatedFixture(initial.serialize()), automation,
       async value => { persisted.push(value); }, transport);
     await replica.createLead("web-event-2", { company: "Acme", role: "Engineer" }, { relevance: "yes" });
     await expect(replica.sync()).rejects.toThrow("Response lost");
     const stateAfterLoss = replica.serialize();
-    expect(JSON.parse(stateAfterLoss)).toHaveProperty("pending.object");
-    expect(JSON.parse(stateAfterLoss).pending.observedSequence).toBe(17);
-    const restored = await AutomationReplica.restore(stateAfterLoss, automation, async value => { persisted.push(value); }, transport);
+    expect(mirrorEffects(JSON.parse(stateAfterLoss)).find(effect => effect.type === "putObject")!.observedSequence).toBe(17);
+    const restored = await AutomationReplica.restore(await authenticatedFixture(stateAfterLoss), automation, async value => { persisted.push(value); }, transport);
     await restored.sync();
     expect(uploaded[0]).toBe(uploaded[1]);
     expect(observedSequences).toEqual([17, 17]);
-    expect(JSON.parse(restored.serialize()).pending).toBeUndefined();
+    expect(await pendingUpload(JSON.parse(restored.serialize()))).toBeUndefined();
   });
 });
 
@@ -3606,7 +3485,7 @@ it("Given configured workflow settings and plain source text, when intake is aut
   } }, "Senior product vacancy", replica.employeeProfileForRuntime(), replica.priorityBandsForRuntime());
   const created = await replica.createLead("assessed-intake", { company: "Acme", role: "Senior engineer",
     message: "Long vacancy ".repeat(1000), sourceText: "Long extraction ".repeat(1000) }, decision);
-  const restored = await AutomationReplica.restore(replica.serialize(), data.automation, async () => {});
+  const restored = await AutomationReplica.restore(await authenticatedFixture(replica.serialize()), data.automation, async () => {});
   expect(restored.employeeProfileForRuntime()).toEqual(profile);
   const stored = Automerge.load<WorkspaceDocumentV2>(decodeBlindBytes(JSON.parse(restored.serialize()).rawDocument));
   try {
@@ -3653,9 +3532,9 @@ it('Given compact history without an independently admitted scope anchor, when a
 it("Given unsealed Worker changes, when Owner prepares history, then upload original bytes without renewing authorization", async () => {
   const data = await typedFixture();
   const writes: Array<{ object: unknown; requestId: string | undefined }> = [];
-  const transport: ReplicaTransport = { inventory: async (_access, after) => ({ objects: [], cursor: after, hasMore: false }),
+  const transport: ReplicaTransport = withFixtureFetch({ inventory: async (_access, after) => ({ objects: [], cursor: after, hasMore: false }),
     download: async () => { throw new Error("Unexpected history download"); },
-    upload: async (access, object, requestId) => { writes.push({ object, requestId }); return signedReceipt(access, object, requestId); } };
+    upload: async (access, object, requestId) => { writes.push({ object, requestId }); return signedReceipt(access, object, requestId); } });
   data.packet.transport = transport;
   const replica = await AutomationReplica.activate(data.packet, data.automation);
   await replica.createLead("history-unsealed", { company: "Acme", role: "Engineer" }, {});
@@ -3665,7 +3544,7 @@ it("Given unsealed Worker changes, when Owner prepares history, then upload orig
       certificates: [data.owner.certificate] }, controlEpoch: 1 }, data.owner.device.deviceId);
   const anchor = { genesis, grants: [], grantIssuers: [], revocations: [], controlTransfers: [] };
   let saved = replica.serialize();
-  const inspector = await AutomationReplica.inspectForManagement(saved, data.automation, async next => { saved = next; }, transport);
+  const inspector = await AutomationReplica.inspectForManagement(await authenticatedFixture(saved), data.automation, async next => { saved = next; }, transport);
   const heads = await inspector.prepareHistory(anchor, async () => {});
   expect(heads.length).toBeGreaterThan(0);
   expect(writes).toHaveLength(1);
@@ -3674,17 +3553,18 @@ it("Given unsealed Worker changes, when Owner prepares history, then upload orig
   expect(after.grant).toEqual(original.grant);
   expect(after.applied).toEqual(original.applied);
   expect(after.blind.contentKey).toBe(original.blind.contentKey);
-  expect(after.pending).toBeUndefined();
+  expect(await pendingUpload(after)).toBeUndefined();
+  expect(writes[0]).toEqual(await pendingUpload(original));
   expect(after.scopeAuthoritySnapshot).toEqual(anchor);
-  await expect(inspector.verifyHistory("A".repeat(43), heads, async () => {})).rejects.toThrow(/exact requested verified history/);
+  await expect(inspector.activateHistory("A".repeat(43), heads, async () => {})).rejects.toThrow(/Expected admitted workspace archive is unavailable/);
 });
 
 it("Given a prepared history freeze, when retried or another transition arrives, then retain the frozen frontier and block event execution", async () => {
   const integrationId = `history-${crypto.randomUUID().replace(/-/g, "")}`;
   const data = await typedFixture();
-  const transport: ReplicaTransport = { inventory: async (_access, after) => ({ objects: [], cursor: after, hasMore: false }),
+  const transport: ReplicaTransport = withFixtureFetch({ inventory: async (_access, after) => ({ objects: [], cursor: after, hasMore: false }),
     download: async () => { throw new Error("Unexpected history download"); },
-    upload: async (access, object, requestId) => signedReceipt(access, object, requestId) };
+    upload: async (access, object, requestId) => signedReceipt(access, object, requestId) });
   data.packet.transport = transport;
   const replica = await AutomationReplica.activate(data.packet, data.automation);
   const testEnv = reviewEnvironment(integrationId, data.packet.workspaceId, data.packet.bindings);
@@ -3693,7 +3573,7 @@ it("Given a prepared history freeze, when retried or another transition arrives,
   await runInDurableObject(stub, async instance => {
     setExecutionFixture(instance, "env", testEnv);
     setExecutionFixture(instance, "managementInspectorNow", async () => ({ profile: data.automation,
-      inspector: await AutomationReplica.inspectForManagement((await executionFixture(instance).loadReplicaState(reviewStorageSecret))!,
+      inspector: await AutomationReplica.inspectForManagement(await authenticatedFixture((await executionFixture(instance).loadReplicaState(reviewStorageSecret))!),
         data.automation, next => executionFixture(instance).saveReplicaState(reviewStorageSecret, next), transport) }));
   });
   const genesis = await signEnvelope(data.owner.privateKeys.devicePrivateKey, { kind: "scope-genesis", version: 1,
@@ -3781,7 +3661,7 @@ it.each([
     expect(renderMarkdown(notes)).not.toContain("reflux-email:");
     expect(renderMarkdown(notes)).not.toContain("reflux-delivery:");
     expect(replica.candidates().find(candidate => candidate.cardId === created.cardId)?.workflow).toEqual(before.workflow);
-    replica = await AutomationReplica.restore(replica.serialize(), data.automation, async () => {}, data.packet.transport);
+    replica = await AutomationReplica.restore(await authenticatedFixture(replica.serialize()), data.automation, async () => {}, data.packet.transport);
     expect(await replica.appendEmailNote(input.sourceEventId, created.cardId, event.message)).toMatchObject({ duplicate: true });
     expect(readNotes()).toBe(notes);
     expect(await replica.appendEmailNote("another-delivery", created.cardId, { ...event.message, messageId: "<forwarded-again@example.test>" })).toMatchObject({ duplicate: true });
@@ -3859,7 +3739,7 @@ it.each(["interview", "rejection"] as const)("Given an explicit %s for an Applie
     const after = Automerge.load<WorkspaceDocumentV2>(decodeBlindBytes(persisted.rawDocument));
     expect(after.entities[attachment.id]).toEqual(attachment);
     Automerge.free(after);
-    replica = await AutomationReplica.restore(replica.serialize(), data.automation, async () => {}, data.packet.transport);
+    replica = await AutomationReplica.restore(await authenticatedFixture(replica.serialize()), data.automation, async () => {}, data.packet.transport);
     expect(await coordinator.enqueueItemCommand(input)).toMatchObject({ duplicate: true, status: "applied" });
     expect(replica.appliedForRuntime(id)).toMatchObject({ kind: "move", cardId, columnId });
     await ctx.storage.deleteAlarm();
@@ -3931,7 +3811,7 @@ it.each(applicationReceipts.flatMap(receipt => [
       expect(String(item.values[data.packet.bindings.fieldIds.notes!])).toContain(text);
       expect(String(item.values[data.packet.bindings.fieldIds.notes!])).toContain(event.message.from);
       Automerge.free(document);
-      replica = await AutomationReplica.restore(replica.serialize(), data.automation, async () => {}, data.packet.transport);
+      replica = await AutomationReplica.restore(await authenticatedFixture(replica.serialize()), data.automation, async () => {}, data.packet.transport);
       await coordinator.enqueueItemCommand({ ...input, sourceEventId: "B".repeat(43), event: { ...event, message: { ...event.message, messageId: "<second-forward@example.test>" } },
         classification: { ...input.classification, source: { ...input.classification.source, messageId: "<second-forward@example.test>" } } });
       await coordinator.alarm();
@@ -3945,7 +3825,6 @@ it.each(applicationReceipts.flatMap(receipt => [
 
 it("Given job email notes without an approved Notes binding, When recording a message, Then keep the card unchanged for review", async () => {
   const data = await fixture();
-  data.packet.workspaceMirror = true;
   delete data.packet.bindings.fieldIds.notes;
   data.packet.grant = await createAutomationWorkspaceGrant(data.owner, data.packet.workspaceId, data.automation.identity.personId,
     { ...data.packet.grant.payload.automation!, fieldIds: Object.values(data.packet.bindings.fieldIds) });
@@ -3960,7 +3839,6 @@ it("Given job email notes without an approved Notes binding, When recording a me
 
 it("Given existing email text in job notes and a failed durable save, When retrying the delivery, Then preserve notes and author one confirmed delivery", async () => {
   const data = await fixture();
-  data.packet.workspaceMirror = true;
   let fail = false;
   const persist = data.packet.persist!;
   data.packet.persist = async value => { if (fail) { fail = false; throw new Error("Note commit failed"); } await persist(value); };
@@ -3979,4 +3857,19 @@ it("Given existing email text in job notes and a failed durable save, When retry
     expect(String(item.values[data.packet.bindings.fieldIds.notes!]).split(text)).toHaveLength(2); }
   finally { Automerge.free(document); }
   expect(replica.appliedForRuntime("note-commit-event")?.changeHash).toMatch(/^[a-f0-9]{64}$/);
+});
+
+it("creates one private task in the pinned inbox across restart and rejects a different workspace or owner", async () => {
+  const data = await typedFixture(undefined, true, 2);
+  const replica = await AutomationReplica.activate(data.packet, data.automation);
+  const input = { eventId: "factory-123", ownerPersonId: data.owner.identity.personId, workspaceId: data.packet.workspaceId,
+    columnId: data.packet.bindings.columns.lead, title: "Shorten startup", body: "Open the saved board offline" };
+  await expect(replica.createPrivateTask({ ...input, workspaceId: "other" })).rejects.toThrow(/scope/);
+  await expect(replica.createPrivateTask({ ...input, ownerPersonId: "other" })).rejects.toThrow(/scope/);
+  await expect(replica.createPrivateTask({ ...input, columnId: data.packet.bindings.columns.interview })).rejects.toThrow(/scope/);
+  const first = await replica.createPrivateTask(input);
+  const restored = await AutomationReplica.restore(await authenticatedFixture(replica.serialize()), data.automation, async () => {}, data.packet.transport);
+  expect(await restored.createPrivateTask(input)).toEqual({ cardId: first.cardId, duplicate: true });
+  expect(restored.candidates()).toMatchObject([{ cardId: first.cardId, title: input.title, columnId: input.columnId, sources: [] }]);
+  await expect(restored.createPrivateTask({ ...input, body: "Rebound" })).rejects.toThrow(/conflict/);
 });

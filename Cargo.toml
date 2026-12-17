@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/tincanban-authority", "crates/tincanban-browser-policy"]
-exclude = ["crates/tincanban-keeper"]
+exclude = ["vendor/meta-mesh/crates/meta-mesh-native", "vendor/meta-mesh/crates/mesh-keeper"]
 resolver = "3"
 
 [workspace.dependencies]

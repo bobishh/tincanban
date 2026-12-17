@@ -1,7 +1,7 @@
 //! Tincanban content rules applied to signed workspace changes and public deltas.
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap},
     ops::Deref,
 };
 
@@ -18,8 +18,7 @@ use sha2::{Digest, Sha256};
 use meta_mesh_core::causal_admission::{
     AdmissionContent, CausalAdmissionExtension, CausalAdmissionInput, CausalAdmissionPlan,
     CausalContentChange, CausalQuarantine, ChangeNode, VerifiedAdmissionFrontier,
-    evaluate_authored_automation_change, evaluate_causal_history, evaluate_from_frontier,
-    extension_not_applicable,
+    evaluate_causal_history, evaluate_from_frontier, extension_not_applicable,
 };
 use meta_mesh_core::history_baseline::VerifiedReceivedHistoryBaseline;
 use meta_mesh_core::history_preparation::{
@@ -27,8 +26,8 @@ use meta_mesh_core::history_preparation::{
     prepare_workspace_history_with_content,
 };
 use meta_mesh_core::{
-    AuthorizedWorkspaceChange, AutomationGrantScope, AutomationMembershipBinding,
-    AutomationServiceBinding, IncomingWorkspaceChangeAuthorization, WorkspaceRole,
+    AutomationGrantScope, AutomationMembershipBinding, AutomationServiceBinding,
+    IncomingWorkspaceChangeAuthorization, WorkspaceRole,
 };
 
 mod automation_scope;
@@ -53,26 +52,6 @@ pub fn evaluate_frontier(
     input: CausalAdmissionInput,
 ) -> Result<CausalAdmissionExtension, String> {
     evaluate_from_frontier(frontier, input, &mut TincanbanContentPolicy::default())
-}
-
-pub fn validate_authored_automation(
-    base_document: &[u8],
-    input: CausalAdmissionInput,
-) -> Result<AuthorizedWorkspaceChange, String> {
-    evaluate_authored_automation_change(base_document, input, |mut change, record| {
-        let scope = BoardAutomationScope::read(automation_scope(record)?)?;
-        let (before, after) = change.roots()?;
-        application_source_change_allowed(
-            &before,
-            &after,
-            WorkspaceRole::Automation,
-            change.workspace_id,
-            Some(&scope),
-        )
-        .map_err(str::to_string)?;
-        automation_transition_allowed(&before, &after, &scope).map_err(str::to_string)?;
-        Ok(())
-    })
 }
 
 pub fn prepare_history(
@@ -132,9 +111,24 @@ impl TincanbanContentPolicy {
     ) -> Result<Option<String>, String> {
         let role = change.role;
         let workspace_id = change.workspace_id;
+        let person_id = change.person_id;
         let (raw, op) = change.document_and_change()?;
+        if role == WorkspaceRole::Editor
+            && !op.deps().is_empty()
+            && editor_changes_board_settings(raw, op)?
+        {
+            return Ok(Some("Only the owner can edit board structure".into()));
+        }
+        let touched = touched_entity_ids(raw, op);
+        if matches!(role, WorkspaceRole::Owner | WorkspaceRole::Editor) {
+            if let Some(reason) =
+                entity_change_rejection(raw, op, touched.as_ref(), role, person_id)?
+            {
+                return Ok(Some(reason.into()));
+            }
+        }
         let previous_entities_id = workspace_entities_map_rebound(raw, op);
-        let may_touch_sources = application_source_change_may_touch(raw, op);
+        let may_touch_sources = may_change_application_sources(raw, op, touched.as_ref());
         if let Some(previous_entities_id) = previous_entities_id {
             if self.extending {
                 return Err(extension_not_applicable(
@@ -511,106 +505,208 @@ fn application_source_change_allowed(
     Ok(created_ids)
 }
 
-/// Inspect this signed change's operations and their historical parent paths.
-/// Never expand recursive document patches: an unrelated title edit must not
-/// decode the card's unchanged narrative or other visible board content.
-fn application_source_change_may_touch(raw: &Automerge, change: &Change) -> bool {
-    use automerge::legacy::{Key, ObjectId, OpType};
-    let hash = change.hash();
-    if raw.get_change_meta_by_hash(&hash).is_none() {
-        return true;
-    }
-    // Expanded legacy operations allocate per-character structs for browser
-    // Text. Large changes use the complete source transition check directly,
-    // which reads materialized text rather than expanding its operation log.
-    if change.len() > 32_768 {
-        return true;
-    }
-    let expanded = change.decode();
-    let safe_created_objects = safe_created_root_path_objects(&expanded);
-    let mut checked_objects = HashSet::new();
-    for operation in &expanded.operations {
-        if matches!(&operation.key, Key::Map(key) if key.starts_with("application-source:"))
-            || matches!(&operation.action, OpType::Put(ScalarValue::Str(text)) if text == "application_source")
+fn editor_changes_board_settings(raw: &Automerge, change: &Change) -> Result<bool, String> {
+    let before = change.deps();
+    let after = [change.hash()];
+    let keys: BTreeSet<_> = raw
+        .keys_at(ROOT, before)
+        .chain(raw.keys_at(ROOT, &after))
+        .collect();
+    let values = |key: &str, heads: &[ChangeHash]| -> Result<_, automerge::AutomergeError> {
+        raw.get_all_at(ROOT, key, heads)?
+            .into_iter()
+            .map(|(value, id)| {
+                let value = match value {
+                    automerge::Value::Object(_) => ReadDoc::hydrate(raw, &id, Some(heads))?,
+                    automerge::Value::Scalar(scalar) => HydratedValue::Scalar(scalar.into_owned()),
+                };
+                Ok((id, value))
+            })
+            .collect::<Result<Vec<_>, _>>()
+    };
+    for key in keys
+        .iter()
+        .filter(|key| !matches!(key.as_str(), "entities" | "title"))
+    {
+        if values(key, before).map_err(|error| error.to_string())?
+            != values(key, &after).map_err(|error| error.to_string())?
         {
-            return true;
-        }
-        let ObjectId::Id(id) = &operation.obj else {
-            continue;
-        };
-        if safe_created_objects.contains(&operation.obj) {
-            continue;
-        }
-        if !checked_objects.insert(operation.obj.clone()) {
-            continue;
-        }
-        let Ok(object) = raw.import_obj(&format!("{}@{}", id.counter(), id.actor())) else {
-            return true;
-        };
-        let created_here = id.actor() == &expanded.actor_id
-            && id.counter() >= expanded.start_op.get()
-            && id.counter()
-                < expanded
-                    .start_op
-                    .get()
-                    .saturating_add(expanded.operations.len() as u64);
-        let after_heads = [hash];
-        if matches!(&operation.key, Key::Map(key) if key == "kind")
-            && application_source_kind_at(raw, &object, &after_heads)
-        {
-            return true;
-        }
-        let frontiers: &[&[automerge::ChangeHash]] = if created_here {
-            &[&after_heads]
-        } else {
-            &[change.deps(), &after_heads]
-        };
-        for heads in frontiers {
-            let Ok(mut parents) = raw.parents_at(&object, heads) else {
-                return true;
-            };
-            if parents.any(|parent| match parent.prop {
-                Prop::Map(key) => {
-                    key.starts_with("application-source:")
-                        || key == "kind"
-                            && application_source_kind_at(raw, &parent.obj, &after_heads)
-                }
-                _ => false,
-            }) {
-                return true;
-            }
+            return Ok(true);
         }
     }
-    false
+    Ok(false)
 }
 
-fn safe_created_root_path_objects(
-    change: &automerge::ExpandedChange,
-) -> HashSet<automerge::legacy::ObjectId> {
-    use automerge::legacy::{Key, ObjectId, OpId, OpType};
+fn touched_entity_ids(raw: &Automerge, change: &Change) -> Option<BTreeSet<String>> {
+    use automerge::legacy::{Key, ObjectId};
 
-    let mut safe = HashSet::new();
-    for (index, operation) in change.operations.iter().enumerate() {
-        if !matches!(operation.action, OpType::Make(_)) {
-            continue;
-        }
-        let Some(counter) = change.start_op.get().checked_add(index as u64) else {
-            continue;
-        };
-        let safe_parent = match &operation.obj {
-            ObjectId::Root => matches!(&operation.key, Key::Map(key)
-                if key != "entities" && key != "kind" && !key.starts_with("application-source:")),
-            ObjectId::Id(parent) => {
-                safe.contains(&ObjectId::Id(parent.clone()))
-                    && !matches!(&operation.key, Key::Map(key)
-                    if key == "kind" || key.starts_with("application-source:"))
+    if change.len() > 32_768 || raw.get_change_meta_by_hash(&change.hash()).is_none() {
+        return None;
+    }
+    let mut ids = BTreeSet::new();
+    let mut paths = HashMap::new();
+    for operation in change.decode().operations {
+        let ObjectId::Id(object) = &operation.obj else {
+            if matches!(&operation.key, Key::Map(key) if key == "entities") {
+                return None;
             }
+            continue;
         };
-        if safe_parent {
-            safe.insert(ObjectId::Id(OpId::new(counter, &change.actor_id)));
+        if !paths.contains_key(object) {
+            let id = raw
+                .import_obj(&format!("{}@{}", object.counter(), object.actor()))
+                .ok()?;
+            // Only immutable parent map keys identify an entity. Visibility and
+            // list positions can change, so read values at causal heads below.
+            paths.insert(object.clone(), raw.parents(&id).ok()?.path());
+        }
+        match paths.get(object)?.as_slice() {
+            [(_, Prop::Map(root)), (_, Prop::Map(id)), ..] if root == "entities" => {
+                ids.insert(id.clone());
+            }
+            [(_, Prop::Map(root))] if root == "entities" => {
+                let Key::Map(id) = operation.key else {
+                    return None;
+                };
+                ids.insert(id.to_string());
+            }
+            [] => return None,
+            _ => {}
         }
     }
-    safe
+    Some(ids)
+}
+
+fn entity_change_rejection(
+    raw: &Automerge,
+    change: &Change,
+    touched: Option<&BTreeSet<String>>,
+    role: WorkspaceRole,
+    person_id: &str,
+) -> Result<Option<&'static str>, String> {
+    type Entity = Option<HydratedValue>;
+    let previous = change.deps();
+    let next = [change.hash()];
+    let before = workspace_entity_map_at(raw, previous);
+    let after = workspace_entity_map_at(raw, &next);
+    if after.is_none() && (before.is_some() || role == WorkspaceRole::Editor) {
+        return Ok(Some("Invalid workspace entities after change"));
+    }
+    let value = |map: Option<&ObjId>,
+                 id: &str,
+                 heads: &[ChangeHash]|
+     -> Result<Entity, automerge::AutomergeError> {
+        let Some(map) = map else { return Ok(None) };
+        match raw.get_at(map, id, heads)? {
+            Some((automerge::Value::Object(_), object)) => {
+                ReadDoc::hydrate(raw, &object, Some(heads)).map(Some)
+            }
+            Some((automerge::Value::Scalar(scalar), _)) => {
+                Ok(Some(HydratedValue::Scalar(scalar.into_owned())))
+            }
+            None => Ok(None),
+        }
+    };
+    let all_ids;
+    let ids = match touched {
+        Some(ids) => ids,
+        None => {
+            all_ids = before
+                .iter()
+                .flat_map(|map| raw.keys_at(map, previous))
+                .chain(after.iter().flat_map(|map| raw.keys_at(map, &next)))
+                .collect();
+            &all_ids
+        }
+    };
+    let declared_kind = |entity: &Entity| scalar_string(map_value(entity.as_ref()?)?.get("kind"));
+    let entity_kind = |entity: &Entity| -> Option<String> {
+        let entity = map_value(entity.as_ref()?)?;
+        if is_item_map(entity)
+            && scalar_string(entity.get("id")).is_some()
+            && scalar_string(entity.get("title")).is_some()
+            && entity.get("placement").and_then(map_value).is_some()
+        {
+            return Some("item".into());
+        }
+        scalar_string(entity.get("kind"))
+    };
+    for id in ids {
+        let old = value(before.as_ref(), id, previous).map_err(|error| error.to_string())?;
+        let new = value(after.as_ref(), id, &next).map_err(|error| error.to_string())?;
+        if old == new {
+            continue;
+        }
+        let old_declared = declared_kind(&old);
+        let new_declared = declared_kind(&new);
+        let kinds = [old_declared.as_deref(), new_declared.as_deref()];
+        let old_kind = entity_kind(&old);
+        let new_kind = entity_kind(&new);
+        if id.starts_with("application-source:") || kinds.contains(&Some("application_source")) {
+            continue;
+        }
+        if id.starts_with("member-profile:") || kinds.contains(&Some("member_profile")) {
+            if *id != format!("member-profile:{person_id}")
+                || profile_delta_rejection(old.as_ref(), new.as_ref(), person_id).is_some()
+            {
+                return Ok(Some("A participant may change only their own profile"));
+            }
+            continue;
+        }
+        let content = !id.starts_with("automation:")
+            && !kinds.contains(&Some("automation"))
+            && matches!(new_kind.as_deref(), Some("item" | "document" | "artifact"))
+            && (old.is_none() || old_kind == new_kind);
+        if role == WorkspaceRole::Editor && !content {
+            return Ok(Some("Only the owner can edit board structure"));
+        }
+        if content && new_kind.as_deref() == Some("item") {
+            let Some(parent) = new.as_ref().and_then(map_value).and_then(placement_parent) else {
+                return Ok(Some("Invalid item parent"));
+            };
+            let parent =
+                value(after.as_ref(), &parent, &next).map_err(|error| error.to_string())?;
+            if !matches!(entity_kind(&parent).as_deref(), Some("column" | "item")) {
+                return Ok(Some("Invalid item parent"));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn workspace_entity_map_at(raw: &Automerge, heads: &[ChangeHash]) -> Option<ObjId> {
+    let (value, id) = raw.get_at(ROOT, "entities", heads).ok()??;
+    matches!(value, automerge::Value::Object(automerge::ObjType::Map)).then_some(id)
+}
+
+fn application_source_change_may_touch(raw: &Automerge, change: &Change) -> bool {
+    let ids = touched_entity_ids(raw, change);
+    may_change_application_sources(raw, change, ids.as_ref())
+}
+
+fn may_change_application_sources(
+    raw: &Automerge,
+    change: &Change,
+    ids: Option<&BTreeSet<String>>,
+) -> bool {
+    let Some(ids) = ids else { return true };
+    if ids.is_empty() { return false; }
+    if ids.iter().any(|id| id.starts_with("application-source:")) {
+        return true;
+    }
+    let next = [change.hash()];
+    [change.deps(), &next].into_iter().any(|heads| {
+        let Some(entities) = workspace_entity_map_at(raw, heads) else {
+            return false;
+        };
+        ids.iter().any(|id| match raw.get_at(&entities, id, heads) {
+            Ok(Some((automerge::Value::Object(_), object))) => {
+                application_source_kind_at(raw, &object, heads)
+            }
+            Ok(_) => false,
+            Err(_) => true,
+        })
+    })
 }
 
 fn application_source_kind_at(

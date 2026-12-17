@@ -1,3 +1,4 @@
+import "./workspaceWorkerHost"
 import { createApp, type Component } from "vue"
 import "./vendor/site-foundation.css"
 import "./styles/design-system/tokens.css"
@@ -61,7 +62,7 @@ async function isPublicBoardRoute(route: NonNullable<typeof boardRoute>): Promis
 }
 
 function mountPrivateApp() {
-  void Promise.all([import("./App.vue"), import("./sync/startupDiagnostics")]).then(([appModule, diagnostics]) => {
+  void Promise.all([import("./App.vue"), import("./diagnostics/startupDiagnostics")]).then(([appModule, diagnostics]) => {
     const privateApp = appModule as unknown as { default: Component }
     return diagnostics.beginStartupDiagnostics().then(() => diagnostics.diagnoseStartupStep("mount-ui", () => createApp(privateApp.default).mount("#app")))
       .then(() => {

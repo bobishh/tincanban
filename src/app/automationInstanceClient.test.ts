@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { bootstrapIdentity, resetIdentityStorageForTest, toBase64Url, type LocalProfile } from "../domain/identity"
 import { signEnvelope } from "../domain/identity"
-import { blindHash } from "../sync/blindClient"
+import { rustyHash as blindHash } from "@meta-uber/mesh-replication/rusty-replica"
 import { resolveSigningContext } from "../domain/signingContext"
 import { createAutomationInstanceIdentity, type AutomationInstanceIdentityInput } from "../domain/automationInstanceIdentity"
 import { automationBodyHash } from "../domain/automationProtocol"

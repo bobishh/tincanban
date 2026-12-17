@@ -10,7 +10,7 @@ export function useAutomationConnection(workspace: ReturnType<typeof useTincanba
     await workspace.switchWorkspace(workspaceId)
     const profile = workspace.getCurrentProfile()
     const doc = await workspace.readWorkspaceDoc(workspaceId)
-    const { workspaceRole } = await import("../sync/changeAuthorization")
+    const { workspaceRole } = await import("../runtime/changeAuthorization")
     if (!profile || await workspaceRole(doc, profile) !== "owner") throw new Error("Only the board owner can connect a workflow")
     const { automationBoardDescription } = await import("./automation")
     return automationBoardDescription(doc, configuration)

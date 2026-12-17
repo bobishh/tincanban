@@ -1,7 +1,7 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue"
 import type { useTincanban } from "../state"
 import { boardRouteUrl, isBoardAddressPath, parseBoardRoute, readBoardRouteHint, rememberBoardRouteHint } from "./boardRoute"
-import { pairingLocationClearedEvent } from "../sync/deviceSyncInviteView"
+import { pairingLocationClearedEvent } from "./peer/deviceSyncInviteView"
 import { publicBoardOrigin } from "../public/publicBoardLink"
 
 type WorkspaceAddressApi = Pick<ReturnType<typeof useTincanban>, "ready" | "availableWorkspaces" | "activeWorkspace" |

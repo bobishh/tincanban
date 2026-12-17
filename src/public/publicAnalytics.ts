@@ -1,4 +1,4 @@
-import { telemetryConsent } from "../sync/telemetryConfig"
+import { telemetryConsent } from "../diagnostics/telemetryConfig"
 import { startUsageAnalytics } from "../usageAnalytics"
 
 let recordedForNavigation = false

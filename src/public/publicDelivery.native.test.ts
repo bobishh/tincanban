@@ -13,11 +13,11 @@ import { certificateHash, profileFromIdentitySeedForDevice } from "@meta-uber/me
 import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
 import { canonicalizeJson, clearInMemoryProfileForReloadTest, resetIdentityStorageForTest, sha256Base64Url, signEnvelope, type LocalProfile } from "../domain/identity"
 import { createPersonalRoot } from "../domain/personalRoot"
-import { bootstrapConfirmedIdentityFixture as bootstrapIdentity, confirmIdentityAuthorityFixture } from "../sync/identityAuthority.testSupport"
+import { bootstrapConfirmedIdentityFixture as bootstrapIdentity, confirmIdentityAuthorityFixture } from "../app/identity/identityAuthority.testSupport"
 import { createAutomationWorkspaceGrant, createWorkspaceGrant, defaultProofStore } from "../domain/proofs"
 import { createWorkspaceDoc } from "../test/boardFixture"
 import type { WorkspaceDocumentV2 } from "../domain/model"
-import { recordGenesisAuthority } from "../sync/changeAuthorization"
+import { recordGenesisAuthority } from "../runtime/changeAuthorization"
 import { publishBoardSnapshot, readPublicBoardManagementState, withdrawPublicBoard } from "./publicationClient"
 import { forkWorkspaceDocumentV2 } from "../domain/forkWorkspaceDocument"
 import { deliverPublicBoard, type PublicDeliveryCommand } from "./publicDelivery"
@@ -27,13 +27,13 @@ import { createBrowserBoardPublication as createPublicBoardPublication } from ".
 import { validatePublicBoardProjection } from "./publicSchema"
 import type { PublicBoardProjection } from "./publicSchema"
 import { readLocal, writeLocal } from "../localDb"
-import { peerStore } from "../sync/peerStore"
-import { createWorkspaceOwnershipTransfer } from "../sync/meshRecords"
+import { peerStore } from "../app/peer/peerStore"
+import { createWorkspaceOwnershipTransfer } from "../app/peer/meshRecords"
 import { usePublicBoardDelivery } from "../app/usePublicBoardDelivery"
 import { usePublicBoardAccess } from "../app/usePublicBoardAccess"
 import { parsePublicationRecord, publicationRecordKey } from "../domain/publicationState"
 
-vi.mock("../sync/workspaceAdmissionClient", () => ({ runWorkspaceAccess: async () => "owner" }))
+
 
 async function confirmProfileAuthority(profile: LocalProfile): Promise<void> {
   const root = createPersonalRoot(profile, await certificateHash(profile.certificate))

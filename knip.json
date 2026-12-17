@@ -4,7 +4,8 @@
     ".": {
       "entry": [
         "src/main.ts",
-        "src/components/KeeperDiscovery.vue",
+        "workers/automation/src/{replica,historyBaseline}.ts",
+        "services/reaction-runtime/src/meshTransport.ts",
         "src/**/*.test.ts",
         "e2e/**/*.spec.ts",
         "playwright{,.*}.config.ts",
@@ -30,7 +31,9 @@
     }
   },
   "ignoreIssues": {
-    "*.config.ts": ["exports"]
+    "*.config.ts": ["exports"],
+    "workers/automation/src/replica.ts": ["exports", "types"],
+    "services/reaction-runtime/src/meshTransport.ts": ["exports"]
   },
   "ignoreWorkspaces": ["vendor/meta-mesh/packages/**"],
   "includeEntryExports": true,

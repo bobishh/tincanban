@@ -4,14 +4,14 @@ import { usePublicBoardDelivery } from "./usePublicBoardDelivery"
 
 const mocks = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn(), delivery: vi.fn(), credential: vi.fn(), authority: vi.fn(), role: vi.fn() }))
 vi.mock("../localDb", () => ({ readLocal: mocks.read, writeLocal: mocks.write, deleteLocal: vi.fn(), listLocalKeys: vi.fn(async () => []) }))
-vi.mock("../sync/peerStore", () => ({ peerStore: {
+vi.mock("./peer/peerStore", () => ({ peerStore: {
   getWorkspaceCredential: mocks.credential,
   getWorkspaceAuthority: mocks.authority,
 } }))
 vi.mock("../domain/proofs", () => ({ defaultProofStore: { listCertificates: vi.fn(async () => []) } }))
-vi.mock("../sync/durableMeshBase", () => ({ uniqueCertificates: (_profile: unknown, certificates: unknown[]) => certificates }))
+vi.mock("./peer/workspaceConnectionState", () => ({ uniqueCertificates: (_profile: unknown, certificates: unknown[]) => certificates }))
 vi.mock("../public/publicDelivery", () => ({ deliverPublicBoard: mocks.delivery }))
-vi.mock("../sync/changeAuthorization", () => ({ workspaceRole: mocks.role }))
+vi.mock("../runtime/changeAuthorization", () => ({ workspaceRole: mocks.role }))
 
 describe("editor public delivery recovery", () => {
   let scope = effectScope()

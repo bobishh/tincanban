@@ -1,4 +1,4 @@
-import { replicaKey, replicaStatus, type ReplicaHealth } from "../sync/replicationHealth"
+import { replicaKey, replicaStatus, type ReplicaHealth } from "./rusty/replicationHealth"
 
 type Connection = { origin: string; scopeId: string; removalPending?: boolean }
 type BoardConnection = Connection & { workspaceId: string; boardAccess?: unknown }

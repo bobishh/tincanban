@@ -1,17 +1,16 @@
+import { syncWorkspace } from "./rusty/workspaceSync"
 import { isEmptyDefaultBoard } from "./identityLocalBoards"
 import { connectAdoptedIdentityBoards } from "./connectAdoptedIdentityBoards"
 import type { useTincanban } from "../state"
 import { isCurrentIdentityProfile } from "../domain/identity"
 import { defaultStorage } from "../storage"
 import { refreshAvailableWorkspaces } from "../statePersistence"
-import { createIdentityReplica } from "../sync/identityReplicaStore"
-import { createWorkspaceMirrorReplica } from "../sync/workspaceMirrorReplica"
-import type { BlindReplicaConfig } from "../product-replica/config"
-import { getIdentityReplicaConfigurations, getReplicaConfigurations } from "../sync/privateReplicaRepository"
+import { createIdentityReplica } from "./identity/identityReplicaStore"
+import { getIdentityReplicaConfigurations, getReplicaConfigurations } from "./rusty/privateReplicaRepository"
 import { recordIdentityBrowserSignIn } from "./identityBrowserSignIn"
 import { parseBoardRouteUrl, resolveEligibleBoardRoute, type EligibleBoardRoute } from "./boardRoute"
-import { peerStore } from "../sync/peerStore"
-import type { IdentityPeerRecoveryOptions } from "../sync/identityPeerRecovery"
+import { peerStore } from "./peer/peerStore"
+import type { IdentityPeerRecoveryOptions } from "./identity/identityPeerRecovery"
 
 type App = ReturnType<typeof useTincanban>
 export type IdentityWorkspaceRecovery = (workspaceIds: string[], options?: IdentityPeerRecoveryOptions) => Promise<void>
@@ -83,46 +82,29 @@ export async function loadIdentityBoards(app: App, returnPath = "/", recoverPeer
     const entitled = await catalogIds()
     if (!entitled) throw new Error("Your board catalog is unavailable")
     const ids = new Set(entitled)
-    const byWorkspace = await configuredWorkspaceCopies(profile.identity.personId, ids)
     const peers = peerRecovery.finish([...ids], !catalogFailure).catch((cause: unknown) => ({ cause }))
 
-    const pulls = [...byWorkspace.values()].map(async configs => {
-      let failure: unknown
-      for (const config of configs) {
-        guard()
-        try {
-          // A cold shared copy may need its own signed membership installed first.
-          if (config.boardAccess && recoverPeers && !await peerStore.getWorkspaceCredential(config.workspaceId)) {
-            await peerRecovery.routeReady(config.workspaceId)
-          }
-          guard()
-          if (!await (await createWorkspaceMirrorReplica(app, config, guard)).pull()) {
-            throw new IdentityBoardLoadPending("Your boards are still loading.")
-          }
-          await showAvailable()
-        } catch (cause) {
-          guard()
-          if (!recoverPeers) throw cause
-          failure = cause
-        }
-      }
-      return failure
-    })
-    const storageResults = await Promise.allSettled(pulls)
-    guard()
-    const rejected = storageResults.find(pull => pull.status === "rejected")
-    if (rejected) throw rejected.reason
-    const storageFailure = storageResults.flatMap(pull => pull.status === "fulfilled" ? [pull.value] : [])
-      .find(failure => failure !== undefined)
+    const configs = (await getReplicaConfigurations(profile.identity.personId)).filter(config => ids.has(config.workspaceId) && !config.removalPending)
+    const pulls = await Promise.allSettled(configs.map(async config => {
+      if (config.boardAccess && recoverPeers && !await peerStore.getWorkspaceCredential(config.workspaceId)) await peerRecovery.routeReady(config.workspaceId)
+      guard()
+      if (!await syncWorkspace(app, config, guard, { send: false })) throw new IdentityBoardLoadPending("Your boards are still loading.")
+      await showAvailable()
+    }))
+    const storageFailure = pulls.find(result => result.status === "rejected")
+    if (storageFailure?.status === "rejected" && !recoverPeers) throw storageFailure.reason
     let missing = recoverPeers ? await missingWorkspaceIds(app, [...ids], guard) : []
     // Rusty may have admitted every entitled board while peer recovery was running.
-    const peerFailure = missing.length ? await peers : undefined
-    if (missing.length) missing = await missingWorkspaceIds(app, missing, guard)
+    let peerFailure: { cause: unknown } | void = undefined
+    if (missing.length) {
+      peerFailure = await peers
+      missing = await missingWorkspaceIds(app, missing, guard)
+    }
     await refreshAvailableWorkspaces()
     if (!catalogFailure || ids.size) await restoreBoardSelection(app, returnPath, !catalogFailure && ids.size === 0, initialSelection, guard, !!catalogFailure)
     if (missing.length) {
       throw new IdentityBoardLoadPending(`${missing.length} ${missing.length === 1 ? "board is" : "boards are"} not saved on this device; waiting for an available peer or stored copy.`,
-        storageFailure ?? peerFailure?.cause)
+        storageFailure?.status === "rejected" ? storageFailure.reason : peerFailure?.cause)
     }
   })
   if (catalogFailure) throw catalogFailure.cause
@@ -166,16 +148,7 @@ function createPeerBoardRecovery(recover: IdentityWorkspaceRecovery | undefined,
   }
 }
 
-async function configuredWorkspaceCopies(personId: string, ids: Set<string>) {
-  const byWorkspace = new Map<string, BlindReplicaConfig[]>()
-  for (const config of await getReplicaConfigurations(personId)) {
-    if (!ids.has(config.workspaceId)) continue
-    const configs = byWorkspace.get(config.workspaceId) ?? []
-    configs.push(config)
-    byWorkspace.set(config.workspaceId, configs)
-  }
-  return byWorkspace
-}
+
 
 async function missingWorkspaceIds(app: App, ids: string[], guard: () => void): Promise<string[]> {
   const absent: string[] = []

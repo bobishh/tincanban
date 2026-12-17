@@ -2,17 +2,16 @@ import { adoptApprovedApplicationDevice, isCurrentIdentityProfile } from "../dom
 import { openApprovedIdentityCatalogAccess, type DeviceAuthorizationApproval, type DeviceAuthorizationRequest, type LocalProfile } from "@meta-uber/mesh-identity"
 import { initializePersonalRootCatalog } from "../statePersonalRoot"
 import { defaultStorage } from "../storage"
-import { mergeIdentityAuthorityView } from "../sync/identityAuthorityStore"
-import { saveIdentityRustyServiceCatalogApproval } from "../sync/identityRustyServiceCatalog"
+import { mergeIdentityAuthorityView } from "./identity/identityAuthorityStore"
+import { saveIdentityRustyServiceCatalogApproval } from "./identity/identityRustyServiceCatalog"
 import { mergeIdentityProfileState } from "../domain/identityProfileState"
 import { projectIdentityProfileRoot, rootIdentityProfileState } from "../domain/identityProfileRoot"
-import { identityDevicePreferencesChanged } from "../sync/identityDevicePreferenceEvents"
+import { identityDevicePreferencesChanged } from "./identity/identityDevicePreferenceEvents"
 import { publishIdentityNameToChat } from "./identityName"
 import { readIdentityLocalBoardPlan, selectedIdentityLocalBoardIds, type IdentityLocalBoardChoice } from "./identityLocalBoards"
-import { readPendingLocalWorkspaceOwnershipIntent, transferLocallyOwnedWorkspaces } from "../sync/localWorkspaceOwnership"
-import { installIdentityCatalogAccess, readIdentityCatalogAccess, type IdentityCatalogBinding } from "../sync/identityCatalogAccess"
-import { useTincanban } from "../state"
-import { retainIdentityCatalogPublisherAuthorization } from "../sync/identityCatalogPublisher"
+import { readPendingLocalWorkspaceOwnershipIntent, transferLocallyOwnedWorkspaces } from "./peer/localWorkspaceOwnership"
+import { installIdentityCatalogAccess, readIdentityCatalogAccess, type IdentityCatalogBinding } from "./identity/identityCatalogAccess"
+import { retainIdentityCatalogPublisherAuthorization } from "./identity/identityCatalogPublisher"
 import { recordIdentityBrowserSignIn } from "./identityBrowserSignIn"
 import { beginIdentityBoardLoading, confirmIdentityCatalogInstalled } from "./identityBoardLoading"
 
@@ -52,9 +51,8 @@ export async function completeIdentityBrowserSignIn(
     if (!verified.authorityView) throw new Error("Identity approval is missing its signed global authority view")
     await mergeIdentityAuthorityView(verified.authorityView, ensureCurrent)
     if (selected.length) {
-      const app = useTincanban()
       await transferLocallyOwnedWorkspaces({ sourceProfile: currentProfile, approvedTarget: verified,
-        workspaceIds: selected, workspaceStore: { read: app.readWorkspaceBytes, readAuthorityHeads: app.readWorkspaceHeads }, ensureCurrent })
+        workspaceIds: selected, ensureCurrent })
     }
   })
   const pendingBoards = await beginIdentityBoardLoading(adopted)

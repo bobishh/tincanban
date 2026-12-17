@@ -1,14 +1,12 @@
 import * as Automerge from "@automerge/automerge/slim"
 import type { WorkspaceDocumentV2 } from "./domain/model"
-import { reclassifyStoredWorkspace, sameWorkspaceHeads, trackWorkspaceAdmission } from "./stateCausalAdmission"
 import { stateRuntime } from "./stateContext"
-import type * as IncomingWorkspace from "./stateIncomingWorkspace"
-import { publishCommittedWorkspace, refreshCausalReview, refreshAvailableWorkspaces, updateReactiveState } from "./statePersistence"
+import { refreshCausalReview, refreshAvailableWorkspaces } from "./statePersistence"
 import { addWorkspaceToPersonalRoot, requireProfile, switchWorkspace } from "./stateWorkspaceActions"
 import { defaultStorage, type WorkspaceStorage } from "./storage"
-import { WorkspaceBoundaryPendingError, WorkspaceUnavailableError } from "./workspaceAvailability"
-import { effectiveWorkspaceOwner } from "./sync/changeAuthorization"
-import { summarizeWorkspaceDocument } from "./sync/workspaceDocumentSummary"
+import { WorkspaceUnavailableError } from "./workspaceAvailability"
+import { effectiveWorkspaceOwner } from "./runtime/changeAuthorization"
+import { summarizeWorkspaceDocument } from "./runtime/workspaceDocumentSummary"
 import { workspaceEditorHeads } from "./workspaceEditorDocument"
 
 export function createSyncActions() {
@@ -20,47 +18,9 @@ export function createSyncActions() {
     readWorkspaceHeads,
     readWorkspaceBytes,
     recordVerifiedOwnerWorkspace,
-    reclassifyWorkspace,
     switchWorkspace: switchWorkspaceWithAdmission,
-    validateAuthorizedWorkspace: async (...args: Parameters<typeof IncomingWorkspace.validateAuthorizedWorkspace>) =>
-      (await loadIncomingWorkspace()).validateAuthorizedWorkspace(...args),
-    mergeAuthorizedWorkspace,
-    commitReceivedWorkspace: async (...args: Parameters<typeof IncomingWorkspace.commitReceivedWorkspace>) =>
-      (await loadIncomingWorkspace()).commitReceivedWorkspace(...args),
-    importWorkspaceDocument: async (...args: Parameters<typeof IncomingWorkspace.importWorkspaceDocument>) =>
-      (await loadIncomingWorkspace()).importWorkspaceDocument(...args),
     subscribeLocalChanges,
   };
-}
-
-function reclassifyWorkspace(id: string, storage = defaultStorage): Promise<void> {
-  return trackWorkspaceAdmission(id, publishReclassifiedWorkspace(id, storage))
-}
-
-async function publishReclassifiedWorkspace(id: string, storage: WorkspaceStorage): Promise<void> {
-  let result: Awaited<ReturnType<typeof reclassifyStoredWorkspace>> | undefined
-  let transferred = false
-  try {
-    result = await reclassifyStoredWorkspace(id, storage)
-    if (!result.present) return
-    if (result.changed) {
-      transferred = !!result.doc && stateRuntime.activeDoc?.id === id
-      await publishCommittedWorkspace(id, result.doc, storage, result.view)
-    }
-    else {
-      if (result.doc && stateRuntime.activeDoc?.id === id && !sameWorkspaceHeads(stateRuntime.activeDoc, result.doc)) {
-        transferred = true
-        await updateReactiveState(result.doc, result.view)
-      }
-      await refreshCausalReview(storage, id)
-    }
-  } catch (error) {
-    stateRuntime.causalReviewError.value = error instanceof WorkspaceBoundaryPendingError ? error.message :
-      "Access update pending. Workspace history could not be reclassified; reload to retry."
-    throw error
-  } finally {
-    if (result?.doc && !transferred && Automerge.isAutomerge(result.doc)) Automerge.free(result.doc)
-  }
 }
 
 async function switchWorkspaceWithAdmission(id: string, storage = defaultStorage): Promise<void> {
@@ -121,7 +81,7 @@ async function readWorkspaceSummary(id: string,
     }
     finally { if (lease.owned) Automerge.free(lease.doc) }
   }
-  const { readStoredWorkspaceSummary } = await import("./sync/workspaceDocumentWorkerClient")
+  const { readStoredWorkspaceSummary } = await import("./runtime/workspaceDocumentWorkerClient")
   const summary = await readStoredWorkspaceSummary(id, classifyDefault)
   if (!summary) throw new WorkspaceUnavailableError()
   return summary
@@ -148,24 +108,14 @@ async function readWorkspaceBytes(
   storage = defaultStorage,
 ): Promise<Uint8Array> {
   if (typeof window === "undefined") {
-    const bytes = await storage.loadCausalBytes(id)
-    if (bytes) return bytes
     const lease = await readWorkspaceDocLease(id, storage)
     try { return Automerge.save(lease.doc) }
     finally { if (lease.owned) Automerge.free(lease.doc) }
   }
-  const { readWorkspaceBytesInWorker } = await import("./sync/workspaceDocumentWorkerClient")
+  const { readWorkspaceBytesInWorker } = await import("./runtime/workspaceDocumentWorkerClient")
   const bytes = await readWorkspaceBytesInWorker(id)
   if (bytes) return bytes
   throw new WorkspaceUnavailableError()
-}
-
-function loadIncomingWorkspace() {
-  return import("./stateIncomingWorkspace")
-}
-
-async function mergeAuthorizedWorkspace(...args: Parameters<typeof IncomingWorkspace.mergeAuthorizedWorkspace>) {
-  return (await loadIncomingWorkspace()).mergeAuthorizedWorkspace(...args)
 }
 
 function subscribeLocalChanges(listener: (workspaceId?: string) => void): () => void {

@@ -39,7 +39,7 @@ export function createParticipant(integrationId: string, epoch: number, storage:
   const coordinator: ExecutionCoordinator = new ExecutionCoordinator({ storage, id: { name: integrationId }, waitUntil: promise => { void promise.catch(() => {}); } }, env, {
     replicaTransport: { ...observeReplicaReceipts(recordDelivery),
       async mesh(...args) { return (await import("./meshTransport")).syncAutomationMesh(...args); },
-      async meshReceiptVerified(receipt, applied) { await recordReceipt(receipt, receipt.snapshotHash, applied); },
+      async meshReceiptVerified(receipt, applied) { await recordReceipt(receipt, receipt.frameId, applied); },
     },
     classify: async () => { throw new Error("Classification belongs to the Reflux reaction"); },
   });

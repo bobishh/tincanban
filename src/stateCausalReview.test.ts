@@ -2,7 +2,7 @@ import * as Automerge from "@automerge/automerge/slim"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import { readFile } from "node:fs/promises"
 import { initializeAutomerge } from "./crdt"
-import { resolvedReviewLinks } from "./sync/workspaceReviewProjection"
+import { resolvedReviewLinks } from "./runtime/workspaceReviewProjection"
 import type { WorkspaceDocumentV2 } from "./domain/model"
 import type { StoredCausalEvidence } from "./storageJournal"
 
@@ -29,7 +29,6 @@ describe("quarantined review resolution", () => {
         { hash: sourceHash, status: { type: "quarantined", reason: "unsigned source" } },
         { hash: clone!.hash, status: { type: "quarantined", reason: "clone lacks admission" } },
       ],
-      resolvedReviews: [{ sourceHash, authorizedChangeHash: clone!.hash }],
     }
 
     expect(source!.hash).toBe(sourceHash)

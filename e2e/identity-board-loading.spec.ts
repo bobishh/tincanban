@@ -25,7 +25,7 @@ test("Given saved local boards, when identity board planning loses its worker, t
     const app = (await import("/src/state.ts")).useTincanban()
     const { readIdentityLocalBoardPlan } = await import("/src/app/identityLocalBoards.ts")
     const { loadIdentityBoards } = await import("/src/app/loadIdentityBoards.ts")
-    const { readStoredWorkspaceAccess } = await import("/src/sync/workspaceDocumentWorkerClient.ts")
+    const { readStoredWorkspaceAccess } = await import("/src/runtime/workspaceDocumentWorkerClient.ts")
     const saved = await app.createWorkspaceAsync("Local ownership choice", "blank")
     const active = await app.createWorkspaceAsync("Current identity board", "blank")
     const profile = app.getCurrentProfile()!
@@ -36,13 +36,13 @@ test("Given saved local boards, when identity board planning loses its worker, t
     const savedAccess = await readStoredWorkspaceAccess(saved.id, profile)
     await loadIdentityBoards(app, "/", undefined, { catalogLoaded: true })
     return { first, saved: saved.id, active: active.id, selected: app.activeWorkspace.id, owned: retried.ownedBoards,
-      savedRole, savedAccess, personId: profile.identity.personId, checkedRoleInWorker: sessionStorage.getItem("inactive-board-role-worker"),
+      savedRole, savedAccess, heads: await app.readWorkspaceHeads(saved.id), personId: profile.identity.personId, checkedRoleInWorker: sessionStorage.getItem("inactive-board-role-worker"),
       checkedRouteInWorker: sessionStorage.getItem(`identity-route-worker:${saved.id}`) }
   })
   expect(result.first).toContain("Identity board worker stopped")
   expect(result.owned).toContainEqual({ workspaceId: result.saved, title: "Local ownership choice" })
   expect(result.savedRole).toBe("owner")
-  expect(result.savedAccess).toEqual({ role: "owner", ownerPersonId: result.personId })
+  expect(result.savedAccess).toEqual({ role: "owner", ownerPersonId: result.personId, heads: result.heads })
   expect(result.checkedRoleInWorker).toBe("used")
   expect(result.checkedRouteInWorker).toBe("used")
   expect(result.selected).toBe(result.active)

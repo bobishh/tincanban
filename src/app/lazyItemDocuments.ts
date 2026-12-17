@@ -19,12 +19,15 @@ export const LazyItemDocuments = defineAsyncComponent<Component>({
     const [{ default: ItemDocuments }, { readAttachment, storeAttachment }] = await Promise.all([
       import("../components/ItemDocuments.vue") as Promise<{ default: Component }>, import("../attachments"),
     ])
+    const readFile: ReadFile = async file => "sha256" in file && file.sha256
+      ? (await import("../recovery/workspaceArchiveAttachments")).readWorkspaceArchiveAttachment(file)
+      : readAttachment(file)
     return defineComponent({
       inheritAttrs: false,
       setup(_, { attrs, slots }) {
         return () => h(ItemDocuments as Component, {
           ...attrs,
-          readFile: (attrs.readFile as ReadFile | undefined) ?? readAttachment,
+          readFile: (attrs.readFile as ReadFile | undefined) ?? readFile,
           storeFile: (attrs.storeFile as StoreFile | undefined) ?? storeAttachment,
         }, slots)
       },

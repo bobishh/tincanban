@@ -27,7 +27,7 @@ export default defineConfig({
       reportOnFailure: true,
       thresholds: {
         statements: 47, branches: 41, functions: 45, lines: 51,
-        "src/sync/keeperPairing.ts": { statements: 95, branches: 95, functions: 95, lines: 95 },
+        "src/app/keeper/keeperPairing.ts": { statements: 95, branches: 95, functions: 95, lines: 95 },
       },
     },
   },

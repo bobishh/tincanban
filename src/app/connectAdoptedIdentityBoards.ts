@@ -2,10 +2,9 @@ import { identityProfileRustyServicePins } from "@meta-uber/mesh-identity"
 import type { useTincanban } from "../state"
 import { defaultStorage } from "../storage"
 import { rootIdentityProfileState } from "../domain/identityProfileRoot"
-import { getIdentityReplicaConfigurations, getReplicaConfigurations } from "../sync/privateReplicaRepository"
-import { connectWorkspaceReplica } from "../sync/replicaConnections"
-import { createWorkspaceMirrorReplica } from "../sync/workspaceMirrorReplica"
-import { createIdentityReplica } from "../sync/identityReplicaStore"
+import { getIdentityReplicaConfigurations, getReplicaConfigurations } from "./rusty/privateReplicaRepository"
+import { connectWorkspaceReplica } from "./rusty/replicaConnections"
+import { createIdentityReplica } from "./identity/identityReplicaStore"
 
 type App = ReturnType<typeof useTincanban>
 
@@ -29,9 +28,8 @@ export async function connectAdoptedIdentityBoards(app: App, guard: () => void):
       const config = (await getReplicaConfigurations(profile.identity.personId)).find(value =>
         value.workspaceId === reference.workspaceId && value.origin === pin.origin)
       if (!config) throw new Error("Added board connection is pending; retry sign-in")
-      if (!await (await createWorkspaceMirrorReplica(app, config, guard)).sync()) {
-        throw new Error("Added-board mirror has more changes to synchronize")
-      }
+      const { syncWorkspace } = await import("./rusty/workspaceSync")
+      if (!await syncWorkspace(app, config, guard, { send: true })) throw new Error("Added-board mirror has more changes to synchronize")
       origins.add(pin.origin)
     }
   }

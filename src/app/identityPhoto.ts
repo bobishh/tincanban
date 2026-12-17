@@ -2,7 +2,7 @@ import { isAvatarDataUrl, isMemberProfileData } from "../domain/avatarData"
 import type { PersonalRootDocumentV1 } from "../domain/model"
 import type { LocalProfile } from "../domain/identity"
 import { defaultStorage } from "../storage"
-import { identityDevicePreferencesChanged } from "../sync/identityDevicePreferenceEvents"
+import { identityDevicePreferencesChanged } from "./identity/identityDevicePreferenceEvents"
 
 export type IdentityPhoto = NonNullable<PersonalRootDocumentV1["photo"]>
 export function parseIdentityPhoto(value: unknown): IdentityPhoto | undefined {

@@ -9,7 +9,7 @@ test("idle cards age while the page stays open and editing restores freshness", 
       Reflect.apply(send, this, [job.request ? { ...job, testNow: Date.now() } : message, ...args])
     }
   })
-  await page.route(/\/src\/sync\/workspaceDocumentWorker\.ts\?worker_file/, async route => {
+  await page.route(/\/src\/runtime\/workspaceDocumentWorker\.ts\?worker_file/, async route => {
     const response = await route.fetch()
     const clock = `
       const RealDate = globalThis.Date;

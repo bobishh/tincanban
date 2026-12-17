@@ -5,10 +5,10 @@ import { defaultProofStore, certHashDefault } from "../domain/proofs"
 import type { LocalProfile } from "../domain/identity"
 import { verifyStoredIdentityProfile } from "../domain/localSigningContext"
 import { WorkspaceIdentityStorage } from "../storage"
-import { createIdentityEnrollmentProfileStore } from "../sync/identityEnrollmentProfile"
+import { createIdentityEnrollmentProfileStore } from "./identity/identityEnrollmentProfile"
 import { compareAndSwapLocal } from "../localDb"
 import { identityEnrollmentPrefix } from "./identityEnrollmentReceipt"
-import { mergeIdentityAuthorityView } from "../sync/identityAuthorityStore"
+import { mergeIdentityAuthorityView } from "./identity/identityAuthorityStore"
 import { rootIdentityProfileState } from "../domain/identityProfileRoot"
 
 export type IdentityEnrollmentRequest = PendingIdentityEnrollment["request"]["payload"]

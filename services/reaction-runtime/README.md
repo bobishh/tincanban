@@ -58,8 +58,11 @@ application without inventing posting content.
 Reflux owns the runtime binding and state lifecycle. The one-time legacy import
 runs offline in Reflux; neither this engine nor Tincanban connects to PostgreSQL.
 Build and verify with `node services/reaction-runtime/build.mjs`, then
-`node --test services/reaction-runtime/dist/test/*.test.mjs
-services/reaction-runtime/architecture.test.mjs`.
+`node services/reaction-runtime/dist/run-tests.mjs` and
+`node --test services/reaction-runtime/architecture.test.mjs`.
+To include delivery after a lost receipt and a restart, export
+`TINCANBAN_AUTOMATION_REAL_RUSTY=1` and set `TINCANBAN_RUSTY_BINARY` to the
+local Rusty executable before building and running the tests.
 
 Scheduled discovery in Reflux reads fresh admitted applications through the same
 participant, including archived cards. Posting identity normalizes tracking and

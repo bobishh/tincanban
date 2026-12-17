@@ -1,7 +1,7 @@
 import { computed, onScopeDispose, ref, watch } from "vue"
 import type { LocalProfile } from "../domain/identity"
 import type { WorkspaceDocumentV2, WorkspaceGrant } from "../domain/model"
-import type { WorkspaceAuthorityRecord } from "../sync/peerStore"
+import type { WorkspaceAuthorityRecord } from "./peer/peerStore"
 import type { PublicBoardProjection } from "../public/publicSchema"
 import type { PublicDeliveryCommand } from "../public/publicDelivery"
 
@@ -49,8 +49,8 @@ async function currentEditorAuthority(captured: DeliveryCapture, sameSource: (ca
 }
 async function readEditorAuthority(captured: DeliveryCapture) {
   const [peerStoreModule, meshBase, proofs, access, fingerprints] = await Promise.all([
-    import("../sync/peerStore"), import("../sync/durableMeshBase"), import("../domain/proofs"),
-    import("../sync/changeAuthorization"), import("../sync/authorityFingerprint"),
+    import("./peer/peerStore"), import("./peer/workspaceConnectionState"), import("../domain/proofs"),
+    import("../runtime/changeAuthorization"), import("../runtime/authorityFingerprint"),
   ])
   const { peerStore } = peerStoreModule
   // Durable authority owns membership. A replaced or missing connection
@@ -101,7 +101,7 @@ async function deliverBoard(input: PublicBoardDeliveryInput, captured: DeliveryC
   const sameSource = (value: DeliveryCapture) => sameDeliverySource(input, value, disposed())
   let writerResolved = false
   const [{ deliverPublicBoard }, { fetchBlind, readBlindJson }] = await Promise.all([
-    import("../public/publicDelivery"), import("../sync/rustyHttp"),
+    import("../public/publicDelivery"), import("./rusty/rustyHttp"),
   ])
   const ensureCurrent = async () => {
     if (!sameSource(captured)) throw new Error("Editor access or source changed during public delivery")

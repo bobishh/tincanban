@@ -25,7 +25,7 @@ export default defineConfig({
         test: { name: "meta-mesh-native", include: ["packages/**/*.native.test.ts",
           "packages/mesh-identity/src/serviceLoginCli.integration.test.ts"], exclude: ["**/node_modules/**"],
           testTimeout: 30_000, fileParallelism: false,
-          env: { TINCANBAN_RUSTY_BINARY: rusty, META_MESH_VERIFY_SERVICE_LOGIN_BIN: loginVerifier } },
+          env: { TINCANBAN_RUSTY_BINARY: rusty, MESH_RUSTY_BINARY: rusty, META_MESH_VERIFY_SERVICE_LOGIN_BIN: loginVerifier } },
       },
     ],
   },

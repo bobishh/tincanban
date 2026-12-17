@@ -1,4 +1,4 @@
-import { recoverPendingIdentityDeviceActivation } from "./sync/identityDeviceActivationLoader"
+import { recoverPendingIdentityDeviceActivation } from "./app/identity/identityDeviceActivationLoader"
 import * as Automerge from "@automerge/automerge/slim";
 import { initializeAutomerge } from "./crdt";
 import {
@@ -11,20 +11,17 @@ import type { Command } from "./domain/commands";
 import {
   defaultStorage,
   type WorkspaceStorage,
-  type WorkspaceTransactionContext,
 } from "./storage";
 import type { WorkspaceView } from "./stateProjection";
 import { withWorkspaceMutation } from "./workspaceMutation";
 import { stateRuntime } from "./stateContext";
 import { loadReviewAction, refreshCausalReview } from "./stateCausalReviewLoader";
-import { reclassifyStoredWorkspace } from "./stateCausalAdmission";
-import { assertWorkspaceAdmissionReady, assertWorkspaceWritesAllowed, checkWorkspaceCommandAdmission } from "./stateWorkspaceWriteGuard";
+import { assertWorkspaceWritesAllowed } from "./stateWorkspaceWriteGuard";
 import { clearPendingItemMoves } from "./pendingItemMoves";
 import { startPendingWrite } from "./statePendingWrites";
-import { diagnoseStartupStep, diagnoseStartupOperation } from "./sync/startupDiagnostics";
+import { diagnoseStartupStep, diagnoseStartupOperation } from "./diagnostics/startupDiagnostics";
 import type { Context } from "@opentelemetry/api";
-import { prepareLocalDeltaAdmission } from "./stateDeltaAdmission";
-import type { WorkspaceWrite } from "./stateLocalChangePersistence";
+import type { WorkspaceWrite } from "./runtime/workspaceLocalChange";
 
 type ReadinessWaiter = {
   resolve: () => void;
@@ -36,7 +33,6 @@ const readinessWaiters = new Set<ReadinessWaiter>();
 export function resetStateForTest(): void {
   stateRuntime.workspaceSelectionVersion++;
   stateRuntime.workspaceSelectionPending = null;
-  stateRuntime.workspaceAdmissionChecks.clear();
   clearPendingItemMoves();
   stateRuntime.activeDoc = null;
   stateRuntime.currentProfile = null;
@@ -80,28 +76,13 @@ export async function updateReactiveState(
   replaceWorkspaceProjection(view.workspace);
 }
 
-export async function prepareLocalState(storage = defaultStorage, diagnosticContext?: Context): Promise<void> {
+export async function prepareLocalState(diagnosticContext?: Context): Promise<void> {
   const step = <T>(name: string, action: () => T | Promise<T>, detail: Record<string, unknown> = {}) =>
     diagnoseStartupStep(name, action, detail, diagnosticContext);
   try {
     stateRuntime.startupStage.value = "reading";
-    console.info("[tincanban.startup] prepare", "automerge")
-    await step("automerge-wasm", initializeAutomerge);
     console.info("[tincanban.startup] prepare", "identity")
     stateRuntime.currentProfile = await step("identity-load", bootstrapIdentity);
-    const recoveryProfile = stateRuntime.currentProfile;
-    console.info("[tincanban.startup] prepare", "workspace-recovery")
-    await step("workspace-backup-recovery", async () => {
-      const { resumeWorkspaceHistoryRecoveryProjection } = await import("./sync/workspaceHistoryRecoveryProjection");
-      await resumeWorkspaceHistoryRecoveryProjection(recoveryProfile.identity.personId, () => {
-        if (stateRuntime.currentProfile?.identity.personId !== recoveryProfile.identity.personId ||
-          stateRuntime.currentProfile?.device.deviceId !== recoveryProfile.device.deviceId) {
-          throw new Error("Identity changed during workspace recovery");
-        }
-      });
-    });
-    console.info("[tincanban.startup] prepare", "catalog")
-    await refreshAvailableWorkspaces(storage);
   } catch (error) {
     rejectReadinessWaiters(error);
     throw error;
@@ -109,7 +90,8 @@ export async function prepareLocalState(storage = defaultStorage, diagnosticCont
 }
 
 export async function hydrate(storage = defaultStorage): Promise<void> {
-  await prepareLocalState(storage);
+  await initializeAutomerge();
+  await prepareLocalState();
   await hydratePreparedState(storage);
 }
 
@@ -127,16 +109,13 @@ export async function hydratePreparedState(storage = defaultStorage, diagnosticC
       }, {}, diagnosticContext),
       typeof window === "undefined" ? undefined : import("./stateBrowserCommand"),
     ])
-    // Publish only the saved projection, never the separate raw causal history.
-    // Readiness stays false until local history checks finish.
     const { doc } = opened
-    if (opened.valid) await step("workspace-preview", () => updateReactiveState(doc, opened.view), { workspaceId: doc.id });
-    stateRuntime.startupStage.value = "history";
-    const reclassified = await diagnoseStartupOperation("history-reclassification", parent => reclassifyStoredWorkspace(doc.id, storage, parent, doc), { workspaceId: doc.id, operationCount: opened.operationCount }, diagnosticContext);
-    await step("workspace-projection", () => updateReactiveState(reclassified.doc ?? doc, reclassified.view ?? opened.view), { workspaceId: doc.id });
+    if (!opened.valid) throw new Error("Saved workspace projection is invalid")
+    await step("workspace-preview", () => updateReactiveState(doc, opened.view), { workspaceId: doc.id });
     await step("causal-review", () => refreshCausalReview(storage, doc.id), { workspaceId: doc.id });
     console.info("[tincanban.startup] hydrate", "personal-root")
-    await step("personal-root-load", () => initializePersonalRootCatalog(storage, profile));
+    const catalog = await storage.listWorkspaceCatalog()
+    await step("personal-root-load", () => initializePersonalRootCatalog(storage, profile, catalog));
     await step("identity-device-recovery", () => recoverPendingIdentityDeviceActivation(profile.identity.personId, () => {
       if (stateRuntime.currentProfile?.identity.personId !== profile.identity.personId ||
         stateRuntime.currentProfile?.device.deviceId !== profile.device.deviceId) throw new Error("Identity changed during device-state recovery");
@@ -146,7 +125,7 @@ export async function hydratePreparedState(storage = defaultStorage, diagnosticC
       await applyInjectedFixture(updateReactiveState)
     }
     console.info("[tincanban.startup] hydrate", "catalog")
-    await refreshAvailableWorkspaces(storage);
+    await refreshAvailableWorkspaces(storage, catalog);
     stateRuntime.startupStage.value = "access";
     stateRuntime.ready.value = true;
     for (const waiter of readinessWaiters) waiter.resolve();
@@ -180,8 +159,6 @@ export async function commitAndPersist(
   const workspaceId = targetWorkspaceId ?? stateRuntime.activeDoc?.id;
   const profile = stateRuntime.currentProfile;
   if (!workspaceId || !profile) throw new Error("Workspace not hydrated");
-  const admission = checkWorkspaceCommandAdmission(workspaceId, profile, targetWorkspaceId === undefined)
-  if (admission) await admission
   const finishWrite = startPendingWrite(stateRuntime.activeDoc?.id === workspaceId ? stateRuntime.activeDoc : null, command);
   try {
     await persistWorkspaceWrite(workspaceId, { command }, profile, storage, targetWorkspaceId === undefined);
@@ -200,19 +177,16 @@ export async function persistAuthorizedCommand(
   storage: WorkspaceStorage,
 ): Promise<Automerge.Doc<WorkspaceDocumentV2>> {
   if (typeof window === "undefined") {
-    const { commitAuthorizedCommand } = await import("./stateLocalChangePersistence")
-    assertWorkspaceAdmissionReady(doc.id)
-    await prepareLocalDeltaAdmission(doc.id, storage, profile)
+    const { commitAuthorizedCommand } = await import("./runtime/workspaceLocalChange")
     return storage.withWorkspaceTransaction(doc.id, async transaction => {
-      const stored = (await transaction.loadWorkspaceDoc())?.doc;
-      const base = stored ? mergeWorkspaceDocuments(stored, doc) : doc;
+      const base = (await transaction.loadWorkspaceDoc())?.doc;
+      if (!base) throw new Error("Workspace not hydrated");
       let result: Automerge.Doc<WorkspaceDocumentV2> | undefined
       try {
         result = await commitAuthorizedCommand(base, command, profile, transaction);
         return result;
       } finally {
-        if (stored) Automerge.free(stored)
-        if (stored && result !== base) Automerge.free(base)
+        if (result !== base) Automerge.free(base)
       }
     });
   }
@@ -271,15 +245,20 @@ export async function reconcile(storage = defaultStorage, workspaceChanged = fal
   return reconciliation;
 }
 
-export async function refreshAvailableWorkspaces(
-  storage = defaultStorage,
-): Promise<void> {
-  const catalog = await storage.listWorkspaceCatalog();
+async function entitledWorkspaces(storage: WorkspaceStorage) {
   const root = await storage.loadPersonalRoot();
   const profile = stateRuntime.currentProfile;
-  const entitled = root && profile?.identity.personId === root.identity.personId
+  return root && profile?.identity.personId === root.identity.personId
     ? new Set(Object.values(root.workspaces ?? {}).filter(reference => !reference.forgotten).map(reference => reference.workspaceId))
     : root ? new Set<string>() : undefined;
+}
+
+export async function refreshAvailableWorkspaces(
+  storage = defaultStorage,
+  savedCatalog?: Awaited<ReturnType<WorkspaceStorage["listWorkspaceCatalog"]>>,
+): Promise<void> {
+  const catalog = savedCatalog ?? await storage.listWorkspaceCatalog();
+  const entitled = await entitledWorkspaces(storage);
   stateRuntime.availableWorkspaces.value = entitled
     ? catalog.available.filter(workspace => entitled.has(workspace.id))
     : catalog.available;
@@ -328,12 +307,12 @@ async function persistWorkspaceWrite(
   followsSelection = true,
 ): Promise<void> {
   if (typeof window === "undefined") {
-    const { commitWorkspaceWrite } = await import("./stateLocalChangePersistence")
-    if ("command" in write) await prepareLocalDeltaAdmission(workspaceId, storage, profile)
-    else await assertWorkspaceWritesAllowed(workspaceId)
+    const { commitWorkspaceWrite } = await import("./runtime/workspaceLocalChange")
+    if ("reviewChangeHash" in write) await assertWorkspaceWritesAllowed(workspaceId)
     return storage.withWorkspaceTransaction(workspaceId, async transaction => {
       const borrowed = stateRuntime.activeDoc?.id === workspaceId ? stateRuntime.activeDoc : null;
-      const base = await latestWorkspaceDocument(workspaceId, storage, transaction);
+      const base = (await transaction.loadWorkspaceDoc())?.doc;
+      if (!base) throw new Error("Workspace not hydrated");
       let next: Automerge.Doc<WorkspaceDocumentV2> | undefined
       let retained: Automerge.Doc<WorkspaceDocumentV2> | undefined
       try {
@@ -358,49 +337,6 @@ async function persistWorkspaceWrite(
   }
 }
 
-async function latestWorkspaceDocument(
-  workspaceId: string,
-  storage: WorkspaceStorage,
-  transaction: WorkspaceTransactionContext,
-): Promise<Automerge.Doc<WorkspaceDocumentV2>> {
-  if (typeof window === "undefined") {
-    const active = stateRuntime.activeDoc
-    const local = active?.id === workspaceId && Automerge.isAutomerge(active) ? active : null
-    const stored = (await transaction.loadWorkspaceDoc())?.doc ?? null;
-    if (!local && !stored) throw new Error("Workspace not hydrated");
-    try {
-      const hasCausalEvidence = Boolean(stored && await storage.hasCausalEvidence(workspaceId));
-      const selected = chooseLatestWorkspaceDocument(local, stored, hasCausalEvidence);
-      if (stored && selected !== stored) Automerge.free(stored)
-      return selected
-    } catch (error) {
-      if (stored) Automerge.free(stored)
-      throw error
-    }
-  }
-  throw new Error("Native workspace reads require a workspace worker")
-}
-
-function chooseLatestWorkspaceDocument(local: Automerge.Doc<WorkspaceDocumentV2> | null,
-  stored: Automerge.Doc<WorkspaceDocumentV2> | null, hasCausalEvidence: boolean): Automerge.Doc<WorkspaceDocumentV2> {
-  if (!local) return stored!
-  if (!stored || hasCausalEvidence || Automerge.getHeads(local).sort().join() === Automerge.getHeads(stored).sort().join()) return stored ?? local
-  return mergeWorkspaceDocuments(local, stored)
-}
-
-function mergeWorkspaceDocuments(left: Automerge.Doc<WorkspaceDocumentV2>, right: Automerge.Doc<WorkspaceDocumentV2>) {
-  const leftCopy = Automerge.clone(left)
-  const rightCopy = Automerge.clone(right)
-  try {
-    return Automerge.merge(leftCopy, rightCopy)
-  } catch (error) {
-    Automerge.free(leftCopy)
-    throw error
-  } finally {
-    Automerge.free(rightCopy)
-  }
-}
-
 async function reconcileWorkspace(storage: WorkspaceStorage, workspaceChanged = false,
   changedWorkspaceIds = new Set<string>(), workspaceUnknown = false): Promise<void> {
   const active = stateRuntime.activeDoc;
@@ -410,7 +346,7 @@ async function reconcileWorkspace(storage: WorkspaceStorage, workspaceChanged = 
     const current = stateRuntime.activeDoc;
     if (current?.id !== active.id) return false;
     if (typeof window === "undefined") {
-      const loaded = await storage.loadWorkspaceDoc(current.id, current);
+      const loaded = await storage.loadWorkspaceDoc(current.id);
       if (stateRuntime.activeDoc?.id !== current.id) return false;
       const changed = loaded && Automerge.getHeads(current).sort().join(",") !== loaded.heads.join(",");
       if (changed) await updateReactiveState(loaded.doc);
@@ -438,10 +374,10 @@ function replaceWorkspaceProjection(
   projected: typeof stateRuntime.workspace,
 ): void {
   const workspace = stateRuntime.workspace;
-  workspace.items.splice(0, workspace.items.length, ...projected.items);
-  workspace.documents.splice(0, workspace.documents.length, ...projected.documents);
-  workspace.templates.splice(0, workspace.templates.length, ...projected.templates);
-  workspace.artifacts.splice(0, workspace.artifacts.length, ...projected.artifacts);
+  if (projected.items !== workspace.items) workspace.items.splice(0, workspace.items.length, ...projected.items);
+  if (projected.documents !== workspace.documents) workspace.documents.splice(0, workspace.documents.length, ...projected.documents);
+  if (projected.templates !== workspace.templates) workspace.templates.splice(0, workspace.templates.length, ...projected.templates);
+  if (projected.artifacts !== workspace.artifacts) workspace.artifacts.splice(0, workspace.artifacts.length, ...projected.artifacts);
 }
 
 stateRuntime.storageChannel?.addEventListener("message", (event: MessageEvent<{ type?: unknown; workspaceId?: unknown }>) => {

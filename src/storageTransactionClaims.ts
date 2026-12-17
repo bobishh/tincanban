@@ -1,11 +1,11 @@
-import { WorkspaceRevisionConflict, type WorkspaceRevisionBasis } from "./storageCommitSupport"
+import { WorkspaceRevisionConflict } from "./runtime/workspaceCommit"
 
 export interface WorkspaceTransactionClaim { readonly kind: "workspace-transaction-claim" }
 
 export type RegisteredWorkspaceTransaction = {
   storage: object
   workspaceId: string
-  basis: WorkspaceRevisionBasis
+  revision: string | null
   lifecycle: number
   live: boolean
   used: boolean
@@ -45,13 +45,13 @@ export function claimWorkspaceTransaction(context: object, workspaceId: string):
 }
 
 export function resolveWorkspaceTransactionClaim(claim: WorkspaceTransactionClaim, workspaceId: string): {
-  basis: WorkspaceRevisionBasis
+  revision: string | null
   ensureCurrent: () => void
 } {
   const state = workspaceClaims.get(claim as object)
   const ensureCurrent = () => assertClaimCurrent(state, workspaceId)
   ensureCurrent()
-  return { basis: structuredClone(state!.basis), ensureCurrent }
+  return { revision: state!.revision, ensureCurrent }
 }
 
 function assertClaimCurrent(state: RegisteredWorkspaceTransaction | undefined, workspaceId: string): asserts state is RegisteredWorkspaceTransaction {

@@ -3,7 +3,7 @@ import { bootstrapIdentity, renameIdentity } from "../domain/identity"
 import { compareAndSwapLocal } from "../localDb"
 import { planPersonalRootUpdate } from "../storagePersonalRoot"
 import { defaultStorage } from "../storage"
-import { identityDevicePreferencesChanged } from "../sync/identityDevicePreferenceEvents"
+import { identityDevicePreferencesChanged } from "./identity/identityDevicePreferenceEvents"
 import { planIdentityNameChoice } from "../domain/identityNameChoice"
 import { isAvatarDataUrl } from "../domain/avatarData"
 

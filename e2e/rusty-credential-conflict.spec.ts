@@ -33,10 +33,10 @@ test("Given a phone with conflicting Rusty credentials, when snapshot confirmati
     const original = await page.evaluate(async origin => {
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
       const { readLocal } = await import("/src/localDb.ts")
-      const { scopeEnrollmentJournalKey } = await import("/src/sync/rustyEnrollmentJournal.ts")
-      const repository = await import("/src/sync/privateReplicaRepository.ts")
-      const { emptyPrivateReplicaState, changeReplicaPreference, portableReplicaState } = await import("/src/sync/privateReplicaPreferences.ts")
-      const { identityDevicePreferencesChanged } = await import("/src/sync/identityDevicePreferenceEvents.ts")
+      const { scopeEnrollmentJournalKey } = await import("/src/app/rusty/rustyEnrollmentJournal.ts")
+      const repository = await import("/src/app/rusty/privateReplicaRepository.ts")
+      const { emptyPrivateReplicaState, changeReplicaPreference, portableReplicaState } = await import("/src/app/rusty/privateReplicaPreferences.ts")
+      const { identityDevicePreferencesChanged } = await import("/src/app/identity/identityDevicePreferenceEvents.ts")
       const personId = (await bootstrapIdentity()).identity.personId
       const config = (await repository.getReplicaConfigurations(personId)).find(value => value.origin === origin)!
       const profileScope = (await repository.getPrivateReplicaConfigurations(personId)).find(value => value.origin === origin && value.purpose === "identity")!.scopeId
@@ -64,7 +64,7 @@ test("Given a phone with conflicting Rusty credentials, when snapshot confirmati
       if (!profileReadHeld && route.request().method() === "GET") { profileReadHeld = true; await profileRead }
       await route.continue()
     })
-    await page.evaluate(async personId => (await import("/src/sync/identityDevicePreferenceEvents.ts")).identityDevicePreferencesChanged(personId), original.personId)
+    await page.evaluate(async personId => (await import("/src/app/identity/identityDevicePreferenceEvents.ts")).identityDevicePreferencesChanged(personId), original.personId)
     await expect.poll(() => profileReadHeld).toBe(true)
     await conflict.getByRole("button", { name: "Recover connection", exact: true }).tap()
     await expect(conflict.getByRole("button", { name: "Recovering connection…", exact: true })).toBeVisible()
@@ -81,7 +81,7 @@ test("Given a phone with conflicting Rusty credentials, when snapshot confirmati
     await expect(panel.locator(".rusty-connections").first().getByText("Synced", { exact: true })).toBeVisible({ timeout: 30_000 })
     const restored = await page.evaluate(async () => {
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-      const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
+      const { getReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
       return (await getReplicaConfigurations((await bootstrapIdentity()).identity.personId))[0]!
     })
     expect(restored.scopeId).toBe(original.scopeId)

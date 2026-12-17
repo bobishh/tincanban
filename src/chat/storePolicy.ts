@@ -35,7 +35,6 @@ export interface WorkspaceMetaInternal {
   contentGeneration?: string
 }
 
-export const DEFAULT_DB_NAME = "tincanban-chat-v1"
 const MAX_WORKSPACE_MESSAGES = 2000
 const MAX_WORKSPACE_BYTES = 4 * 1024 * 1024
 export const MAX_WORKSPACE_PROFILES = 512
@@ -43,12 +42,7 @@ export const MAX_RECORD_BYTES = 32 * 1024
 export const MAX_BODY_CODEPOINTS = 8000
 const MAX_STRING_FIELD_LENGTH = 256
 
-export const STORE_MESSAGES = "messages"
-export const STORE_PROFILES = "profiles"
-export const STORE_META = "meta"
-export const INDEX_MSG_WORKSPACE_ORDER = "by_workspace_order"
-export const INDEX_MSG_WORKSPACE = "by_workspace"
-export const INDEX_PROF_WORKSPACE = "by_workspace"
+export { STORE_MESSAGES, STORE_PROFILES, STORE_META, INDEX_MSG_WORKSPACE_ORDER, INDEX_PROF_WORKSPACE } from "./storeSchema"
 
 const textEncoder = new TextEncoder()
 

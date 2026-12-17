@@ -3,8 +3,8 @@ import type { useAppCore } from "./useAppCore"
 import type { PreparedDeviceRemoval } from "./useMyDeviceRemoval"
 import { compareAndSwapLocal, readLocal, updateLocal } from "../localDb"
 import { withLocalStateWriteLock } from "../localStateLock"
-import { continueMyDeviceRemoval, myDeviceRemovalComplete, myDeviceRemovalsKey, type MyDeviceRemoval } from "../sync/myDeviceRemoval"
-import { identityDevicePreferencesChanged } from "../sync/identityDevicePreferenceEvents"
+import { continueMyDeviceRemoval, myDeviceRemovalComplete, myDeviceRemovalsKey, type MyDeviceRemoval } from "./identity/myDeviceRemoval"
+import { identityDevicePreferencesChanged } from "./identity/identityDevicePreferenceEvents"
 
 function captureReviewedOrigins(job: MyDeviceRemoval, previous: MyDeviceRemoval | undefined, includeNewOrigins: boolean, origins: string[]) {
   if (previous && !includeNewOrigins) return

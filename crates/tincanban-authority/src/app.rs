@@ -5,16 +5,13 @@ use automerge::{
     transaction::{CommitOptions, Transactable},
 };
 use meta_mesh_core::{
-    AppAuthority, WorkspaceRole, blob::BlobDescriptor, causal_admission::AdmissionContent,
+    AppAuthority, blob::BlobDescriptor, causal_admission::AdmissionContent,
     history_preparation::HistoryPolicyVersions,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::{
-    causal_policy::{HISTORY_POLICY, TincanbanContentPolicy},
-    validate_workspace_transition,
-};
+use crate::causal_policy::{HISTORY_POLICY, TincanbanContentPolicy};
 
 #[derive(Debug, Deserialize)]
 #[serde(
@@ -51,7 +48,7 @@ impl AppAuthority for TincanbanAuthority {
         HISTORY_POLICY.current
     }
 
-    fn policy_versions(&self) -> HistoryPolicyVersions<'_> {
+    fn policy_versions(&self) -> HistoryPolicyVersions<'static> {
         HISTORY_POLICY
     }
 
@@ -63,7 +60,6 @@ impl AppAuthority for TincanbanAuthority {
         options: CommitOptions,
     ) -> Result<Change, String> {
         let mut document = load_document(admitted_document)?.with_actor(actor.clone());
-        let before = project_document(&document)?;
         match command {
             TincanbanCommand::RenameWorkspace { title } => {
                 let title = title.trim_matches(|c: char| c == '\u{feff}' || c.is_whitespace());
@@ -78,18 +74,19 @@ impl AppAuthority for TincanbanAuthority {
                 title,
                 values,
                 created_at_ms,
-            } => create_item(
-                &mut document,
-                &before,
-                item_id,
-                column_id,
-                title,
-                values,
-                *created_at_ms,
-            )?,
+            } => {
+                let before = project_document(&document)?;
+                create_item(
+                    &mut document,
+                    &before,
+                    item_id,
+                    column_id,
+                    title,
+                    values,
+                    *created_at_ms,
+                )?;
+            }
         }
-        let after = project_document(&document)?;
-        validate_workspace_transition(WorkspaceRole::Editor, &before, &after)?;
         let hash = document
             .commit_with(options)
             .ok_or("Command produced no change")?;

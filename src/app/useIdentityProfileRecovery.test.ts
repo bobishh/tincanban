@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest"
 import { ref, shallowRef } from "vue"
 import type * as Vue from "vue"
 import type { LocalProfile } from "../domain/identity"
-import { identityDevicePreferencesChanged } from "../sync/identityDevicePreferenceEvents"
+import { identityDevicePreferencesChanged } from "./identity/identityDevicePreferenceEvents"
 
 const recovery = vi.hoisted(() => ({ cleanup: [] as Array<() => void>,
   recover: vi.fn(async (_person: string, guard: () => void) => { guard(); return { projected: 0, pending: [] as Array<{ workspaceId: string; reason: string }> } }),
@@ -10,7 +10,7 @@ const recovery = vi.hoisted(() => ({ cleanup: [] as Array<() => void>,
 vi.mock("vue", async original => ({ ...await original<typeof Vue>(),
   onBeforeUnmount: (cleanup: () => void) => recovery.cleanup.push(cleanup),
 }))
-vi.mock("../sync/identityDeviceActivationLoader", () => ({ recoverPendingIdentityDeviceActivation: recovery.recover }))
+vi.mock("./identity/identityDeviceActivationLoader", () => ({ recoverPendingIdentityDeviceActivation: recovery.recover }))
 
 async function fixture(ready = true) {
   const { useIdentityProfileRecovery } = await import("./useIdentityProfileRecovery")

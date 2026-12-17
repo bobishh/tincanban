@@ -3,9 +3,17 @@ import { afterEach, expect, it, vi } from "vitest"
 
 afterEach(() => { vi.unstubAllGlobals(); vi.resetModules() })
 
+it("creates workspace and chat stores in the shared journal", async () => {
+  vi.stubGlobal("indexedDB", new IDBFactory())
+  const { openWorkspaceJournal } = await import("./storageJournal")
+  const database = await openWorkspaceJournal()
+  expect([...database.objectStoreNames].sort()).toEqual(["historyProgress", "messages", "meta", "profiles", "receipts", "receivedBaselines", "revisions", "snapshots"])
+  database.close()
+})
+
 it("Given a committed workspace snapshot, when the browser unexpectedly closes its journal connection, then reopen the existing journal and preserve subsequent writes", async () => {
   vi.stubGlobal("indexedDB", new IDBFactory())
-  const { openWorkspaceJournal, readWorkspaceBasisSnapshot, requestResult, transactionDone } = await import("./storageJournal")
+  const { openWorkspaceJournal, readCommittedWorkspaceProjection, requestResult, transactionDone } = await import("./storageJournal")
   const database = await openWorkspaceJournal()
   const row = { id: "retained-board", workspaceId: "retained-board", bytes: Uint8Array.of(1, 2, 3),
     title: "Retained", savedAt: "2026-10-28T20:00:00.000Z" }
@@ -16,13 +24,13 @@ it("Given a committed workspace snapshot, when the browser unexpectedly closes i
   // @ts-expect-error fake-indexeddb 6.2.5 declares a constructor; its helper closes an instance.
   forceCloseDatabase(database)
   await closed
-  expect(await readWorkspaceBasisSnapshot(row.id)).toEqual(row)
+  expect(await readCommittedWorkspaceProjection(row.id)).toEqual(row)
   const reopened = await openWorkspaceJournal()
   expect(reopened).not.toBe(database)
   const update = reopened.transaction("snapshots", "readwrite"), updated = transactionDone(update)
   await requestResult(update.objectStore("snapshots").put({ ...row, title: "Still writable" }))
   await updated
-  expect(await readWorkspaceBasisSnapshot(row.id)).toEqual({ ...row, title: "Still writable" })
+  expect(await readCommittedWorkspaceProjection(row.id)).toEqual({ ...row, title: "Still writable" })
   reopened.close()
 })
 
@@ -43,7 +51,7 @@ it("Given another tab blocks a journal upgrade, when the user retries before tha
   })
   write.objectStore("snapshots").put(row)
   await committed
-  const { openWorkspaceJournal, readWorkspaceBasisSnapshot } = await import("./storageJournal")
+  const { openWorkspaceJournal, readCommittedWorkspaceProjection } = await import("./storageJournal")
   await expect(openWorkspaceJournal()).rejects.toMatchObject({ name: "WorkspaceJournalUpgradeBlockedError" })
   let repeatedFailure: unknown
   const retry = openWorkspaceJournal().catch(error => { repeatedFailure = error })
@@ -53,6 +61,6 @@ it("Given another tab blocks a journal upgrade, when the user retries before tha
     database.close()
     await retry
   }
-  await vi.waitFor(async () => expect(await readWorkspaceBasisSnapshot(row.id)).toEqual(row))
+  await vi.waitFor(async () => expect(await readCommittedWorkspaceProjection(row.id)).toEqual(row))
   ;(await openWorkspaceJournal()).close()
 })

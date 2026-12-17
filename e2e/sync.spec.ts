@@ -100,7 +100,10 @@ test("Given paired browser profiles, when either peer changes a card, then the o
   await page.addInitScript(() => {
     const send = Worker.prototype.postMessage
     Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
-      if ((message as { kind?: string })?.kind === "authorization-export") sessionStorage.setItem("proof-export-worker", "yes")
+      const request = (message as { request?: { kind?: string; action?: string } })?.request
+      if (request?.kind === "workspace-engine" && request.action && JSON.parse(request.action).type === "inspectPeerBatch") {
+        sessionStorage.setItem("peer-export-worker", "yes")
+      }
       Reflect.apply(send, this, [message, ...args])
     }
   })
@@ -133,7 +136,7 @@ test("Given paired browser profiles, when either peer changes a card, then the o
     await hostDialog.getByRole("button", { name: "Approve device" }).click()
     await expect(peerDialog.getByText("Device enrolled", { exact: true })).toBeVisible({ timeout: 25_000 })
     await expect(hostDialog.getByText("Device enrolled", { exact: true })).toBeVisible({ timeout: 25_000 })
-    expect(await page.evaluate(() => sessionStorage.getItem("proof-export-worker"))).toBe("yes")
+    expect(await page.evaluate(() => sessionStorage.getItem("peer-export-worker"))).toBe("yes")
     await expect(peer.getByText("1 card · 0 docs")).toBeVisible()
     await peerDialog.getByRole("button", { name: "Close", exact: true }).first().click()
     await hostDialog.getByRole("button", { name: "Close", exact: true }).first().click()

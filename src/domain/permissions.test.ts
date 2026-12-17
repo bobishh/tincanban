@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { hasEntityKind } from "./model"
 import { createWorkspaceDoc } from "../test/boardFixture"
-import { assertWorkspaceCommand, assertWorkspaceEntityTransitions, assertWorkspaceRootTransition, assertWorkspaceTransition, canWorkspace, type WorkspaceCapability, type WorkspaceRole } from "./permissions"
+import { assertWorkspaceCommand, assertWorkspaceEntityTransitions, assertWorkspaceTransition, canWorkspace, type WorkspaceCapability, type WorkspaceRole } from "./permissions"
 import type { Command } from "./commandTypes"
 
 const capabilities: WorkspaceCapability[] = [
@@ -150,12 +150,5 @@ describe("workspace policy", () => {
     expect(() => assertWorkspaceTransition("visitor", before, mixed, personId)).toThrow("Visitors can only view this workspace")
     expect(() => assertWorkspaceEntityTransitions("visitor", before.entities, mixed.entities, new Set([profileId, "item"]), personId))
       .toThrow("Visitors can only view this workspace")
-  })
-
-  it("checks touched root paths with the same capability rules", () => {
-    expect(() => assertWorkspaceRootTransition("editor", new Set(["title"]))).not.toThrow()
-    expect(() => assertWorkspaceRootTransition("visitor", new Set(["title"]))).toThrow("Only owners and editors can rename this workspace")
-    expect(() => assertWorkspaceRootTransition("editor", new Set(["settings"]))).toThrow("Only the owner can edit board structure")
-    expect(() => assertWorkspaceRootTransition("visitor", new Set())).not.toThrow()
   })
 })

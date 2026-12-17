@@ -23,7 +23,7 @@ import {
   createWorkspaceGrant,
 } from "../domain/proofs"
 import type { DeviceCertificate, WorkspaceGrant } from "../domain/model"
-import { peerStore } from "../sync/peerStore"
+import { peerStore } from "../app/peer/peerStore"
 
 describe("Chat records cryptographic admission (src/chat/records.ts)", () => {
   const workspaceId = "ws_test_crypto"

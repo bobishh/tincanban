@@ -3,7 +3,8 @@ import { beforeEach, expect, it, vi } from "vitest"
 import { useArchivedItemHistory } from "./useArchivedItemHistory"
 
 const ports = vi.hoisted(() => ({ create: vi.fn(), load: vi.fn(), read: vi.fn(), dispose: vi.fn() }))
-vi.mock("./workspaceArchivedHistory", () => ({ createWorkspaceArchivedHistorySession: ports.create }))
+
+vi.mock("./workspaceArchivedEngine", () => ({ createArchivedWorkspaceHistory: ports.create }))
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -17,6 +18,7 @@ function fixture() {
 
 it("Given a selected item, when rendering it, then no archive is opened until explicitly requested", async () => {
   const f = fixture()
+  expect(f.history.selectedHistoryItemId.value).toBe("item")
   expect(ports.create).not.toHaveBeenCalled()
   ports.load.mockResolvedValue({ entries: [], hasMore: false })
   await f.history.loadEarlierItemHistory()

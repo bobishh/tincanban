@@ -241,7 +241,7 @@ read, validate, merge, and commit under that boundary.
 [`commitWorkspace`](../../src/storage.ts) commits snapshot, authorizations,
 changes, proofs, and receipts in one IndexedDB transaction; memory projections
 advance after [`transactionDone`](../../src/storageJournal.ts). Signature
-preparation in [`changeAuthorization`](../../src/sync/changeAuthorization.ts)
+preparation in [`changeAuthorization`](../../src/runtime/changeAuthorization.ts)
 has no durable writes. Atomic commit is a model assumption checked separately
 by actual IndexedDB failure tests, not a model of IndexedDB internals.
 
@@ -257,11 +257,11 @@ No deletion or authority checkpoint design is proposed here.
 `DurableTransport`: unacknowledged hashes survive disconnect/retry; duplicates
 merge idempotently. ACK records only durable commit. Connection presence says
 nothing about coverage. Behavioral mapping:
-[`durableMeshSessions`](../../src/sync/durableMeshSessions.ts) evicts failed
-publish sessions and records reconnect failure;
-[`replication contract`](../../vendor/meta-mesh/docs/replication.md) requires
-ACK after persistence. `TransportEarlyAck` is a hypothetical unsafe alternative,
-not a claim that current code acknowledges before commit.
+[`WorkspaceEngine delivery`](../../vendor/meta-mesh/crates/meta-mesh-workspace/src/catalog.rs)
+retains pending journal entries across transport failures. The
+[`browser runtime`](../../vendor/meta-mesh/packages/mesh-workspace/src/browserRuntime.ts)
+sends receipts after the workspace checkpoint commits. `TransportEarlyAck`
+models the unsafe case of sending a receipt before persistence.
 
 ## Assumptions and remaining gaps
 

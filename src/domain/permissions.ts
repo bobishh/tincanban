@@ -62,7 +62,6 @@ export function assertWorkspaceCommand(role: WorkspaceRole, doc: WorkspaceDocume
 
 const commandCapabilities: Record<Command["kind"], WorkspaceCapability | "entity" | null> = {
   createWorkspace: null,
-  migrateWorkspaceFormat: "board.configure",
   renameWorkspace: "workspace.rename",
   setWorkspaceArchived: "board.configure",
   createBoard: "board.configure",
@@ -110,11 +109,6 @@ export function assertWorkspaceTransition(role: WorkspaceRole, before: Workspace
   const afterEntities = rawAfterEntities ?? {}
   assertRootChanges(role, beforeTitle, afterTitle, beforeRoot, afterRoot)
   assertWorkspaceEntityTransitions(role, beforeEntities, afterEntities, new Set([...Object.keys(beforeEntities), ...Object.keys(afterEntities)]), actorPersonId, after.id)
-}
-
-export function assertWorkspaceRootTransition(role: WorkspaceRole, changedRootKeys: ReadonlySet<string>): void {
-  if (changedRootKeys.has("title")) assertWorkspaceCapability(role, "workspace.rename")
-  if ([...changedRootKeys].some(key => key !== "title" && key !== "entities")) assertWorkspaceCapability(role, "board.configure")
 }
 
 export function assertWorkspaceEntityTransitions(

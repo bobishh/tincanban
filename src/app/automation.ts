@@ -1,3 +1,5 @@
+import type { evaluateWorkspaceCheckpoint, evaluateWorkspaceCheckpointInWorker } from "../runtime/workspaceEnginePolicy"
+import type { WorkspaceWriteAuthorityEvidence } from "../product-replica"
 import type { AutomationGrantScope, WorkspaceGrant } from "../domain/model"
 import { createAutomationMembershipGrant, createStandingAutomationWorkspaceGrant,
   type AutomationMembershipGrant, type StandingAutomationWorkspaceGrant } from "../product-replica/automationGrant"
@@ -11,7 +13,7 @@ import { automationEntityId, automationLifecycle, isAutomationOrigin } from "../
 import { isLegacyAutomationGrant, isServiceAutomationGrant, parseAutomationApproval } from "../domain/automationApproval"
 import { verifyAutomationDefinition } from "../domain/automationDefinitionProof"
 import { resolveSigningContext, signWithContext, signingEvidence, type VerifiedSigningContext } from "../domain/signingContext"
-import { assertWorkspaceReplicaPurpose } from "../sync/replicaPurpose"
+import { assertWorkspaceReplicaPurpose } from "./rusty/replicaPurpose"
 import type { AutomationMeshConnection } from "../domain/automationMeshConnection"
 
 export type AutomationConfiguration = Pick<AutomationDefinition, "name" | "type" | "typeVersion" | "parameters">
@@ -242,15 +244,71 @@ function assertTransportCompatibleApproval(grant: ReturnType<typeof parseAutomat
   }
 }
 
+function approvalAuthority(authorization: AutomationAuthorization) {
+  const authority = authorization.authority
+  if (!("genesisOwner" in authority) || !("genesisEpoch" in authority) || !("ownershipTransfers" in authority) ||
+      !("successionClaims" in authority) || !("revocations" in authority) || !("deviceRevocations" in authority) || !("departures" in authority)) {
+    throw new Error("Automation renewal requires admitted ownership history")
+  }
+  return authority as WorkspaceWriteAuthorityEvidence
+}
+
+function comparableProof(proof: unknown) {
+  if (!proof || typeof proof !== "object" || Array.isArray(proof)) return ""
+  const retained = { ...proof } as Record<string, unknown>
+  delete retained.ownerPublicKey
+  delete retained.ownerCertificates
+  if (retained.grant === null) delete retained.grant
+  return canonicalizeJson(retained)
+}
+
+async function checkpointCoversApproval(profile: LocalProfile, authorization: AutomationAuthorization, workspaceId: string,
+  bytes: Uint8Array, evidence: WorkspaceWriteAuthorityEvidence, evaluate: typeof evaluateWorkspaceCheckpoint | typeof evaluateWorkspaceCheckpointInWorker) {
+  if (typeof indexedDB === "undefined") return false
+  const { readWorkspaceEngineCheckpoint } = await import("../storageJournal")
+  const checkpoint = await readWorkspaceEngineCheckpoint(workspaceId)
+  if (!checkpoint) return false
+  const current = JSON.parse(checkpoint.configuration) as { localPerson?: string; localDevice?: string; localAccessEpoch?: number }
+  if (current.localPerson !== profile.identity.personId || current.localDevice !== profile.device.deviceId ||
+      current.localAccessEpoch !== evidence.currentEpoch) return false
+  const authorityResult = await evaluate(checkpoint.configuration, null, checkpoint.bytes, { type: "inspectAuthority" })
+  const storedAuthority = (authorityResult as typeof authorityResult & { authority?: unknown }).authority
+  if (canonicalizeJson(storedAuthority) !== canonicalizeJson(evidence)) return false
+  const projection = await evaluate(checkpoint.configuration, null, checkpoint.bytes, { type: "inspectEditorEvidence" })
+  if (projection.reviewPending || !projection.editorDocument || !projection.editorProofs) return false
+  const { inspectDocument } = await import("../runtime/workspaceDocumentWorkerClient")
+  const containsFrontier = await inspectDocument({ kind: "frontier-in-document",
+    bytes: Uint8Array.from(projection.editorDocument), candidateBytes: bytes })
+  const proofs = new Set(projection.editorProofs.map(comparableProof))
+  return containsFrontier && authorization.records.every(proof => proofs.has(comparableProof(proof)))
+}
+
 async function existingApprovalIssuer(profile: LocalProfile, authorization: AutomationAuthorization,
   workspaceId: string, bytes: Uint8Array, epoch: number, renewal: boolean) {
   if (!renewal || epoch === authorization.authority.currentEpoch && !("genesisOwner" in authorization.authority)) {
     return { personId: profile.identity.personId, publicKey: authorization.authority.currentOwner.publicKey ?? profile.identity.publicKey,
       certificates: authorization.authority.currentOwner.certificates ?? [profile.certificate] }
   }
-  const { verifyAutomationApprovalIssuer } = await import("../product-replica")
-  return verifyAutomationApprovalIssuer({ workspaceId, epoch, bytes, authorization, deviceId: profile.device.deviceId,
-    identity: { personId: profile.identity.personId, publicKey: profile.identity.publicKey, certificates: [profile.certificate] } })
+  const evidence = approvalAuthority(authorization)
+  const { currentOwner, currentEpoch, ...controls } = evidence
+  const snapshot = { ...controls, workspaceId, expectedCurrentOwner: currentOwner, document: Array.from(bytes) }
+  const configuration = JSON.stringify({ localPerson: profile.identity.personId, localDevice: profile.device.deviceId, localAccessEpoch: currentEpoch })
+  const policy = await import("../runtime/workspaceEnginePolicy")
+  const evaluate = typeof window === "undefined" ? policy.evaluateWorkspaceCheckpoint : policy.evaluateWorkspaceCheckpointInWorker
+  const admitted = await checkpointCoversApproval(profile, authorization, workspaceId, bytes, evidence, evaluate)
+  if (!admitted) {
+    const result = await evaluate(configuration, { snapshot, proofs: authorization.records }, undefined, { type: "recoverEditor" })
+    if (!result.editorDocument || !result.recoveryDecisions || result.recoveryDecisions.some(value => value.status.type !== "admitted")) {
+      throw new Error("Automation renewal requires fully admitted workspace history")
+    }
+  }
+  const { meshRustRuntime } = await import("@meta-uber/mesh-replication/runtime")
+  const role = meshRustRuntime().state.decideWorkspaceAccess({ snapshot, identity: { personId: profile.identity.personId,
+    publicKey: profile.identity.publicKey, certificates: [profile.certificate] }, deviceId: profile.device.deviceId,
+    departures: evidence.departures }, Date.now())
+  if (role !== "owner") throw new Error("Automation renewal requires an authorized owner device")
+  const { issuerAtAdmittedEpoch } = await import("../product-replica/historicalAutomationAuthority")
+  return issuerAtAdmittedEpoch(evidence, epoch)
 }
 
 async function verifyExistingGrant(grant: ReturnType<typeof parseAutomationApproval>["grant"],

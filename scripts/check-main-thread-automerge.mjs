@@ -7,41 +7,31 @@ const automerge = /^@automerge\/automerge(?:\/|$)/;
 const bulkApis = new Set(["load", "loadIncremental", "getAllChanges", "getHistory", "getChangesMetaSince", "getChangesSince",
   "getChanges", "getCommits", "topoHistoryTraversal", "merge", "save", "saveSince"]);
 const legacyEntrypoints = new Set(["loadWorkspaceDoc", "createDeltaWorkspaceDocument",
-  "loadColdNativeDocument", "loadJournalProjection", "loadAdmittedDocument", "loadCausalEvidence", "loadCausalBytes", "readWorkspaceBasisSnapshot",
+  "loadColdNativeDocument", "loadJournalProjection", "loadAdmittedDocument", "loadCausalEvidence", "loadCausalBytes", "readCommittedWorkspaceProjection",
   "readDeltaWorkspace", "ensureReceivedHistory", "materializeDeltaWorkspace", "activeHistoryDifference",
-  "ensureHistoryProgressLocked", "deriveHistoryProgress",
+  "historyProgressFromProjection",
   "computeWorkspaceAdmission", "computeWorkspaceDocumentAdmission",
-  "readWorkspaceBundleV2", "exportWorkspaceBundleV2", "buildWorkspaceBundle", "createAllWorkspaceArchive"]);
+  "readWorkspaceBundleV2", "exportWorkspaceBundleV2", "buildWorkspaceBundle", "createAllWorkspaceArchive",
+  "listWorkspaceExportSources", "readRetainedWorkspaceForExport"]);
 const workerImplementations = new Set([
   "src/app/identityPortalEnrollmentSession.ts",
   "src/app/identityPortalEnrollmentWorker.ts",
   "src/domain/history.ts",
   "src/domain/workspaceBundle.ts",
-  "src/sync/historyCheckpointVerification.ts",
-  "src/sync/historyRecoveryExportWorker.ts",
-  "src/sync/identityEnrollmentProfile.ts",
-  "src/sync/peerHistoryBackupWorkerOperation.ts",
-  "src/sync/peerHistoryReceiveWorkerOperation.ts",
-  "src/sync/workspaceCausalSource.ts",
-  "src/sync/meshScopeDocument.ts",
-  "src/sync/meshScopeWorker.ts",
-  "src/sync/workspaceAdmissionWorker.ts",
-  "src/sync/workspaceBasisAdmission.ts",
-  "src/sync/workspaceBundleWorkerOperations.ts",
-  "src/sync/workspaceCommandWorkerOperation.ts",
-  "src/sync/workspaceDocumentInspection.ts",
-  "src/sync/workspaceDocumentWorker.ts",
-  "src/sync/workspaceEditorUpdate.ts",
-  "src/sync/workspaceGenesis.ts",
-  "src/sync/workspaceHistoryRecoveryAdmission.ts",
-  "src/sync/workspaceIdentityBoardPlan.ts",
-  "src/sync/workspaceIncomingCommit.ts",
-  "src/sync/workspaceLocalCommit.ts",
-  "src/sync/workspaceDeltaAdmissionOperation.ts",
-  "src/sync/workspaceStartupAdmission.ts",
-  "src/sync/workspaceReviewDismissal.ts",
-  "src/sync/workspaceRecoveryWorkerOperations.ts",
-  "src/sync/workspaceReviewProjection.ts",
+  "src/app/identity/identityEnrollmentProfile.ts",
+  "src/recovery/peerHistoryArchiveOperation.ts",
+  "src/recovery/workspaceBundle.ts",
+  "src/runtime/workspaceCommandWorkerOperation.ts",
+  "src/runtime/workspaceDocumentInspection.ts",
+  "src/runtime/workspaceDocumentWorker.ts",
+  "src/runtime/workspaceEngineWorker.ts",
+  "src/runtime/workspaceEditorUpdate.ts",
+  "src/runtime/workspaceEngineCheckpoint.ts",
+  "src/runtime/workspaceGenesis.ts",
+  "src/app/peer/workspaceIdentityBoardPlan.ts",
+  "src/runtime/workspaceLocalChange.ts",
+  "src/recovery/workspaceRecoveryWorkerOperations.ts",
+  "src/runtime/workspaceReviewProjection.ts",
 ]);
 const controlGraphModule = "@meta-uber/mesh-replication/open-workspace-history";
 
@@ -93,7 +83,7 @@ function importedBindings(source) {
     if (!ts.isImportDeclaration(statement) || !isAutomergeSource(statement.moduleSpecifier)) continue;
     const clause = statement.importClause;
     if (!clause || clause.isTypeOnly) continue;
-    if (clause.name) namespaces.add(clause.name.text);
+    if (clause.name && statement.moduleSpecifier.text !== "@automerge/automerge/automerge.wasm?url") namespaces.add(clause.name.text);
     const bindings = clause.namedBindings;
     if (bindings && ts.isNamespaceImport(bindings)) namespaces.add(bindings.name.text);
     if (bindings && ts.isNamedImports(bindings)) {
@@ -191,29 +181,27 @@ export function findBulkAutomergeOperations(file, text) {
 }
 
 export function findWorkerBypasses(file, text) {
-  const allowed = file === "src/sync/workspaceDocumentWorker.ts" || file === "src/sync/workspaceDocumentWorkerClient.ts"
-    || file === "src/sync/peerHistoryArchiveWorker.ts" || file === "src/sync/workspaceArchivedHistoryWorker.ts"
-    || file === "src/sync/browserPeerHistoryBaselineReceive.ts" || file === "src/sync/peerHistoryReceiveWorkerOperation.ts"
-    || file === "src/sync/workspaceCommandWorkerOperation.ts"
-    || file === "src/sync/workspaceEditorUpdate.ts"
-    || file === "src/sync/workspaceDocumentInspection.ts"
-    || file === "src/sync/workspaceBundleWorkerOperations.ts" || file === "src/sync/workspaceRecoveryWorkerOperations.ts"
+  const allowed = file === "src/runtime/workspaceDocumentWorker.ts" || file === "src/runtime/workspaceDocumentWorkerClient.ts"
+    || file === "src/runtime/workspaceEngineWorker.ts"
+    || file === "src/recovery/peerHistoryArchiveOperation.ts"
+    || file === "src/runtime/workspaceCommandWorkerOperation.ts"
+    || file === "src/runtime/workspaceEditorUpdate.ts"
+    || file === "src/runtime/workspaceDocumentInspection.ts"
+    || file === "src/recovery/workspaceBundle.ts" || file === "src/recovery/workspaceRecoveryWorkerOperations.ts"
     || file === "src/product-replica/index.ts";
   if (allowed) return [];
   const blocked = new Set(["inspectWorkspaceDocument", "inspectWorkspaceSnapshotAccess",
     "createEntityHistoryProjection", "projectDocumentHistory", "projectEntityHistory",
-    "projectCausalReview", "projectCausalReviewPatch", "resolvedReviewLinks", "materializeRawEvidence", "admitWorkspaceBasis",
+    "projectCausalReview", "projectCausalReviewPatch", "resolvedReviewLinks", "materializeRawEvidence",
     "admitWorkspaceHistoryRecovery", "inspectWorkspaceRecoveryFile", "readIdentityBoardOwnership", "persistReviewDismissal",
     "prepareLocalCausalSource", "prepareRemoteCausalSource", "readReplicaAutomationRoutes",
-    "prepareAuthorizedWorkspace", "checkStoredIncomingWorkspace", "openWorkerHistoryBasis",
-    "withStoredIncomingWorkspace", "persistPreparedIncomingWorkspace", "commitStoredIncomingWorkspace", "prepareLocalSnapshot",
+    "prepareLocalSnapshot",
     "openWorkspaceControlGraph", "getChangesAdded", "createHistoryArchiveReader", "createHistoryRecoveryFileWriter", "exportHistoryRecoveryArchive",
-    "checkStoredHistoryCheckpoint", "checkStoredHistoryPressure",
+    "readWorkspaceEngineArchiveSource",
     "prepareRustyHistoryBackup", "readOwnerHistorySnapshot", "readOfflineRustyHistory",
     "retainLocalPeerHistoryArchive", "storeWorkspaceHistoryLineage",
-    "receivePeerBrowserHistoryBaseline", "activatePeerBrowserHistoryBaseline", "runPeerHistoryReceive", "borrowPeerHistoryReceive",
     "executeStoredWorkspaceCommand", "commitWorkspaceWrite", "commitAuthorizedCommand", "commitVerifiedWorkspaceMigration",
-    "createMeshScopeRuntime", "authorizationExport", "assertScopeDocument", "includesWorkspaceHeads",
+    "authorizationExport", "assertScopeDocument", "includesWorkspaceHeads",
     "runIdentityEnrollment", "createIdentityEnrollmentProfileStore",
     "createWorkspaceEditorUpdate", "createWorkspaceEditorSnapshot", "createWorkspaceInStorage", "persistWorkspaceGenesis", "forkWorkspaceDocumentV2",
     "checkStoredDeltaAdmission", "readStoredRetainedDeltaBase", "reassembleRetainedDeltaBase", "validateSavedDeltaAdmission", "prepareDeltaBasis",
@@ -227,7 +215,7 @@ export function findWorkerBypasses(file, text) {
     }
     function visit(node) {
       if (ts.isTypeNode(node)) return;
-      if (ts.isStringLiteralLike(node) && (node.text === controlGraphModule || /\/(?:browserPeerHistoryBaselineReceive|historyArchiveReader|historyCheckpointVerification|identityEnrollmentProfile|identityPortalEnrollmentSession|identityPortalEnrollmentWorker|meshScopeDocument|peerHistoryBackupWorkerOperation|peerHistoryReceiveWorkerOperation|stateLocalChangePersistence|stateProjection|workspaceArchivedHistoryWorker|workspaceCausalSource|workspaceCommandWorkerOperation|workspaceDocumentInspection|workspaceDocumentWorker|workspaceEditorUpdate|workspaceGenesis|workspaceReviewProjection|workspaceReviewDismissal|workspaceBasisAdmission|workspaceBundleWorkerOperations|workspaceRecoveryWorkerOperations|workspaceHistoryRecoveryAdmission|workspaceIdentityBoardPlan|workspaceIncomingAdmission|workspaceIncomingCommit|workspaceLocalCommit|workspaceDeltaAdmissionOperation|workspaceStartupAdmission|domain\/(?:forkWorkspaceDocument|history|workspaceBundle|replicaAutomationRoutes))(?:\.ts)?$/.test(node.text)) &&
+      if (ts.isStringLiteralLike(node) && (node.text === controlGraphModule || /\/(?:historyArchiveReader|identityEnrollmentProfile|identityPortalEnrollmentSession|identityPortalEnrollmentWorker|historyRecoveryExportOperation|peerHistoryArchiveOperation|peerHistoryBackupWorkerOperation|stateLocalChangePersistence|stateProjection|workspaceArchivedHistoryOperation|retainedWorkspaceExport|workspaceCausalSource|workspaceCommandWorkerOperation|workspaceDocumentInspection|workspaceDocumentWorker|workspaceEditorUpdate|workspaceGenesis|workspaceReviewProjection|workspaceReviewDismissal|recovery\/workspaceBundle|workspaceRecoveryWorkerOperations|workspaceHistoryRecoveryAdmission|workspaceIdentityBoardPlan|workspaceLocalCommit|workspaceDeltaAdmissionOperation|workspaceStartupAdmission|domain\/(?:forkWorkspaceDocument|history|workspaceBundle|replicaAutomationRoutes))(?:\.ts)?$/.test(node.text)) &&
         runtimeModuleReference(node)) {
         report(node, "workspace-document-worker-bypass");
       }

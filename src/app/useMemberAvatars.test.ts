@@ -12,15 +12,15 @@ const preferences = vi.hoisted(() => ({ listeners: new Set<(owner: string) => vo
 const ownerId = "A".repeat(43)
 const ownerIdentity = { personId: ownerId, publicKey: "public-key", displayName: "Owner Example" }
 vi.mock("../storage", () => ({ defaultStorage: storage }))
-vi.mock("../sync/workspaceDocumentWorkerClient", () => worker)
-vi.mock("../sync/identityDevicePreferenceEvents", () => ({
+vi.mock("../runtime/workspaceDocumentWorkerClient", () => worker)
+vi.mock("./identity/identityDevicePreferenceEvents", () => ({
   subscribeIdentityDevicePreferences: (listener: (owner: string) => void) => {
     preferences.listeners.add(listener)
     return () => { preferences.listeners.delete(listener) }
   },
   identityDevicePreferencesChanged: (owner: string) => { for (const listener of preferences.listeners) listener(owner) },
 }))
-import { identityDevicePreferencesChanged } from "../sync/identityDevicePreferenceEvents"
+import { identityDevicePreferencesChanged } from "./identity/identityDevicePreferenceEvents"
 const photo = { avatarData: "data:image/webp;base64,UklGRhYAAABXRUJQVlA4WAoAAAAAAAAAfwAAfwAA", changedAt: "2026-10-11T17:00:00.000Z" }
 let storedPhoto: { avatarData: string | null; changedAt: string } = photo
 beforeEach(() => {

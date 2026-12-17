@@ -92,41 +92,28 @@ test(`Given remotely saved boards and the source device closed${coldProfile ? " 
     await page.getByRole("button", { name: "Sign in", exact: true }).click()
     // Hold the old startup projection after it is visible but before readiness.
     // Approval must not race that projection and later lose the selected board.
-    const persistenceModule = (url: URL) =>
-      url.origin === new URL(baseURL!).origin && url.pathname === "/src/statePersistence.ts"
-    await page.route(persistenceModule, async route => {
-      const response = await route.fetch()
-      const original = await response.text()
-      const marker = 'const reclassified = await diagnoseStartupOperation("history-reclassification"'
-      if (!original.includes(marker)) throw new Error("Startup acceptance gate marker is missing")
-      // Re-entrant hydration shares one wait, and a dev-server reload after
-      // release observes the same decision for this browser tab.
-      const gate = `
-        if (window.location.pathname === "/identity/return" && !sessionStorage.getItem("e2e.identity-startup-released")) {
-          window.__identityStartupGate ??= new Promise(resolve => {
-            window.__releaseIdentityStartup = () => {
-              sessionStorage.setItem("e2e.identity-startup-released", "1")
-              resolve()
-            }
-          })
-          await window.__identityStartupGate
-        }
-      `
-      const headers = response.headers()
-      delete headers.etag
-      headers["cache-control"] = "no-store"
-      await route.fulfill({ response, headers, body: original.replace(marker, `${gate}${marker}`) })
-    })
-    await approve(page)
-    await page.waitForFunction(() => typeof (window as unknown as { __releaseIdentityStartup?: unknown }).__releaseIdentityStartup === "function")
-    await page.evaluate(async () => {
-      await import("/src/components/IdentityPortalEnrollmentDialog.vue")
-      await new Promise(resolve => requestAnimationFrame(resolve))
-    })
-    await expect(page.getByRole("dialog", { name: "Identity profile", exact: true })).toHaveCount(0)
-    expect(await page.evaluate(async () => (await import("/src/state.ts")).useTincanban().getCurrentProfile()!.identity.personId)).toBe(initialAppPersonId)
-    await page.unroute(persistenceModule)
-    await page.evaluate(() => (window as unknown as { __releaseIdentityStartup(): void }).__releaseIdentityStartup())
+    const fixtureModule = (url: URL) =>
+      url.origin === new URL(baseURL!).origin && url.pathname === "/src/stateInjectedFixture.ts"
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    await page.route(fixtureModule, async route => { await gate; await route.continue() }, { times: 1 })
+    try {
+      await Promise.all([
+        page.waitForRequest(request => fixtureModule(new URL(request.url())), { timeout: 30_000 }),
+        approve(page),
+      ])
+      await page.evaluate(async () => {
+        await import("/src/components/IdentityPortalEnrollmentDialog.vue")
+        await new Promise(resolve => requestAnimationFrame(resolve))
+      })
+      await expect(page.getByRole("dialog", { name: "Identity profile", exact: true })).toHaveCount(0)
+      expect(await page.evaluate(async () => {
+        const app = (await import("/src/state.ts")).useTincanban()
+        return { ready: app.ready.value, person: app.getCurrentProfile()!.identity.personId }
+      })).toEqual({ ready: false, person: initialAppPersonId })
+    } finally {
+      release()
+    }
     // A hidden dialog can also mean startup has not mounted the callback yet.
     const identityDialog = page.getByRole("dialog", { name: "Identity profile", exact: true })
     await expect.poll(async () => {
@@ -237,7 +224,7 @@ test(`Given remotely saved boards and the source device closed${coldProfile ? " 
         const snapshot = await fresh.evaluate(async () => {
           const storage = (await import("/src/storage.ts")).defaultStorage
           const root = await storage.loadPersonalRoot()
-          const replicas = await import("/src/sync/privateReplicaRepository.ts")
+          const replicas = await import("/src/app/rusty/privateReplicaRepository.ts")
           const profile = (await import("/src/state.ts")).useTincanban().getCurrentProfile()!
           const app = (await import("/src/state.ts")).useTincanban()
           return { pathname: window.location.pathname, active: app.activeWorkspace.id,
@@ -262,13 +249,13 @@ test(`Given remotely saved boards and the source device closed${coldProfile ? " 
       await expect(directory.getByText("1 board is not saved on this device", { exact: false })).toHaveCount(0)
       await expect(directory.getByRole("button", { name: "Retry loading boards", exact: true })).toHaveCount(0)
       await directory.getByRole("button", { name: "Close", exact: true }).click()
-      await fresh.evaluate(async () => (await import("/src/sync/telemetry.ts")).retryTelemetry())
+      await fresh.evaluate(async () => (await import("/src/diagnostics/telemetry.ts")).retryTelemetry())
       await expect.poll(() => selectedKinds).toContain("saved")
       await fresh.reload()
       await expect(fresh.getByRole("region", { name: "Original restored board", exact: true })).toBeVisible({ timeout: 30_000 })
       await expect(fresh.getByRole("button", { name: "Open Recovered card", exact: true })).toBeVisible()
       expect(await fresh.evaluate(async () => (await (await import("/src/storage.ts")).defaultStorage.listWorkspaces()).find(item => item.title === "Original restored board")?.id)).toBe(originalWorkspaceId)
-      await fresh.evaluate(async () => (await import("/src/sync/telemetry.ts")).retryTelemetry())
+      await fresh.evaluate(async () => (await import("/src/diagnostics/telemetry.ts")).retryTelemetry())
       expect(selectedKinds).toContain("saved")
     } finally { await target.close() }
   } finally { await source.close(); await coldTarget?.close(); await rusty?.close() }

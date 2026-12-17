@@ -15,7 +15,7 @@ declare global {
  * transport, connection, or node.
  */
 export async function captureRealIrohNodes(page: Page) {
-  await page.route("**/src/sync/irohTransport.ts*", async route => {
+  await page.route("**/src/app/peer/irohTransport.ts*", async route => {
     const response = await route.fetch()
     const source = await response.text()
     await route.fulfill({

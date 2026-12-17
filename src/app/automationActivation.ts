@@ -1,4 +1,4 @@
-import { privateReplicaBinding } from "../sync/privateReplicaBinding"
+import { privateReplicaBinding } from "./rusty/privateReplicaBinding"
 import { workspaceEditorHeads } from "../workspaceEditorDocument"
 import type { prepareAutomationActivation as prepareActivation } from "./automation"
 import type { useTincanban } from "../state"
@@ -11,11 +11,11 @@ import { canonicalizeJson, type LocalProfile } from "../domain/identity"
 import { defaultProofStore } from "../domain/proofs"
 import { resolveLocalSigningContext } from "../domain/localSigningContext"
 import { SigningAuthorityChangedError } from "../domain/signingContext"
-import { exportAuthorizationBundle, workspaceRole, localWorkspaceAdmissionAuthority, readWorkspaceSigningAuthority } from "../sync/changeAuthorization"
+import { exportAuthorizationBundle, workspaceRole, localWorkspaceAdmissionAuthority, readWorkspaceSigningAuthority } from "../runtime/changeAuthorization"
 import { encodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
-import { assertWorkspaceReplicaPurpose } from "../sync/replicaPurpose"
+import { assertWorkspaceReplicaPurpose } from "./rusty/replicaPurpose"
 import { withLocalStateWriteLock } from "../localStateLock"
-import { assertReplicaCredentialsUnfrozen, replicaCredentialFreezeKey } from "../sync/replicaCredentialFreeze"
+import { assertReplicaCredentialsUnfrozen, replicaCredentialFreezeKey } from "./rusty/replicaCredentialFreeze"
 import { parseAutomationMeshConnection, type AutomationMeshConnection } from "../domain/automationMeshConnection"
 import { withWorkspaceAuthorityRaceRetry } from "./workspaceAuthorityRetry"
 
@@ -30,7 +30,7 @@ export async function exportAutomationConnectionPacket(tincanban: ReturnType<typ
   identity: AutomationWorkerIdentity, workspaceId: string, expectedFingerprint: string, configuration: AutomationConfiguration,
   renewal?: RenewalBinding): Promise<string> {
   const { automationBoardDescription } = await import("./automation")
-  const { getReplicaConfigurations } = await import("../sync/privateReplicaRepository")
+  const { getReplicaConfigurations } = await import("./rusty/privateReplicaRepository")
   const profile = tincanban.getCurrentProfile()
   if (!profile || tincanban.getActiveDoc()?.id !== workspaceId) throw new Error("Open the selected board before approving automation")
   const doc = await tincanban.readWorkspaceDoc(workspaceId)
@@ -39,22 +39,19 @@ export async function exportAutomationConnectionPacket(tincanban: ReturnType<typ
     .filter(config => config.workspaceId === workspaceId && !config.removalPending && Boolean(config.writeToken))
     .filter(config => !renewal?.storage || sameRenewalStorage(config, renewal.storage))
     .sort((left, right) => left.origin.localeCompare(right.origin))
-  const mesh = await captureAutomationMeshConnection(workspaceId, profile)
+  const mesh = await captureAutomationMeshConnection(workspaceId)
   if (!configs[0] && !mesh) throw new Error("No workspace synchronization route is available for this board.")
   return exportApprovedAutomation(tincanban, configs[0] ?? { workspaceId }, JSON.stringify(identity), configuration, renewal, true, mesh)
 }
 
-async function captureAutomationMeshConnection(workspaceId: string, profile: LocalProfile): Promise<AutomationMeshConnection | undefined> {
-  const [{ peerStore }, { browserRelayUrls }] = await Promise.all([import("../sync/peerStore"), import("../browserRelaySettings")])
+async function captureAutomationMeshConnection(workspaceId: string): Promise<AutomationMeshConnection | undefined> {
+  const { browserRelayUrls } = await import("../browserRelaySettings")
   const relays = browserRelayUrls()
   if (!relays?.length) return
-  const credential = await peerStore.getWorkspaceCredential(workspaceId)
-  if (credential?.ownerPersonId !== profile.identity.personId) return
-  const peers = (await peerStore.listPeers(workspaceId)).filter(peer => !peer.revokedAt && peer.advertisement)
-    .sort((left, right) => Number(left.deviceId === profile.device.deviceId) - Number(right.deviceId === profile.device.deviceId) ||
-      right.lastSeen.localeCompare(left.lastSeen))
-  const routes = peers.flatMap(peer => relays.map(relayUrl => ({ relayUrl, peer: peer.advertisement }))).slice(0, 16)
-  if (routes.length) return parseAutomationMeshConnection({ version: 1, secret: credential.transportSecret, routes })
+  const { readWorkspacePeerRoutes } = await import("../runtime/workspaceEngineCheckpoint")
+  const peers = await readWorkspacePeerRoutes(workspaceId)
+  const routes = peers.flatMap(peer => relays.map(relayUrl => ({ relayUrl, peer }))).slice(0, 16)
+  if (routes.length) return parseAutomationMeshConnection({ version: 1, routes })
 }
 
 export async function exportApprovedAutomation(tincanban: ReturnType<typeof useTincanban>, target: BlindReplicaConfig | { workspaceId: string }, workerIdentity: string, configuration?: AutomationConfiguration, renewal?: RenewalBinding, standing = false, mesh?: AutomationMeshConnection) {
@@ -95,7 +92,7 @@ export async function exportApprovedAutomation(tincanban: ReturnType<typeof useT
     if (await workspaceRole(doc, profile) !== "owner") throw new Error("Only the current workspace owner can approve automation")
     await ensureCurrent()
     if (!activeWorkspaceMatches()) throw new Error("Workspace changed during automation approval")
-    const evidence = await localWorkspaceAdmissionAuthority(doc, profile)
+    const evidence = await localWorkspaceAdmissionAuthority(doc)
     await ensureCurrent()
     if (!activeWorkspaceMatches() || evidence.authority.currentOwner.personId !== profile.identity.personId) {
       throw new Error("Workspace owner authority changed during automation approval")
@@ -109,7 +106,7 @@ export async function exportApprovedAutomation(tincanban: ReturnType<typeof useT
       return revision
     }
     const bytes = await tincanban.readWorkspaceBytes(workspaceId)
-    const authorization = await exportAuthorizationBundle(bytes, profile)
+    const authorization = await exportAuthorizationBundle(bytes)
     const storage = await captureApprovalStorage(standing, config, mesh)
     if (storage) assertNoOtherLegacyAutomation(doc, worker)
     const packet = await prepareAutomationActivation({ profile, doc, bytes, authorization, blind: config ?? { workspaceId },
@@ -137,9 +134,10 @@ export async function exportApprovedAutomation(tincanban: ReturnType<typeof useT
   }
   packet.initial = await recordBoardApproval(tincanban, doc, packet, profile, worker, Boolean(configuration || standing), ensureCurrent)
   if (config && (!mesh || storage)) {
-    const { createWorkspaceMirrorReplica } = await import("../sync/workspaceMirrorReplica")
-    const mirror = await createWorkspaceMirrorReplica(tincanban, config, verifyOwnerDevice)
-    await mirror.flushCurrentSnapshot()
+    const { syncWorkspace } = await import("./rusty/workspaceSync")
+    if (!await syncWorkspace(tincanban, config, verifyOwnerDevice, { send: true })) {
+      throw new Error("Workspace snapshot is still pending")
+    }
   }
   await ensureCurrent()
   return serializeApprovedConnection(packet, profile, storage, mesh, ensureCurrent)
@@ -162,9 +160,9 @@ async function captureApprovalStorage(standing: boolean, config: BlindReplicaCon
 async function serializeApprovedConnection(packet: ActivationPacket, profile: LocalProfile,
   storage: Awaited<ReturnType<typeof captureApprovalStorage>>, mesh: AutomationMeshConnection | undefined,
   ensureCurrent: () => Promise<void>): Promise<string> {
-  if (!storage) return JSON.stringify({ ...packet, workspaceMirror: true, ...(mesh ? { blind: undefined } : {}) }, null, 2)
+  if (!storage) return JSON.stringify({ ...packet, ...(mesh ? { blind: undefined } : {}) }, null, 2)
   const scopeAuthoritySnapshot = await storage.readServiceScopeAuthority(profile, storage.config, ensureCurrent)
-  return JSON.stringify({ ...packet, workspaceMirror: true, blind: { ...packet.blind, readToken: "", writeToken: "" },
+  return JSON.stringify({ ...packet, blind: { ...packet.blind, readToken: "", writeToken: "" },
     initial: { ...packet.initial, scopeAuthoritySnapshot } }, null, 2)
 }
 
@@ -198,7 +196,7 @@ async function recordBoardApproval(tincanban: ReturnType<typeof useTincanban>, d
     await ensureCurrent()
   }
   const currentBytes = await tincanban.readWorkspaceBytes(packet.workspaceId)
-  const latestAuthorization = await exportAuthorizationBundle(currentBytes, profile)
+  const latestAuthorization = await exportAuthorizationBundle(currentBytes)
   const previousCertificates = packet.initial.authorization.authority.currentOwner.certificates ?? []
   if (latestAuthorization.authority.currentOwner.personId !== profile.identity.personId ||
     latestAuthorization.authority.currentEpoch !== packet.grant.payload.accessEpoch) {
@@ -209,17 +207,29 @@ async function recordBoardApproval(tincanban: ReturnType<typeof useTincanban>, d
   const currentAuthorization = { ...latestAuthorization, authority: { ...latestAuthorization.authority,
     currentOwner: { ...latestAuthorization.authority.currentOwner, certificates: [...certificates.values()] } } }
   const workspaceId = packet.workspaceId
-  const { readOwnerHistorySnapshotInWorker } = await import("../sync/peerHistoryArchiveClient")
   const guard = () => {
     if (tincanban.getActiveDoc()?.id !== workspaceId || tincanban.getCurrentProfile()?.device.deviceId !== profile.device.deviceId) {
       throw new Error("Workspace or identity changed while exporting the checkpoint")
     }
   }
-  const [authority, history] = await Promise.all([
-    readWorkspaceSigningAuthority(workspaceId), readOwnerHistorySnapshotInWorker(workspaceId, guard),
-  ])
+  guard()
+  const authority = await readWorkspaceSigningAuthority(workspaceId)
   await ensureCurrent()
   if (authority.invalid || !authority.authority?.scopeAuthoritySnapshot) throw new Error("Board is missing its signed authority record")
+  const { openWorkspaceArchiveSource } = await import("./workspaceArchivedEngine")
+  const source = await openWorkspaceArchiveSource(tincanban, workspaceId)
+  let history: { signedJson: string; document: string; proofs: Array<{ objectId: string; bytes: string }> } | undefined
+  try {
+    const baseline = source.lineage.at(-1)
+    if (baseline) {
+      const { fetchWorkspaceHistoryBaselineEvidence } = await import("@meta-uber/mesh-workspace")
+      const current = async () => { guard(); await ensureCurrent(); await source.ensureCurrent(); guard() }
+      const evidence = await fetchWorkspaceHistoryBaselineEvidence(baseline, source.read(source.identity(baseline)), current)
+      await current()
+      history = { signedJson: evidence.signed, document: evidence.document,
+        proofs: Object.entries(evidence.objects).map(([objectId, bytes]) => ({ objectId, bytes })) }
+    }
+  } finally { source.dispose() }
   return { ...packet.initial, document: encodeBlindBytes(currentBytes), authorization: currentAuthorization,
     scopeAuthoritySnapshot: authority.authority.scopeAuthoritySnapshot, ...(history ? { history } : {}) }
 }
@@ -266,7 +276,7 @@ export async function registerConnectionServiceAccess(tincanban: ReturnType<type
 async function readCurrentScopeConfig(tincanban: ReturnType<typeof useTincanban>, requested: BlindReplicaConfig,
   profile: LocalProfile, ensureCurrent: () => Promise<void>): Promise<BlindReplicaConfig> {
   await ensureCurrent()
-  const { getReplicaConfigurations } = await import("../sync/privateReplicaRepository")
+  const { getReplicaConfigurations } = await import("./rusty/privateReplicaRepository")
   const configs = await getReplicaConfigurations(profile.identity.personId)
   await ensureCurrent()
   const saved = configs.find(value => value.origin === requested.origin &&

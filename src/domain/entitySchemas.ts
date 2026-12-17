@@ -123,7 +123,7 @@ const automationSchema = z.strictObject({
 export const entitySchema = z.union([
   boardSchema, columnSchema, fieldSchema, documentSchema, templateSchema, legacyTemplateSchema, artifactSchema, itemSchema, memberProfileSchema, automationSchema, applicationSourceEntitySchema,
 ])
-export const workspaceEntityMap = "entities"
+const workspaceEntityMap = "entities"
 export const workspaceSchema = z.strictObject({
   kind: z.literal("workspace"), formatVersion: z.literal(3), id, title: z.string(), archivedAt: z.string().nullable(), ownerPersonId: z.string(),
   [workspaceEntityMap]: z.record(z.string(), entitySchema),

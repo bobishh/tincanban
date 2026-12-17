@@ -34,9 +34,9 @@ test("Given real imports, when checking architecture, then reject forbidden edge
       "src/domain/vue.ts": 'import { reactive } from "vue"; export const state = reactive({})',
       "src/domain/reactivity.ts": 'import { reactive } from "@vue/reactivity"; export const state = reactive({})',
       "src/domain/indirect.ts": 'export { state } from "./vue"',
-      "src/sync/storage.ts": "export const read = () => 1",
-      "src/domain/storage.ts": 'export { read } from "../sync/storage"',
-      "src/ui/storage.ts": 'export { read } from "../sync/storage"',
+      "src/app/rusty/storage.ts": "export const read = () => 1",
+      "src/domain/storage.ts": 'export { read } from "../app/rusty/storage"',
+      "src/ui/storage.ts": 'export { read } from "../app/rusty/storage"',
       "src/public/publicReaderLeak.ts": 'export { publish } from "../app/publish"',
       "src/cycle/a.ts": 'export { b } from "./b"; export const a = 1',
       "src/cycle/b.ts": 'export { a } from "./a"; export const b = 2',
@@ -76,46 +76,20 @@ const fullAdmissionEntrances = {
     "src/product-replica/workspaceAdmission.ts": ["extendAdmission"],
   },
   evaluateCausalAdmission: {
-    "src/product-replica/workspaceHistoryImport.ts": ["importWorkspaceHistory", "admitOwnerReconnectHistory"],
-  },
-  admitOwnerReconnectHistory: {
-    "src/app/useAppCore.ts": ["admitHistory"],
+    "src/product-replica/workspaceHistoryImport.ts": ["importWorkspaceHistory"],
   },
   importWorkspaceHistory: {
     "src/product-replica/historicalAutomationAuthority.ts": ["admitHistoricalAutomationAuthority"],
     "src/sync/workspaceAdmissionWorker.ts": ["handleHistoryImport"],
-    "src/sync/workspaceBasisAdmission.ts": ["admitWorkspaceBasis"],
     "src/sync/workspaceAdmissionClient.ts": ["runWorkspaceInitialImport"],
-    "src/sync/workspaceHistoryRecoveryAdmission.ts": ["computeRecoveryAdmission"],
+    "src/recovery/workspaceHistoryRecoveryAdmission.ts": ["computeRecoveryAdmission"],
     "workers/automation/src/replica.ts": ["activate"],
   },
   handleHistoryImport: {
     "src/sync/workspaceAdmissionWorker.ts": ["handleAdmission"],
   },
-  admitWorkspaceBasis: {
-    "src/sync/workspaceDocumentWorker.ts": ["runDocumentOperation"],
-  },
   runWorkspaceInitialImport: {
     "src/sync/workspaceAdmissionReuse.ts": ["admitImportedWorkspace"],
-  },
-  importReceivedWorkspace: {
-    "src/sync/changeAuthorization.ts": ["importIncomingWorkspaceHistory", "recoverStoredWorkspaceAdmission"],
-  },
-  importIncomingWorkspaceHistory: {
-    "src/stateCausalAdmission.ts": ["initialWorkspaceAdmission"],
-    "src/sync/workspaceIncomingAdmission.ts": ["admitRemoteEvidence"],
-    "src/sync/changeAuthorization.ts": ["validateIncomingChangeAuthorizations"],
-  },
-  validateIncomingChangeAuthorizations: {
-    "src/sync/changeAuthorization.ts": ["validateIncomingChanges", "validateIncomingChangesWithProofStatus"],
-  },
-  validateIncomingChanges: {},
-  validateIncomingChangesWithProofStatus: {},
-  recoverStoredWorkspaceAdmission: {
-    "src/sync/workspaceStartupAdmission.ts": ["admitStoredWorkspaceHistory"],
-  },
-  admitStoredWorkspaceEvidence: {
-    "src/sync/changeAuthorization.ts": ["admitPreparedHistory"],
   },
   admitHistoricalAutomationAuthority: {
     "workers/automation/src/replica.ts": ["recoverAutomationAdmissionCheckpoint"],
@@ -133,7 +107,7 @@ function assertFullAdmissionEntrances(path, source) {
       : ts.isBindingElement(node) || ts.isImportSpecifier(node) || ts.isExportSpecifier(node) ? node.propertyName ?? node.name
       : ts.isIdentifier(node) ? node : undefined
     if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier) &&
-        /(?:workspaceHistoryImport|workspaceAdmissionClient|workspaceAdmissionReuse|workspaceBasisAdmission|changeAuthorization|historicalAutomationAuthority|tincanban_browser_policy|mesh-transport\/wasm)(?:\.\w+)?$/.test(node.moduleSpecifier.text)) {
+        /(?:workspaceHistoryImport|workspaceAdmissionClient|workspaceAdmissionReuse|changeAuthorization|historicalAutomationAuthority|tincanban_browser_policy|mesh-transport\/wasm)(?:\.\w+)?$/.test(node.moduleSpecifier.text)) {
       assert.ok(node.exportClause && ts.isNamedExports(node.exportClause), `${path} re-exports a full admission module`)
     }
     if (name && (ts.isIdentifier(name) || ts.isStringLiteral(name)) && Object.hasOwn(fullAdmissionEntrances, name.text)) {
@@ -153,10 +127,7 @@ function assertFullAdmissionEntrances(path, source) {
         name.text === "evaluateCausalAdmissionFromFrontier" && allowed.includes(enclosing)
       const importReference = ts.isImportSpecifier(node) && !node.propertyName && allowed.length > 0
       const importBinding = ts.isBindingElement(node) && !node.propertyName && allowed.includes(enclosing) &&
-        (path === "src/sync/workspaceAdmissionClient.ts" && name.text === "importWorkspaceHistory" ||
-         path === "src/sync/workspaceDocumentWorker.ts" && name.text === "admitWorkspaceBasis" ||
-         path === "src/sync/changeAuthorization.ts" && name.text === "admitStoredWorkspaceEvidence" ||
-         path === "src/sync/changeAuthorization.ts" && name.text === "importReceivedWorkspace")
+        path === "src/sync/workspaceAdmissionClient.ts" && name.text === "importWorkspaceHistory"
       assert.ok(declaration || nameOfProperty || directCall || fallbackCall || importReference || importBinding,
         `${path}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1} can access full admission through ${name.text}`)
     }
@@ -187,25 +158,14 @@ test("Full causal admission rejects aliases, re-exports and wrappers outside its
     'const { evaluateCausalAdmission: replay } = native',
     'export { importWorkspaceHistory as sync } from "./workspaceHistoryImport"',
     'export * from "./workspaceHistoryImport"',
-    'export * from "./workspaceBasisAdmission"',
-    'function sync(input) { return admitWorkspaceBasis(input) }',
     'function sync(input) { return importWorkspaceHistory(input, policy) }',
     'function sync(input) { return client.runWorkspaceInitialImport(input) }',
-    'async function sync(input) { return (await import("./workspaceHistoryImport")).admitOwnerReconnectHistory(input) }',
-    'function sync(input) { return importIncomingWorkspaceHistory(input) }',
-    'const replay = recoverStoredWorkspaceAdmission',
     'export * from "@meta-uber/mesh-transport/wasm"',
     'export * from "../vendor/browser-policy/tincanban_browser_policy.js"',
   ]) {
     const path = "src/sync/ordinaryWorkspaceSync.ts"
     assert.throws(() => assertFullAdmissionEntrances(path, ts.createSourceFile(path, code, ts.ScriptTarget.Latest, true)))
   }
-})
-
-test("Owner reconnect supplies admission from the application import boundary", () => {
-  const path = "src/app/useAppCore.ts"
-  const code = 'const adapter = { async admitHistory(input) { return (await import("./workspaceHistoryImport")).admitOwnerReconnectHistory(input) } }'
-  assertFullAdmissionEntrances(path, ts.createSourceFile(path, code, ts.ScriptTarget.Latest, true))
 })
 
 test("Retained frontier admission can call its application policy default in place", () => {

@@ -13,6 +13,87 @@ use serde_json::json;
 use tincanban_authority::{TincanbanAuthority, TincanbanCommand};
 
 #[test]
+fn editor_can_edit_cards_and_title_but_cannot_change_board_structure() {
+    let (owner, owner_device) = identity(21, 22);
+    let (editor, editor_device) = member(&owner, 23, 24, "editor");
+    let mut document = AutoCommit::new().with_actor(ActorId::from(owner_device.as_bytes()));
+    document.put(ROOT, "id", "workspace").unwrap();
+    document
+        .put(ROOT, "ownerPersonId", owner.identity.person_id.as_str())
+        .unwrap();
+    document.put(ROOT, "title", "Board").unwrap();
+    let entities = document.put_object(ROOT, "entities", ObjType::Map).unwrap();
+    let column = document
+        .put_object(&entities, "column", ObjType::Map)
+        .unwrap();
+    document.put(&column, "kind", "column").unwrap();
+    document.put(&column, "title", "Inbox").unwrap();
+    let settings = document.put_object(ROOT, "settings", ObjType::Map).unwrap();
+    document.put(&settings, "mode", "original").unwrap();
+    let (_, genesis) = signed_change(&mut document, &owner, &owner_device, "createWorkspace");
+    let mut engine = WorkspaceEngine::import_signed_history(
+        TincanbanAuthority::default(),
+        workspace_config(&editor, &editor_device, false),
+        meta_mesh_core::WorkspaceWriteAuthorizationSnapshot {
+            document: document.save(),
+            ..snapshot(&owner)
+        },
+        vec![genesis],
+        NOW_MS,
+    )
+    .unwrap();
+    document.set_actor(ActorId::from(editor_device.as_bytes()));
+    document.put(ROOT, "title", "Renamed").unwrap();
+    let (change, proof) = signed_change(&mut document, &editor, &editor_device, "renameWorkspace");
+    engine.commit_signed_change(change, proof, NOW_MS).unwrap();
+
+    let item = document
+        .put_object(&entities, "card", ObjType::Map)
+        .unwrap();
+    document.put(&item, "id", "card").unwrap();
+    document.put(&item, "title", "Accepted card").unwrap();
+    document.put(&item, "body", "").unwrap();
+    document.put_object(&item, "values", ObjType::Map).unwrap();
+    let placement = document
+        .put_object(&item, "placement", ObjType::Map)
+        .unwrap();
+    document.put(&placement, "parentId", "column").unwrap();
+    let (change, proof) = signed_change(&mut document, &editor, &editor_device, "createItem");
+    engine.commit_signed_change(change, proof, NOW_MS).unwrap();
+
+    let saved = engine.checkpoint().unwrap();
+    for (object, key, value, reason) in [
+        (
+            settings,
+            "mode",
+            "changed",
+            "Only the owner can edit board structure",
+        ),
+        (
+            column,
+            "title",
+            "Changed column",
+            "Only the owner can edit board structure",
+        ),
+        (placement, "parentId", "missing", "Invalid item parent"),
+    ] {
+        let mut candidate = document
+            .fork()
+            .with_actor(ActorId::from(editor_device.as_bytes()));
+        candidate.put(&object, key, value).unwrap();
+        let (change, proof) =
+            signed_change(&mut candidate, &editor, &editor_device, "unauthorizedEdit");
+        assert_eq!(
+            engine
+                .commit_signed_change(change, proof, NOW_MS)
+                .unwrap_err(),
+            reason
+        );
+        assert_eq!(engine.checkpoint().unwrap(), saved);
+    }
+}
+
+#[test]
 fn visitor_avatar_survives_restart_and_reaches_the_owner() {
     let (owner, owner_device) = identity(21, 22);
     let (visitor, visitor_device) = member(&owner, 23, 24, "visitor");
@@ -133,11 +214,12 @@ fn visitor_avatar_survives_restart_and_reaches_the_owner() {
                     handshake: handshake(&visitor, &visitor_device, "visitor", "tab"),
                     id: id.clone(),
                     frame: frame.clone(),
+                    retain_departure_receipt: false,
                 },
                 now,
             )
             .unwrap();
-        assert!(replies.contains(&Effect::AckPeer { id: id.clone() }));
+        assert!(replies.iter().any(|effect| matches!(effect, Effect::AckPeer { id: ack_id, .. } if ack_id == id)));
         writer
             .dispatch(
                 Event::PeerAck {
@@ -285,6 +367,7 @@ fn existing_editor_change_is_committed_locally_and_delivered_after_restart() {
                 handshake: handshake(&writer, &device, "writer", "tab"),
                 id: id.clone(),
                 frame,
+                retain_departure_receipt: false,
             },
             now,
         )

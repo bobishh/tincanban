@@ -10,13 +10,11 @@ vi.mock("../storage", () => ({ defaultStorage: { loadPersonalRoot: f.root } }))
 vi.mock("../domain/identityProfileRoot", () => ({ rootIdentityProfileState: vi.fn(async () => ({})) }))
 vi.mock("@meta-uber/mesh-identity", async importOriginal => ({ ...await importOriginal<typeof MeshIdentity>(),
   identityProfileRustyServicePins: () => [{ origin: "https://rusty.example", servicePublicKey: "service-key" }] }))
-vi.mock("../sync/privateReplicaRepository", () => ({ getReplicaConfigurations: async () => f.configs,
+vi.mock("./rusty/privateReplicaRepository", () => ({ getReplicaConfigurations: async () => f.configs,
   getIdentityReplicaConfigurations: async () => [{ purpose: "identity", origin: "https://rusty.example" }] }))
-vi.mock("../sync/replicaConnections", () => ({ connectWorkspaceReplica: f.connect }))
-vi.mock("../sync/workspaceMirrorReplica", () => ({ createWorkspaceMirrorReplica: () => ({
-  sync: async () => { await f.push(); return true },
-}) }))
-vi.mock("../sync/identityReplicaStore", () => ({ createIdentityReplica: () => ({ sync: f.sync }) }))
+vi.mock("./rusty/replicaConnections", () => ({ connectWorkspaceReplica: f.connect }))
+vi.mock("./rusty/workspaceSync", () => ({ syncWorkspace: async () => { await f.push(); return true } }))
+vi.mock("./identity/identityReplicaStore", () => ({ createIdentityReplica: () => ({ sync: f.sync }) }))
 import { connectAdoptedIdentityBoards } from "./connectAdoptedIdentityBoards"
 import { createSyncActions } from "../stateSyncActions"
 

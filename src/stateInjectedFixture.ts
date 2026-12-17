@@ -1,7 +1,7 @@
 import * as Automerge from "@automerge/automerge/slim"
 import { hasEntityKind, type Board, type WorkspaceDocumentV2 } from "./domain/model"
 import { stateRuntime } from "./stateContext"
-import { trackEditorDocument, workspaceEditorHeads, workspaceEditorOperationCount } from "./workspaceEditorDocument"
+import { trackEditorDocument, workspaceEditorHeads, workspaceEditorHistoryPressure } from "./workspaceEditorDocument"
 import type { WorkspaceView } from "./stateProjection"
 
 type FixtureItem = { id: string; title: string; parentId: string }
@@ -29,7 +29,7 @@ export async function applyInjectedFixture(
   else {
     const document = structuredClone(active)
     apply(document)
-    projected = trackEditorDocument(document, workspaceEditorHeads(active), workspaceEditorOperationCount(active))
+    projected = trackEditorDocument(document, workspaceEditorHeads(active), workspaceEditorHistoryPressure(active))
   }
   await updateReactiveState(projected, projectWorkspaceView(projected))
 }

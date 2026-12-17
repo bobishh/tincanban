@@ -12,11 +12,11 @@ vi.mock("../domain/identity", async importOriginal => ({
   bootstrapIdentity: async () => current.profile!,
 }))
 import { certHashDefault, createDelegatedCertificate, createWorkspaceGrant, defaultProofStore } from "../domain/proofs"
-import { peerStore } from "../sync/peerStore"
+import { peerStore } from "../app/peer/peerStore"
 import { ChatStore, chatStore, doesProfileWin } from "./store"
 import { configureChat, ensureChatProfile, exportChat, receiveChat, sendChatMessage, sendChatTyping, subscribeChat,
   type ChatChange } from "./service"
-import { clearMeshTrace, meshTraceSnapshot } from "../sync/meshTrace"
+import { clearMeshTrace, meshTraceSnapshot } from "../diagnostics/meshTrace"
 import { createSignedChatRecord } from "./signing"
 
 const originalNavigator = globalThis.navigator

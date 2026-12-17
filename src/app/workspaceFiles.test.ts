@@ -75,7 +75,7 @@ it("Given a board export fails, when exporting all, then reject without returnin
 
 it("imports a board and verifies its BLAKE3 attachment bytes", async () => {
   vi.stubGlobal("indexedDB", new IDBFactory())
-  const { importWorkspaceBundle } = await import("../sync/workspaceBundleWorkerOperations")
+  const { importWorkspaceBundle } = await import("../recovery/workspaceBundle")
   const { readStoredAttachment } = await import("../attachments")
   const bytes = new TextEncoder().encode("a previously exported file")
   const descriptor = await createBlobDescriptor(bytes, "note.txt", "text/plain")

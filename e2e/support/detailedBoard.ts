@@ -4,11 +4,11 @@ import { createJobSearchWorkspace } from "./workspaces"
 export async function populatedBoard(page: Page, jobSearch = false) {
   await page.setViewportSize({ width: 1440, height: 1000 })
   await page.goto("/")
-  await expect(page.getByRole("button", { name: "Open workspaces" })).toBeEnabled()
+  await expect(page.getByRole("button", { name: "Open workspaces" })).toBeEnabled({ timeout: 25_000 })
   if (jobSearch) await createJobSearchWorkspace(page, "Detailed leads")
   await page.evaluate(async jobSearch => {
-    const { useTincanban } = await import("/src/test/stateFixture.ts")
-    const { prepareLocalChangeAuthorizations, exportDocumentAuthorizationBundle } = await import("/src/sync/changeAuthorization.ts")
+    const { useTincanban, reconcile } = await import("/src/test/stateFixture.ts")
+    const { prepareLocalChangeAuthorizations } = await import("/src/runtime/changeAuthorization.ts")
     const A = await import("/@id/@automerge/automerge/slim")
     const tincanban = useTincanban()
     await tincanban.whenReady()
@@ -40,11 +40,22 @@ export async function populatedBoard(page: Page, jobSearch = false) {
     const profile = tincanban.getCurrentProfile()!
     const hashes = A.getChangesMetaSince(doc, A.getHeads(base)).map(change => change.hash)
     const proofs = await prepareLocalChangeAuthorizations(doc, profile, hashes)
-    const authorization = await exportDocumentAuthorizationBundle(base, profile)
-    await tincanban.mergeAuthorizedWorkspace(doc.id, A.save(doc), {
-      ...authorization,
-      records: [...authorization.records, ...proofs],
+    const { withWorkspaceMutation } = await import("/src/workspaceMutation.ts")
+    const { readWorkspaceRevisionRecord, openWorkspaceJournal } = await import("/src/storageJournal.ts")
+    const { evaluateWorkspaceCheckpointInWorker, workspaceCheckpointProjection } = await import("/src/runtime/workspaceEnginePolicy.ts")
+    const { persistRuntimeCheckpoint } = await import("/src/runtime/workspaceCommit.ts")
+    await withWorkspaceMutation(doc.id, async () => {
+      const current = await readWorkspaceRevisionRecord(doc.id)
+      if (!current?.workspaceEngine || proofs.length !== 1) throw new Error("Workspace fixture checkpoint unavailable")
+      const [change] = A.getChanges(base, doc)
+      if (!change) throw new Error("Workspace fixture change unavailable")
+      const result = await evaluateWorkspaceCheckpointInWorker(current.workspaceEngine.configuration, null, current.workspaceEngine.bytes,
+        { type: "commitSignedChange", change: Array.from(change), proof: proofs[0], includeEditorDocument: true })
+      const committed = await persistRuntimeCheckpoint(await openWorkspaceJournal(), doc.id, current.revision,
+        { kind: "advance", bytes: result.checkpoint, projection: workspaceCheckpointProjection(result), checkWrite() {} }, () => {})
+      if (!committed.matched) throw new Error("Workspace fixture checkpoint changed")
     })
+    await reconcile()
     await waitForPendingWorkspaceWrite()
   }, jobSearch)
   await expect(page.getByRole("button", { name: "Open Performance card 0", exact: true })).toBeVisible()

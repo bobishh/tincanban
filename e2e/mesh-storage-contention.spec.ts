@@ -1,18 +1,6 @@
 import { expect, test, type Page } from "./support/coverage"
 import { writeFile } from "node:fs/promises"
 
-/** Capture the real app controller in this disposable test profile only. */
-async function observeController(page: Page) {
-  await page.route("**/src/sync/deviceSyncController.ts*", async route => {
-    const response = await route.fetch()
-    const source = await response.text()
-    const constructor = "constructor(options) {"
-    if (!source.includes(constructor)) throw new Error("Controller observation target changed")
-    await route.fulfill({ response, body: source.replace(constructor,
-      `${constructor}\n(window.__TINCANBAN_BENCH_CONTROLLERS__ ??= []).push(this);`) })
-  })
-}
-
 async function createBoard(page: Page, index: number) {
   await page.getByRole("button", { name: "Open workspaces", exact: true }).click()
   await page.getByRole("button", { name: "New workspace", exact: true }).click()
@@ -25,7 +13,6 @@ async function createBoard(page: Page, index: number) {
 
 test("Given three tabs sharing nine boards, when signed catalogs replay, then processing stays bounded and a checklist change remains visible", async ({ context, page }, testInfo) => {
   test.setTimeout(120_000)
-  await observeController(page)
   await page.goto("/")
   await expect(page.getByRole("heading", { name: "TINCANBAN // Untitled", exact: true })).toBeVisible()
   for (let index = 1; index < 9; index += 1) await createBoard(page, index)
@@ -41,59 +28,51 @@ test("Given three tabs sharing nine boards, when signed catalogs replay, then pr
   const catalogs = await page.evaluate(async () => {
     const { bootstrapIdentity } = await import("/src/domain/identity.ts")
     const { profileFromIdentitySeedForDevice } = await import("/vendor/meta-mesh/packages/mesh-identity/src/index.ts")
-    const { createPeerAdvertisement, createWorkspaceGrant } = await import("/src/sync/meshRecords.ts")
-    const { peerStore } = await import("/src/sync/peerStore.ts")
+    const { createPeerAdvertisement, createWorkspaceGrant } = await import("/src/app/peer/meshRecords.ts")
     const { WorkspaceStorage } = await import("/src/storage.ts")
     const profile = await bootstrapIdentity()
     const workspaces = await new WorkspaceStorage().listWorkspaces()
     const members = await Promise.all(Array.from({ length: 7 }, (_, index) =>
       profileFromIdentitySeedForDevice(new Uint8Array(32).fill(index + 1), `Synthetic peer ${index}`,
         new Uint8Array(32).fill(index + 101))))
-    const result: Array<{ workspaceId: string; catalog: unknown }> = []
+    const result = []
     for (const workspace of workspaces) {
-      let credential = await peerStore.getWorkspaceCredential(workspace.id)
-      if (!credential) {
-        credential = { version: 1, workspaceId: workspace.id, ownerPersonId: profile.identity.personId,
-          ownerPublicKey: profile.identity.publicKey, ownerCertificates: [profile.certificate],
-          transportSecret: `synthetic-secret-${workspace.id}`, epoch: 1, updatedAt: new Date().toISOString() }
-        await peerStore.putWorkspaceCredential(credential)
-      }
-      const authority = await peerStore.getWorkspaceAuthority(workspace.id)
       const peers = await Promise.all([profile, ...members].map(async (member, index) =>
         createPeerAdvertisement(member, workspace.id, (index + 1).toString(16).padStart(64, "0"), {
           ...(index ? { grant: await createWorkspaceGrant(profile, workspace.id, member.identity.personId, "editor") } : {}),
           ownerPublicKey: profile.identity.publicKey, ownerCertificates: [profile.certificate],
           instanceId: `synthetic-${index}`, userAgent: "mesh-keeper/benchmark",
         })))
-      result.push({ workspaceId: workspace.id, catalog: { version: 1, peers,
-        deviceRevocations: [], departures: [], revocations: [], ownershipTransfers: [],
-        successionVotes: [], successionClaims: [], scopeAuthoritySnapshot: authority?.scopeAuthoritySnapshot } })
+      result.push({ workspaceId: workspace.id, catalog: peers })
     }
     return result
   })
   expect(catalogs).toHaveLength(9)
   const pages = [page, await context.newPage(), await context.newPage()]
   for (const sibling of pages.slice(1)) {
-    await observeController(sibling)
     await sibling.goto("/")
     await expect(sibling.getByRole("checkbox")).toHaveCount(1)
   }
-  for (const target of pages) {
-    await target.evaluate(async () => {
-      const { DurableMesh } = await import("/src/sync/durableMesh.ts")
-      const controller = (window as any).__TINCANBAN_BENCH_CONTROLLERS__.at(-1)
-      const options = controller.meshOptions(controller.meshWorkspaceStore)
-      ;(window as any).__TINCANBAN_BENCH_MESH__ = new DurableMesh(options)
-    })
-  }
   const replay = async () => Promise.all(pages.map(target => target.evaluate(async snapshots => {
-    const controller = (window as any).__TINCANBAN_BENCH_CONTROLLERS__.at(-1)
-    const mesh = (window as any).__TINCANBAN_BENCH_MESH__
-    const before = controller.api().ownershipRevision.value
+    const { openBrowserWorkspaceEngine } = await import("/src/runtime/browserWorkspaceEngine.ts")
+    const { readWorkspaceAdmission } = await import("/src/storageJournal.ts")
+    const { workspacePeerCapabilities } = await import("/src/app/peer/meshRecords.ts")
+    const profile = (await import("/src/state.ts")).useTincanban().getCurrentProfile()!
     const started = performance.now()
-    await Promise.all(snapshots.map(snapshot => mesh.mergeWorkspace(snapshot.workspaceId, snapshot.catalog)))
-    return { elapsedMs: Math.round(performance.now() - started),
-      policyInvalidations: controller.api().ownershipRevision.value - before }
+    const invalidations = await Promise.all(snapshots.map(async ({ workspaceId, catalog }) => {
+      const before = await readWorkspaceAdmission(workspaceId)
+      const runtime = await openBrowserWorkspaceEngine({ workspace: workspaceId, profile, genesisOwner: profile.identity.personId,
+        assertActive() {}, notify() {}, handshake: () => undefined, connect: async () => { throw new Error("Unexpected route dial") } })
+      if (!runtime || !before) throw new Error("Missing admitted workspace")
+      for (const peer of catalog) {
+        await runtime.dispatch({ type: "peerRoute", endpoint: peer.advertisement.payload.endpoint,
+          handshake: { workspaceId, peer, capabilities: workspacePeerCapabilities } }, { project: false })
+      }
+      if ((await runtime.peerEndpoints()).length !== catalog.length - 1) throw new Error("Missing signed member routes")
+      const after = await readWorkspaceAdmission(workspaceId)
+      return before.authorityFingerprint !== after?.authorityFingerprint || before.admissionKey !== after.admissionKey
+    }))
+    return { elapsedMs: Math.round(performance.now() - started), policyInvalidations: invalidations.filter(Boolean).length }
   }, catalogs)))
   await replay() // Import and settle the generated security records.
   await replay() // Settle fingerprints after concurrent initial imports.
@@ -115,5 +94,4 @@ test("Given three tabs sharing nine boards, when signed catalogs replay, then pr
     catalogBytes: catalogs.map(value => Buffer.byteLength(JSON.stringify(value.catalog))), rounds, deliveryMs }, null, 2))
   await testInfo.attach("shared-idb-catalog-benchmark.json", { path: report, contentType: "application/json" })
   await page.screenshot({ path: testInfo.outputPath("checklist-after-catalog-replay.png"), fullPage: true })
-  for (const target of pages) await target.evaluate(async () => (window as any).__TINCANBAN_BENCH_MESH__.dispose())
 })

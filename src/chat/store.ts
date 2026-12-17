@@ -1,6 +1,6 @@
+import { openWorkspaceJournal } from "../storageJournal"
+import { createChatStores } from "./storeSchema"
 import {
-  DEFAULT_DB_NAME,
-  INDEX_MSG_WORKSPACE,
   INDEX_MSG_WORKSPACE_ORDER,
   INDEX_PROF_WORKSPACE,
   MAX_WORKSPACE_PROFILES,
@@ -37,10 +37,10 @@ export {
 } from "./storePolicy"
 
 export class ChatStore {
-  private readonly dbName: string
+  private readonly dbName?: string
   private dbInstance: IDBDatabase | null = null
 
-  constructor(dbName: string = DEFAULT_DB_NAME) {
+  constructor(dbName?: string) {
     this.dbName = dbName
   }
 
@@ -49,7 +49,7 @@ export class ChatStore {
       return Promise.reject(new Error("IndexedDB is not available in this environment"))
     }
     return new Promise((resolve, reject) => {
-      const request = indexedDB.open(this.dbName)
+      const request = indexedDB.open(this.dbName!)
 
       request.onblocked = () => {
         reject(new Error(`IndexedDB open blocked for database ${this.dbName}`))
@@ -61,18 +61,7 @@ export class ChatStore {
 
       request.onupgradeneeded = () => {
         const db = request.result
-        if (!db.objectStoreNames.contains(STORE_MESSAGES)) {
-          const msgStore = db.createObjectStore(STORE_MESSAGES, { keyPath: ["workspaceId", "id"] })
-          msgStore.createIndex(INDEX_MSG_WORKSPACE_ORDER, ["workspaceId", "orderKey"], { unique: false })
-          msgStore.createIndex(INDEX_MSG_WORKSPACE, "workspaceId", { unique: false })
-        }
-        if (!db.objectStoreNames.contains(STORE_PROFILES)) {
-          const profStore = db.createObjectStore(STORE_PROFILES, { keyPath: ["workspaceId", "personId"] })
-          profStore.createIndex(INDEX_PROF_WORKSPACE, "workspaceId", { unique: false })
-        }
-        if (!db.objectStoreNames.contains(STORE_META)) {
-          db.createObjectStore(STORE_META, { keyPath: "workspaceId" })
-        }
+        createChatStores(db)
       }
 
       request.onsuccess = () => {
@@ -94,6 +83,7 @@ export class ChatStore {
   }
 
   private async getDb(): Promise<IDBDatabase> {
+    if (!this.dbName) return openWorkspaceJournal()
     if (this.dbInstance) {
       return this.dbInstance
     }

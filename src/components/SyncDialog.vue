@@ -10,7 +10,7 @@ import OwnerReconnectDialog from "./OwnerReconnectDialog.vue"
 import DialogWindow from "./DialogWindow.vue"
 import type { useMyDeviceRemoval } from "../app/useMyDeviceRemoval"
 import { syncDialogConnectionStatus } from "./syncDialogConnectionStatus"
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import { computed, ref, watch } from "vue"
 import type { SyncStep, SuccessionView, OwnerReconnectReview } from "../app/syncTypes"
 
 const props = defineProps<{
@@ -26,8 +26,6 @@ const props = defineProps<{
   inviteUrl: string
   copyNotice: string
   error: string
-  canResetWorkspaceConnection?: boolean
-  resettingWorkspaceConnection?: boolean
   canReconnectDevice?: boolean
   enrollmentDeviceName?: string
   enrollmentSameIdentity?: boolean
@@ -42,6 +40,7 @@ const props = defineProps<{
   meshMembers?: MeshMemberView[]
   activeWorkspaceId?: string
   localDeviceId?: string
+  canResetWorkspaceConnection?: boolean
   removableDeviceWorkspaces?: (personId: string, deviceId: string) => Promise<{ id: string; title: string }[]>
   removeDevice?: (personId: string, deviceId: string, workspaceIds: string[]) => Promise<void>
   hasMesh?: boolean
@@ -54,11 +53,11 @@ const props = defineProps<{
   transferringOwnership?: string
   leavingMesh?: boolean
   meshActionError?: string
+  meshActionStatus?: string
   meshPresence?: "connected" | "reconnecting" | "offline" | "empty"
   workspaceConnected?: boolean
   workspaceReconnecting?: boolean
   meshDiagnostic?: string
-  retryAt?: number
   networkOnline?: boolean
   live?: boolean
   ownerReconnectReview?: OwnerReconnectReview | null
@@ -73,7 +72,6 @@ const emit = defineEmits<{
   (e: "update:selectedWorkspaceIds", val: string[]): void
   (e: "update:selectedWorkspaceId", val: string): void
   (e: "generateWorkspaceInvite"): void
-  (e: "resetWorkspaceConnection"): void
   (e: "transferOwnership", personId: string): void
   (e: "leaveMesh", keepCopy: boolean): void
   (e: "promotePeer", personId: string): void
@@ -136,16 +134,12 @@ watch(peopleMembers, members => {
   if (confirmingRemoval.value && !members.some(member => member.personId === confirmingRemoval.value)) confirmingRemoval.value = ""
 }, { immediate: true })
 
-const now = ref(Date.now())
-let clock: ReturnType<typeof setInterval> | undefined
-onMounted(() => { clock = setInterval(() => { now.value = Date.now() }, 500) })
-onBeforeUnmount(() => clearInterval(clock))
 const connectionStatus = computed(() => {
   const issues = props.blindReplication?.deviceSyncIssues?.value ?? {}
   if (props.networkOnline !== false && Object.keys(issues).length) {
     return { title: "Sync paused", message: "Changes stay saved on this device. Sync retries automatically.", warning: true }
   }
-  return syncDialogConnectionStatus({ ...props, now: now.value })
+  return syncDialogConnectionStatus(props)
 })
 
 function isWorkspaceSelected(id: string) {
@@ -207,6 +201,7 @@ function reviewRejectedSource(trigger: EventTarget | null) {
         <p class="mesh-connection-summary" role="status">
           <strong>{{ connectionStatus.title }}</strong>
           <span v-if="connectionStatus.message">{{ connectionStatus.message }}</span>
+          <span class="mesh-access-status">{{ meshActionStatus ?? "" }}</span>
         </p>
         <slot name="board-freshness" />
       </div>
@@ -509,7 +504,7 @@ function reviewRejectedSource(trigger: EventTarget | null) {
         <p class="sync-error" role="alert">{{ error }}</p>
         <section v-if="canResetWorkspaceConnection" class="mesh-member-action" aria-label="Create a new workspace connection">
           <p class="dialog-copy">Existing participants and Rusty need new invitations. Your local board and cards stay saved.</p>
-          <button class="button button-primary" type="button" :disabled="resettingWorkspaceConnection" @click="emit('resetWorkspaceConnection')">{{ resettingWorkspaceConnection ? 'Creating connection…' : 'Create new connection' }}</button>
+          <button class="button button-primary" type="button" @click="emit('generateWorkspaceInvite')">Create new connection</button>
         </section>
         <section v-if="canReconnectDevice && confirmingReconnect" class="mesh-member-action" role="region" aria-label="Confirm device reconnection">
           <p class="dialog-copy">Reconnect this device with a new device key. Your identity and local boards stay saved. The old key stays revoked; the owner must approve access.</p>

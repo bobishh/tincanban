@@ -6,14 +6,14 @@ import { createWorkspaceGrant, createWorkspaceRevocation } from "@meta-uber/mesh
 
 type Status = { type: "admitted"; role: string } | { type: "quarantined" | "pending"; reason: string }
 type Plan = { decisions: Array<{ hash: string; status: Status }>; authorizedDocument: Uint8Array }
-type Board = { id: string; ownerPersonId: string; title: string }
+type Board = { id: string; ownerPersonId: string; title: string; entities: Record<string, never> }
 const authority = (person: LocalProfile) => ({ personId: person.identity.personId,
   publicKey: person.identity.publicKey, certificates: [person.certificate] })
 
 async function fixtures() {
   const alice = await new BrowserIdentityStore({ storageKey: crypto.randomUUID(), signatureDomain: "MATCH/1" }).bootstrap("Alice")
   const bob = await new BrowserIdentityStore({ storageKey: crypto.randomUUID(), signatureDomain: "MATCH/1" }).bootstrap("Bob")
-  const base = Automerge.from<Board>({ id: "causal-board", ownerPersonId: alice.identity.personId, title: "Original" })
+  const base = Automerge.from<Board>({ id: "causal-board", ownerPersonId: alice.identity.personId, title: "Original", entities: {} })
   const grant = await createWorkspaceGrant(alice, base.id, bob.identity.personId, "editor", 1)
   const grantHash = await sha256Base64Url(new TextEncoder().encode(canonicalizeJson(grant)))
   const edited = Automerge.change(Automerge.clone(base), { message: JSON.stringify({

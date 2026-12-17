@@ -1,33 +1,30 @@
-import { meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
-import type { OwnerReconnectAuthenticatedPeer, OwnerReconnectHistoryReader, OwnerReconnectSourceState,
-  VerifiedOwnerReconnectWorkspace } from "@meta-uber/mesh-workspace"
-import type { WorkspaceGrant } from "../domain/model"
-import type { LocalProfile } from "../domain/identity"
-import { canonicalizeJson, fromBase64Url } from "../domain/identity"
-import { workspaceRole, exportAuthorizationBundle } from "../sync/changeAuthorization"
-import { getReplicaConfigurations, setReplicaPreference } from "../sync/privateReplicaRepository"
-import { assertReplicaCredentialsUnfrozen } from "../sync/replicaCredentialFreeze"
-import { parseReplicaConfig } from "../sync/blindReplicaConfig"
-import { verifyBoardStorageAccess } from "../sync/workspaceRustyAccess"
-import { peerStore } from "../sync/peerStore"
-import { workspaceSet, type PeerHistoryObjectReader, type WorkspaceSetStore } from "../sync/workspaceSet"
-import { capturePeerHistoryBaselineDescriptor } from "../sync/workspaceSetHistory"
+import type { OwnerReconnectTransport } from "@meta-uber/mesh-runtime/ownerReconnect"
+import type { OwnerReconnectAuthenticatedPeer, OwnerReconnectSourceState, VerifiedOwnerReconnectWorkspace } from "@meta-uber/mesh-workspace"
+import type { DeviceCertificate, WorkspaceGrant } from "../domain/model"
+import { canonicalizeJson, isCurrentIdentityProfile, type LocalProfile } from "../domain/identity"
+import { localWorkspaceAdmissionAuthority } from "../runtime/changeAuthorization"
+import { getReplicaConfigurations, setReplicaPreference } from "./rusty/privateReplicaRepository"
+import { assertReplicaCredentialsUnfrozen } from "./rusty/replicaCredentialFreeze"
+import { parseReplicaConfig } from "./rusty/blindReplicaConfig"
+import { verifyBoardStorageAccess } from "./rusty/workspaceRustyAccess"
+import { peerStore } from "./peer/peerStore"
+import type { WorkspaceSyncStore } from "./peer/workspaceSyncStore"
 import { readLocal, writeLocal } from "../localDb"
 import { withLocalStateWriteLock } from "../localStateLock"
-import { defaultStorage } from "../storage"
-import { recoveryProjectionAccess } from "../sync/workspaceRecoveryAccess"
-import { inspectDocument, readSnapshotAccess } from "../sync/workspaceDocumentWorkerClient"
-import type { WorkspaceWriteAuthorityEvidence } from "../product-replica"
-import type { DurableMesh } from "../sync/durableMesh"
+import { readStoredWorkspaceSummary } from "../runtime/workspaceDocumentWorkerClient"
+import type { OwnerReconnectPort } from "./peer/ownerReconnectPort"
+import type { MeshWorkspaceEnvelope } from "./peer/workspaceConnectionState"
+import { openInvitationReplica, syncApprovedWorkspaces } from "../runtime/workspaceInvitation"
+import { workspaceChatPayloads } from "./peer/workspacePeerMetadata"
 
 const receiptPrefix = "tincanban.owner-reconnect-receipt.v1:"
 
-type WorkspaceEntry = { id?: unknown; bytes?: unknown; authorization?: unknown; historyBaseline?: unknown; [key: string]: unknown }
 type OwnerReconnectReceipt = { version: 1; invitationId: string; workspaceId: string; offerDigest: string }
 
 async function prepareOwnerReplicaConfig(profile: LocalProfile, workspaceId: string,
   verified: VerifiedOwnerReconnectWorkspace) {
-  if (!verified.replicaConfig || verified.ownerStorageProof?.authorization.payload.version !== 2) return
+  if (!verified.replicaConfig) return
+  if (verified.ownerStorageProof?.authorization.payload.version !== 2) throw new Error("Verified owner storage proof is unavailable")
   const incoming = parseReplicaConfig(JSON.stringify({ ...verified.replicaConfig, purpose: "workspace", cursor: 0, lastUploaded: "" }))
   if (incoming.workspaceId !== workspaceId || incoming.boardAccess) throw new Error("Verified owner storage configuration is invalid")
   const current = await getReplicaConfigurations(profile.identity.personId)
@@ -44,18 +41,6 @@ async function prepareOwnerReplicaConfig(profile: LocalProfile, workspaceId: str
   return { incoming, hasExisting: existing !== undefined }
 }
 
-function workspaceHistoryReader(history: OwnerReconnectHistoryReader): PeerHistoryObjectReader {
-  return {
-    ensureCurrent: history.ensureCurrent,
-    readBaseline: async (workspaceId, baselineId) => {
-      const baseline = await history.readBaseline(workspaceId, baselineId)
-      return baseline === undefined ? undefined : capturePeerHistoryBaselineDescriptor(baseline)
-    },
-    readDocument: (descriptor, workspaceId) => history.readDocument(descriptor, workspaceId),
-    read: (objectId, binding, baselineId) => history.read(objectId, binding, baselineId),
-  }
-}
-
 function requireSourceGrant(value: unknown, workspaceId: string, personId: string): WorkspaceGrant {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Current participant grant is unavailable")
   const grant = value as WorkspaceGrant
@@ -70,20 +55,12 @@ function requireSourceGrant(value: unknown, workspaceId: string, personId: strin
 type ParticipantBoard = {
   credential: NonNullable<Awaited<ReturnType<typeof peerStore.getWorkspaceCredential>>>
   authority: NonNullable<Awaited<ReturnType<typeof peerStore.getWorkspaceAuthority>>>
-  document: Uint8Array
-  role: Awaited<ReturnType<typeof workspaceRole>>
+  grant: WorkspaceGrant
+  title: string
 }
-type ParticipantStorage = Pick<OwnerReconnectSourceState, "grant" | "replicaConfig" | "ownerStorageProof" | "scopeAuthoritySnapshot">
+type ParticipantStorage = Pick<OwnerReconnectSourceState, "replicaConfig" | "ownerStorageProof" | "scopeAuthoritySnapshot">
 
-export async function verifiedOwnerReconnectTitle(workspace: unknown): Promise<string> {
-  if (!workspace || typeof workspace !== "object" || Array.isArray(workspace)) throw new Error("Verified board snapshot is malformed")
-  const entry = workspace as WorkspaceEntry
-  if (typeof entry.bytes !== "string") throw new Error("Verified board snapshot is malformed")
-  const { title } = await inspectDocument({ kind: "metadata", bytes: fromBase64Url(entry.bytes) })
-  return typeof title === "string" && title.trim() ? title : "Untitled board"
-}
-
-export async function expectedOwnerForReconnect(input: { workspaceId: string; store: WorkspaceSetStore }): Promise<{ personId: string; publicKey: string }> {
+export async function expectedOwnerForReconnect(input: { workspaceId: string }): Promise<{ personId: string; publicKey: string }> {
   const [credential, authority] = await Promise.all([
     peerStore.getWorkspaceCredential(input.workspaceId), peerStore.getWorkspaceAuthority(input.workspaceId),
   ])
@@ -98,78 +75,55 @@ export async function readOwnerReconnectSource(input: {
   profile: LocalProfile
   peer: OwnerReconnectAuthenticatedPeer
   workspaceId: string
+  endpoint: string
   title: string
-  store: WorkspaceSetStore
-  mesh: Pick<DurableMesh, "invitationPayload">
+  mesh: Pick<OwnerReconnectPort, "invitationPayload" | "createGuestAdvertisements">
   ensureCurrent(): void | Promise<void>
 }): Promise<OwnerReconnectSourceState> {
-  await input.ensureCurrent()
-  const board = await readParticipantBoard(input)
-  if (board.role !== "editor" && board.role !== "visitor") throw new Error("Connect an owner device from a participant copy")
-  if (!input.store.readAuthorization) throw new Error("Signed board history is unavailable on this device")
-  const workspaceAuthority = await exportAuthorizationBundle(board.document, input.profile)
-  const storage = await readParticipantStorage(input, board)
-  const [meshEnvelope] = await input.mesh.invitationPayload([input.workspaceId])
-  if (!meshEnvelope) throw new Error("Current board mesh connection is unavailable")
-  const meshSnapshot = await workspaceSet(input.store, [{ id: input.workspaceId, title: input.title }]).snapshot()
-  const entries = meshRustRuntime().state.decodeWorkspaceSet(meshSnapshot, [input.workspaceId]) as WorkspaceEntry[]
-  if (entries.length !== 1 || entries[0]?.id !== input.workspaceId) throw new Error("Board snapshot changed during reconnect preparation")
-  await input.ensureCurrent()
-  const evidence = workspaceAuthority.authority
-  const workspaceAccessSnapshot = {
-    workspaceId: input.workspaceId,
-    genesisOwner: evidence.genesisOwner,
-    genesisEpoch: evidence.genesisEpoch,
-    expectedCurrentOwner: evidence.currentOwner,
-    document: board.document,
-    ownershipTransfers: evidence.ownershipTransfers,
-    successionClaims: evidence.successionClaims,
-    revocations: evidence.revocations,
-    deviceRevocations: evidence.deviceRevocations,
-    departures: evidence.departures,
-  }
-  return {
-    workspace: entries[0],
-    workspaceAuthority,
-    meshEnvelope,
-    workspaceAccessSnapshot,
-    scopeAuthoritySnapshot: board.authority.scopeAuthoritySnapshot ?? storage.scopeAuthoritySnapshot,
-    grant: storage.grant,
-    ...(storage.replicaConfig ? { replicaConfig: storage.replicaConfig, ownerStorageProof: storage.ownerStorageProof } : {}),
-    history: createHistorySource(input),
-  }
-}
-
-async function readParticipantBoard(input: Parameters<typeof readOwnerReconnectSource>[0]): Promise<ParticipantBoard> {
-  const credential = await peerStore.getWorkspaceCredential(input.workspaceId)
-  const authority = await peerStore.getWorkspaceAuthority(input.workspaceId)
-  if (!credential || credential.workspaceId !== input.workspaceId || !authority || authority.workspaceId !== input.workspaceId ||
-      credential.ownerPersonId !== authority.ownerPersonId || credential.ownerPublicKey !== authority.ownerPublicKey) {
-    throw new Error("Current board access is unavailable on this device")
-  }
-  if (input.peer.workspaceId !== input.workspaceId || input.peer.personId !== credential.ownerPersonId || !input.peer.deviceId) {
-    throw new Error("Reconnect request is not from this board’s current owner")
-  }
-  const document = await input.store.read(input.workspaceId)
-  await input.ensureCurrent()
-  const { id, ownerPersonId, role } = await readSnapshotAccess(document, input.profile, doc => workspaceRole(doc, input.profile))
-  if (id !== input.workspaceId || ownerPersonId !== credential.ownerPersonId) {
+  const { profile, peer, workspaceId, endpoint, mesh, ensureCurrent } = input
+  await ensureCurrent()
+  const [credential, authority, summary] = await Promise.all([
+    peerStore.getWorkspaceCredential(workspaceId), peerStore.getWorkspaceAuthority(workspaceId), readStoredWorkspaceSummary(workspaceId),
+  ])
+  if (!summary || summary.id !== workspaceId || !credential || !authority ||
+      credential.ownerPersonId !== authority.ownerPersonId || credential.ownerPublicKey !== authority.ownerPublicKey ||
+      summary.ownerPersonId !== authority.ownerPersonId || peer.workspaceId !== workspaceId || peer.personId !== authority.ownerPersonId) {
     throw new Error("Current board authority does not match this copy")
   }
-  await input.ensureCurrent()
-  return { credential, authority, document, role }
+  const grant = requireSourceGrant(credential.localGrant, workspaceId, profile.identity.personId)
+  const board = { credential, authority, grant, title: input.title.trim().slice(0, 512) || "Untitled board" }
+  const [storage, authorization, [meshEnvelope], [advertisement]] = await Promise.all([
+    readParticipantStorage(input, board), localWorkspaceAdmissionAuthority(summary),
+    mesh.invitationPayload([workspaceId], [grant]), mesh.createGuestAdvertisements([workspaceId], endpoint, profile),
+  ])
+  if (!meshEnvelope || !advertisement) throw new Error("Current board mesh connection is unavailable")
+  await ensureCurrent()
+  return { title: board.title, workspaceAuthority: authorization.authority, meshEnvelope, grant,
+    sourcePeer: { ...advertisement, grant, ownerPublicKey: meshEnvelope.ownerPublicKey,
+      ownerCertificates: meshEnvelope.ownerCertificates as DeviceCertificate[] },
+    scopeAuthoritySnapshot: authority.scopeAuthoritySnapshot ?? storage.scopeAuthoritySnapshot,
+    ...(storage.replicaConfig ? { replicaConfig: storage.replicaConfig, ownerStorageProof: storage.ownerStorageProof } : {}) }
+}
+
+export async function openOwnerReconnectSource(input: { source: OwnerReconnectSourceState; profile: LocalProfile;
+  store: WorkspaceSyncStore; signal: AbortSignal }) {
+  const { source, profile, store, signal } = input
+  const chat = workspaceChatPayloads(source.meshEnvelope.workspaceId, store, true)
+  return openInvitationReplica({ envelope: source.meshEnvelope as MeshWorkspaceEnvelope, profile, peer: source.sourcePeer,
+    assertActive: () => assertTransferActive(profile, signal),
+    payload: { readPeerPayload: () => chat.read(), receivePeerPayload: chat.receive } })
+}
+
+function assertTransferActive(profile: LocalProfile, signal: AbortSignal) {
+  signal.throwIfAborted()
+  if (!isCurrentIdentityProfile(profile)) throw new Error("Owner reconnect Identity changed")
 }
 
 async function readParticipantStorage(input: Parameters<typeof readOwnerReconnectSource>[0], board: ParticipantBoard): Promise<ParticipantStorage> {
-  assertParticipantRole(board.role)
-  const role = board.role
+  const role = board.grant.payload.role as "editor" | "visitor"
   const config = (await getReplicaConfigurations(input.profile.identity.personId))
     .find(value => value.workspaceId === input.workspaceId && !value.removalPending)
-  if (!config) {
-    const grant = requireSourceGrant(board.credential.localGrant, input.workspaceId, input.profile.identity.personId)
-    assertGrantMatchesBoard(board.authority.ownerPersonId, grant, board.credential, input.workspaceId)
-    return { grant, scopeAuthoritySnapshot: board.authority.scopeAuthoritySnapshot }
-  }
+  if (!config) return { scopeAuthoritySnapshot: board.authority.scopeAuthoritySnapshot }
   const { boardAccess } = config
   if (!boardAccess) throw new Error("Owner storage access is unavailable on this participant copy")
   await verifyBoardStorageAccess(config, input.workspaceId, board.authority, role,
@@ -192,13 +146,9 @@ async function readParticipantStorage(input: Parameters<typeof readOwnerReconnec
   if (replicaConfig.workspaceId !== input.workspaceId || replicaConfig.boardAccess) {
     throw new Error("Owner storage configuration changed during reconnect preparation")
   }
-  return { grant: grant as WorkspaceGrant, replicaConfig,
+  return { replicaConfig,
     ownerStorageProof: { authorization: boardAccess.authorization, certificates: boardAccess.certificates },
     scopeAuthoritySnapshot: access.scopeAuthority ?? board.authority.scopeAuthoritySnapshot }
-}
-
-function assertParticipantRole(role: ParticipantBoard["role"]): asserts role is "editor" | "visitor" {
-  if (role !== "editor" && role !== "visitor") throw new Error("Connect an owner device from a participant copy")
 }
 
 function assertGrantMatchesBoard(ownerPersonId: string, grant: WorkspaceGrant,
@@ -207,43 +157,14 @@ function assertGrantMatchesBoard(ownerPersonId: string, grant: WorkspaceGrant,
       grant.payload.workspaceId !== workspaceId) throw new Error("Current participant access does not match the signed board grant")
 }
 
-function createHistorySource(input: Parameters<typeof readOwnerReconnectSource>[0]): OwnerReconnectSourceState["history"] {
-  return {
-    readBaseline: async (workspaceId, baselineId) => {
-      await input.ensureCurrent()
-      if (workspaceId !== input.workspaceId) throw new Error("History request changed workspace")
-      return input.store.readHistoryBaseline?.(workspaceId, baselineId)
-    },
-    readDocument: async request => {
-      await input.ensureCurrent()
-      if (request.workspaceId !== input.workspaceId || !input.store.readHistoryBaselineDocument) {
-        throw new Error("Board history document is unavailable")
-      }
-      const result = await input.store.readHistoryBaselineDocument(request, input.peer.deviceId)
-      await input.ensureCurrent()
-      return result
-    },
-    readObject: async request => {
-      await input.ensureCurrent()
-      if (request.workspaceId !== input.workspaceId || !input.store.readHistoryArchiveObject) {
-        throw new Error("Board history archive is unavailable")
-      }
-      const result = await input.store.readHistoryArchiveObject(request.workspaceId, request.baselineId,
-        request.objectId, request.binding, input.peer.deviceId)
-      await input.ensureCurrent()
-      return result
-    },
-  }
-}
-
 export async function persistVerifiedOwnerReconnect(input: {
   invitationId: string
   profile: LocalProfile
-  store: WorkspaceSetStore
+  store: WorkspaceSyncStore
   workspaceId: string
   verified: VerifiedOwnerReconnectWorkspace
-  mesh: Pick<DurableMesh, "validateInvitation" | "receiveInvitation">
-  history: OwnerReconnectHistoryReader
+  mesh: Pick<OwnerReconnectPort, "prepareInvitation" | "createGuestAdvertisements">
+  transport: OwnerReconnectTransport
   ensureCurrent(): void | Promise<void>
 }): Promise<void> {
   const { invitationId, workspaceId, verified, profile, store } = input
@@ -264,39 +185,25 @@ export async function persistVerifiedOwnerReconnect(input: {
       return
     }
     await input.ensureCurrent()
-    const entry = { ...(verified.workspace as WorkspaceEntry), authorization: verified.workspaceAuthority }
-    if (entry.id !== workspaceId || typeof entry.bytes !== "string") throw new Error("Verified board snapshot is malformed")
-    await input.mesh.validateInvitation([verified.meshEnvelope], [workspaceId], profile, [])
-    await input.ensureCurrent()
     const storage = await prepareOwnerReplicaConfig(profile, workspaceId, verified)
-    const snapshot = meshRustRuntime().state.encodeWorkspaceSet([entry])
-    const replica = workspaceSet(store, [{ id: workspaceId }])
-    const history = workspaceHistoryReader(input.history)
-    await replica.validate(snapshot, history)
+    const { connection, localEndpointId, signal } = input.transport
+    const assertActive = () => assertTransferActive(profile, signal)
+    const envelope = verified.meshEnvelope as MeshWorkspaceEnvelope
     await input.ensureCurrent()
-    const currentAuthority = await peerStore.getWorkspaceAuthority(workspaceId)
-    const { authority } = recoveryProjectionAccess({
-      authority: verified.workspaceAuthority.authority as WorkspaceWriteAuthorityEvidence,
-      scopeAuthoritySnapshot: verified.scopeAuthoritySnapshot,
-      snapshot: { workspaceId, savedAt: new Date().toISOString() },
-    }, currentAuthority, { authority: null, credential: null })
-    if (authority.ownerPersonId !== profile.identity.personId || authority.ownerPublicKey !== profile.identity.publicKey) {
-      throw new Error("Verified board authority is not owned by the current Identity")
-    }
-    await defaultStorage.withWorkspaceAuthorityMutation(workspaceId, context => context.write(async () => {
+    const invitation = await input.mesh.prepareInvitation([envelope], [workspaceId], profile, [])
+    await invitation.install()
+    const ensureOwner = async () => {
       await input.ensureCurrent()
-      await peerStore.putWorkspaceAuthority(authority)
-      const durable = await peerStore.getWorkspaceAuthority(workspaceId)
-      if (durable?.ownerPersonId !== profile.identity.personId || durable.ownerPublicKey !== profile.identity.publicKey) {
+      const authority = await peerStore.getWorkspaceAuthority(workspaceId)
+      if (authority?.ownerPersonId !== profile.identity.personId || authority.ownerPublicKey !== profile.identity.publicKey) {
         throw new Error("The board owner changed during reconnect; use its current owner Identity")
       }
-    }))
-    await input.ensureCurrent()
-    // The signed journal bootstrap needs the verified owner authority on this device.
-    await replica.receive(snapshot, true, history)
-    await input.ensureCurrent()
-    await input.mesh.receiveInvitation([verified.meshEnvelope], [workspaceId], profile, [])
-    await input.ensureCurrent()
+    }
+    const advertisements = await input.mesh.createGuestAdvertisements([workspaceId], localEndpointId, profile)
+    await syncApprovedWorkspaces({ profile, connection, advertisements, grants: [], chat: store, assertActive,
+      invite: { issuerEndpoint: verified.sourceEndpointId, issuerDeviceId: verified.sourceDeviceId },
+      envelopes: [{ ...envelope, peers: [verified.sourcePeer, ...envelope.peers] }], guard: ensureOwner })
+    await ensureOwner()
     if (!store.recordVerifiedOwnerWorkspace) throw new Error("Owner board catalog is unavailable")
     await store.recordVerifiedOwnerWorkspace(workspaceId)
     await input.ensureCurrent()

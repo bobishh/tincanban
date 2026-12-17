@@ -26,16 +26,6 @@ async function selectMember(dialog: ReturnType<Page["getByRole"]>, text: string)
 test("Given an owner names an editor successor, when the editor claims succession, then every peer accepts the new owner", async ({ page, browser }) => {
   test.setTimeout(150_000)
   const context = await browser.newContext()
-  await context.addInitScript(() => {
-    const send = Worker.prototype.postMessage
-    Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
-      const request = (message as { request?: { kind?: string; snapshot?: { successionClaims?: unknown[] } } })?.request
-      if (request?.kind === "stored-access-control-graph" && request.snapshot?.successionClaims?.length) {
-        sessionStorage.setItem("succession-control-graph-worker", "used")
-      }
-      Reflect.apply(send, this, [message, ...args])
-    }
-  })
   const successor = await context.newPage()
   const ownerContext = page.context()
   try {
@@ -59,7 +49,16 @@ test("Given an owner names an editor successor, when the editor claims successio
     await page.close()
     await successorDialog.getByRole("button", { name: "Claim ownership" }).click()
     await expect(successor.getByLabel("Workspace role: owner")).toBeVisible({ timeout: 15_000 })
-    expect(await successor.evaluate(() => sessionStorage.getItem("succession-control-graph-worker"))).toBe("used")
+    await expect.poll(() => successor.evaluate(async () => {
+      const { useTincanban } = await import("/src/state.ts")
+      const { readWorkspaceEngineCheckpoint } = await import("/src/storageJournal.ts")
+      const { evaluateWorkspaceInWorker } = await import("/src/runtime/workspaceEngineWorkerClient.ts")
+      const checkpoint = await readWorkspaceEngineCheckpoint(useTincanban().activeWorkspace.id)
+      if (!checkpoint) return 0
+      const result = JSON.parse(await evaluateWorkspaceInWorker(checkpoint.configuration, "null", checkpoint.bytes,
+        JSON.stringify({ type: "inspectAuthority" }), Date.now()))
+      return result.authority?.successionClaims?.length ?? 0
+    })).toBe(1)
     const returningOwner = await ownerContext.newPage()
     await returningOwner.goto("/")
     await expect(returningOwner.getByLabel("Workspace role: editor")).toBeVisible({ timeout: 40_000 })

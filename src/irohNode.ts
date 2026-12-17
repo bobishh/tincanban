@@ -1,11 +1,10 @@
 import type { IrohNode, IrohBrowserNodeOptions } from "./iroh"
-import type { GossipStateMachine } from "@meta-uber/mesh-replication"
 import type { IrohConnection } from "@meta-uber/mesh-transport"
 import { browserRelayUrls } from "./browserRelaySettings"
-import { diagnoseStartupStep } from "./sync/startupDiagnostics"
+import { diagnoseStartupStep } from "./diagnostics/startupDiagnostics"
 
 export async function startIrohBrowserNode(secret?: Uint8Array, options: IrohBrowserNodeOptions = {}): Promise<IrohNode> {
-  const { default: transportInit, BrowserNode, WasmGossipEngine, setBrowserTransportDebugLogging } =
+  const { default: transportInit, BrowserNode, setBrowserTransportDebugLogging } =
     await diagnoseStartupStep("transport-module", () => import("@meta-uber/mesh-transport/transport-wasm"))
   const detail = { bytes: 0 }
   await diagnoseStartupStep("transport-wasm", async () => {
@@ -19,7 +18,6 @@ export async function startIrohBrowserNode(secret?: Uint8Array, options: IrohBro
   const dialRelay: IrohNode["dialRelay"] = endpoint => node.dialRelay(endpoint)
   return {
     endpointId: node.endpointId,
-    createGossipEngine: () => new WasmGossipEngine(node.endpointId) as GossipStateMachine,
     dial: relays ? dial : limitUnresolvedDials(dial),
     dialWebRtc: endpoint => node.dialWebRtc(endpoint),
     dialRelay: relays ? dialRelay : limitUnresolvedDials(dialRelay),

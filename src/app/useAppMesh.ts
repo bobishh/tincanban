@@ -1,10 +1,10 @@
 import { computed, onScopeDispose, ref, watch, type Ref } from "vue"
-import type { WorkspaceParticipant } from "../sync/workspaceParticipants"
-import { replicationPresence, replicationSummary } from "../sync/replicationHealth"
+import type { WorkspaceParticipant } from "./peer/workspaceParticipants"
+import { replicationPresence, replicationSummary } from "./rusty/replicationHealth"
 import type { BlindReplicationController } from "./blindReplication"
 import type { WorkspaceRole } from "../domain/permissions"
 import { describeUserAgent } from "../ui/deviceInfo"
-import type { useDeviceSync } from "../sync/useDeviceSync"
+import type { useDeviceSync } from "./peer/useDeviceSync"
 import type { useWorkspaceChat } from "../chat/useWorkspaceChat"
 
 type MeshContext = {
@@ -21,8 +21,7 @@ const presenceLabels = {
   connected: "Mesh connected", reconnecting: "Mesh reconnecting", offline: "Mesh offline", empty: "Mesh empty",
 } as const
 
-export function useAppMesh(context: MeshContext) {
-  const { activeWorkspace, chat, currentRole, currentWorkspaceOwnerId, sync, blindReplication } = context
+function useMeshPresence({ activeWorkspace, sync, blindReplication }: MeshContext) {
   const activeMeshPeers = computed(() => sync.meshPeers.value.filter(peer =>
     peer.workspaceId === activeWorkspace.id && peer.deviceId !== sync.localDeviceId.value && !peer.revokedAt,
   ))
@@ -60,25 +59,38 @@ export function useAppMesh(context: MeshContext) {
     if (devicePresence.value === "connected") return `Devices connected · ${rusty}`
     return meshPresence.value === "connected" ? `Connected via Rusty · ${rusty}` : rusty
   })
-  const activeMeshRetryAt = computed(() => sync.meshRetryAt.value[activeWorkspace.id])
   const onlineWorkspaceDevices = computed(() => {
     const ids = new Set(sync.meshPeers.value.filter(peer => peer.workspaceId === activeWorkspace.id && !peer.revokedAt && peer.online)
       .map(peer => peer.deviceId))
     if (sync.localDeviceId.value) ids.add(sync.localDeviceId.value)
     return Math.max(1, ids.size)
   })
+  return { devicePresence, meshPresence, meshPresenceLabel, onlineWorkspaceDevices }
+}
+
+export function useAppMesh(context: MeshContext) {
+  const { activeWorkspace, chat, currentRole, currentWorkspaceOwnerId, sync } = context
+  const { devicePresence, meshPresence, meshPresenceLabel, onlineWorkspaceDevices } = useMeshPresence(context)
   const participants = ref<WorkspaceParticipant[]>([])
+  const admittedDevices = ref<Array<{ person: string; device: string }>>([])
   let participantWorkspace = ""
   let participantRead = 0
   async function refreshParticipants() {
     const workspaceId = activeWorkspace.id
     const read = ++participantRead
-    if (participantWorkspace !== workspaceId) { participants.value = []; participantWorkspace = workspaceId }
+    if (participantWorkspace !== workspaceId) { participants.value = []; admittedDevices.value = []; participantWorkspace = workspaceId }
     if (!sync.isOpen.value) return
     try {
-      const { readWorkspaceParticipants } = await import("../sync/workspaceParticipants")
+      const { readWorkspaceParticipants } = await import("./peer/workspaceParticipants")
       const people = await readWorkspaceParticipants(workspaceId)
-      if (read === participantRead && activeWorkspace.id === workspaceId) participants.value = people
+      const devices = currentRole.value === "owner" && typeof sync.admittedDevices === "function"
+        ? (await Promise.all(people.filter(person => person.role !== "owner")
+          .map(person => sync.admittedDevices(workspaceId, person.personId).catch(() => [])))).flat()
+        : []
+      if (read === participantRead && activeWorkspace.id === workspaceId) {
+        participants.value = people
+        admittedDevices.value = devices
+      }
     } catch { /* Presence cannot confer membership when durable access is unavailable. */ }
   }
   watch([() => activeWorkspace.id, sync.isOpen,
@@ -88,13 +100,21 @@ export function useAppMesh(context: MeshContext) {
   onScopeDispose(() => { participantRead++ })
   const revokingPeer = ref("")
   const peerAccessError = ref("")
+  const accessStatus = ref<{ workspaceId: string; personId: string; pending: boolean }>()
+  const peerAccessStatus = computed(() => {
+    const status = accessStatus.value
+    if (!status || status.workspaceId !== activeWorkspace.id) return ""
+    const name = chat.members.value.find(member => member.personId === status.personId)?.name ?? status.personId.slice(0, 12)
+    return status.pending ? `Access issued to ${name}. Delivery is pending for their devices.` : `Access delivered to ${name}'s devices.`
+  })
   const meshMembers = computed(() => {
     const peers = sync.meshPeers.value.filter(peer => peer.workspaceId === activeWorkspace.id && !peer.revokedAt)
     const selfId = chat.personId.value
     const personIds = new Set([...peers.map(peer => peer.personId), ...participants.value.map(person => person.personId)])
     if (selfId) personIds.add(selfId)
     return [...personIds].map(personId => createMeshMember(personId, peers, selfId, sync, chat, currentWorkspaceOwnerId.value, currentRole.value,
-      devicePresence.value === "reconnecting", participants.value.find(person => person.personId === personId)?.role ?? "visitor"))
+      devicePresence.value === "reconnecting", participants.value.find(person => person.personId === personId)?.role ?? "visitor",
+      admittedDevices.value.filter(device => device.person === personId).map(device => device.device)))
       .sort((a, b) => Number(b.self) - Number(a.self) || Number(b.role === "owner") - Number(a.role === "owner") || a.name.localeCompare(b.name))
   })
   const activeSuccession = computed(() => sync.meshSuccession.value.find(item => item.workspaceId === activeWorkspace.id))
@@ -117,14 +137,28 @@ export function useAppMesh(context: MeshContext) {
     try { await action() }
     catch (error) { peerAccessError.value = error instanceof Error ? error.message : message }
   }
-  const renewWorkspacePeerAccess = (personId: string) => meshAction(() => sync.renewPeerAccess(personId), "Could not refresh member access")()
-  const promoteWorkspacePeer = (personId: string) => meshAction(() => sync.promotePeer(personId), "Could not promote member")()
+  async function updateWorkspacePeerAccess(personId: string, promote: boolean) {
+    const workspaceId = activeWorkspace.id
+    peerAccessError.value = ""
+    accessStatus.value = undefined
+    try {
+      const result = await (promote ? sync.promotePeer(personId) : sync.renewPeerAccess(personId))
+      if (activeWorkspace.id === workspaceId) {
+        accessStatus.value = { workspaceId, personId, pending: result.pending }
+        await refreshParticipants()
+      }
+    } catch (error) {
+      if (activeWorkspace.id === workspaceId) peerAccessError.value = error instanceof Error ? error.message : "Could not update member access"
+    }
+  }
+  const renewWorkspacePeerAccess = (personId: string) => updateWorkspacePeerAccess(personId, false)
+  const promoteWorkspacePeer = (personId: string) => updateWorkspacePeerAccess(personId, true)
   async function leaveWorkspaceMesh(keepCopy = true) {
     if (leavingMesh.value) return
     leavingMesh.value = true
     peerAccessError.value = ""
     const workspaceId = activeWorkspace.id
-    try { await sync.leaveMesh()
+    try { await sync.leaveMesh(keepCopy)
       if (!keepCopy) { await context.removeWorkspaceCopy(workspaceId); await sync.dismiss() }
     } catch (error) { peerAccessError.value = error instanceof Error ? error.message : "Could not leave mesh" }
     finally { leavingMesh.value = false }
@@ -140,10 +174,10 @@ export function useAppMesh(context: MeshContext) {
     catch (error) { peerAccessError.value = error instanceof Error ? error.message : "Could not revoke access" }
     finally { revokingPeer.value = "" }
   }
-  return { renewWorkspacePeerAccess, promoteWorkspacePeer, devicePresence, meshPresence, meshPresenceLabel, activeMeshRetryAt, onlineWorkspaceDevices, revokingPeer, peerAccessError, meshMembers, activeSuccession, canClaimSuccession, transferringOwnership, leavingMesh, transferWorkspaceOwnership, leaveWorkspaceMesh, setWorkspaceSuccessor, voteForWorkspaceSuccessor, claimWorkspaceSuccession, revokeWorkspacePeer }
+  return { renewWorkspacePeerAccess, promoteWorkspacePeer, devicePresence, meshPresence, meshPresenceLabel, onlineWorkspaceDevices, revokingPeer, peerAccessError, peerAccessStatus, meshMembers, activeSuccession, canClaimSuccession, transferringOwnership, leavingMesh, transferWorkspaceOwnership, leaveWorkspaceMesh, setWorkspaceSuccessor, voteForWorkspaceSuccessor, claimWorkspaceSuccession, revokeWorkspacePeer }
 }
 
-function createMeshMember(personId: string, peers: ReturnType<typeof useDeviceSync>["meshPeers"]["value"], selfId: string, sync: ReturnType<typeof useDeviceSync>, chat: ReturnType<typeof useWorkspaceChat>, ownerId: string, currentRole: WorkspaceRole, reconnecting: boolean, retainedRole: "owner" | "editor" | "visitor") {
+function createMeshMember(personId: string, peers: ReturnType<typeof useDeviceSync>["meshPeers"]["value"], selfId: string, sync: ReturnType<typeof useDeviceSync>, chat: ReturnType<typeof useWorkspaceChat>, ownerId: string, currentRole: WorkspaceRole, reconnecting: boolean, retainedRole: "owner" | "editor" | "visitor", admittedDevices: string[]) {
   const devices = peers.filter(peer => peer.personId === personId)
   const self = personId === selfId
   const pendingRemote = reconnecting && !self
@@ -155,9 +189,18 @@ function createMeshMember(personId: string, peers: ReturnType<typeof useDeviceSy
     userAgent: peer.userAgent || (self && peer.deviceId === sync.localDeviceId.value ? localUserAgent : undefined),
     description: describeUserAgent(peer.userAgent || (self && peer.deviceId === sync.localDeviceId.value ? localUserAgent : undefined)),
   }))
+  for (const deviceId of new Set(admittedDevices)) if (!deviceList.some(device => device.deviceId === deviceId)) {
+    deviceList.push({ deviceId, name: `Device ${deviceId.slice(0, 6)}`, online: false, reconnecting: false,
+      lastSeen: "", userAgent: undefined, description: describeUserAgent(undefined) })
+  }
   if (self && sync.localDeviceId.value && !deviceList.some(device => device.deviceId === sync.localDeviceId.value)) deviceList.push({ deviceId: sync.localDeviceId.value, name: "This device", online: true, reconnecting: false, lastSeen: "", userAgent: localUserAgent, description: describeUserAgent(localUserAgent) })
   const peerRole = devices[0]?.role ?? retainedRole
-  return { personId, name: self ? chat.displayName.value || "You" : chat.members.value.find(member => member.personId === personId)?.name ?? `Participant · ${personId.slice(0, 6)}`, role: self ? currentRole : personId === ownerId ? "owner" as const : peerRole === "owner" ? "editor" as const : peerRole, online: deviceList.some(device => device.online), reconnecting: awaitingRemote(pendingRemote, deviceList.some(device => device.online)), onlineDevices: deviceList.filter(device => device.online).length, devices: deviceList.length, deviceList, self }
+  const name = participantName(personId, self, chat)
+  return { personId, name, role: self ? currentRole : personId === ownerId ? "owner" as const : peerRole === "owner" ? "editor" as const : peerRole, online: deviceList.some(device => device.online), reconnecting: awaitingRemote(pendingRemote, deviceList.some(device => device.online)), onlineDevices: deviceList.filter(device => device.online).length, devices: deviceList.length, deviceList, self }
 }
 
 function awaitingRemote(pendingRemote: boolean, online: boolean): boolean { return pendingRemote && !online }
+
+function participantName(personId: string, self: boolean, chat: ReturnType<typeof useWorkspaceChat>) {
+  return self ? chat.displayName.value || "You" : chat.members.value.find(member => member.personId === personId)?.name ?? `Participant · ${personId.slice(0, 6)}`
+}

@@ -174,8 +174,9 @@ describe("Transaction wrapper, commands, and publication queue (Requirement 1.6)
     expect(metadata).toMatchObject({ sourceChangeHash: "quarantined-source-hash", authorityGrantHash: "grant-envelope-hash" })
   })
 
-  it("records column-status changes as activity, but does not reset activity when reordering", async () => {
-    vi.useFakeTimers()
+  it("records column-status changes as activity, but does not reset activity when reordering", async ({ onTestFinished }) => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    onTestFinished(() => { vi.useRealTimers() })
     vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"))
     const blankDoc = Automerge.from<WorkspaceDocumentV2>(createWorkspaceDoc("aging", "Aging", profile.identity.personId, "blank"))
     const queue = createCommandQueue(blankDoc, profile)
@@ -192,8 +193,6 @@ describe("Transaction wrapper, commands, and publication queue (Requirement 1.6)
 
     await queue.transact({ kind: "moveEntity", entityId: itemId, parentId: columns[1].id, beforeId: null })
     expect((queue.getDocument().entities[itemId] as Item).lastActivityAt).toBe("2026-01-02T00:00:00.000Z")
-
-    vi.useRealTimers()
   })
 
   it("preserves independent offline title and value edits when merged", async () => {

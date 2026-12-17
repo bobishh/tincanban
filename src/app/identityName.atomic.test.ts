@@ -5,7 +5,7 @@ import { deleteLocal, readLocal } from "../localDb"
 import * as localDb from "../localDb"
 import { defaultStorage } from "../storage"
 import { saveIdentityName } from "./identityName"
-import { subscribeIdentityDevicePreferences } from "../sync/identityDevicePreferenceEvents"
+import { subscribeIdentityDevicePreferences } from "./identity/identityDevicePreferenceEvents"
 
 const rootsKey = "tincanban.v1.personal_roots"
 const profileKey = "tincanban.local_profile.v1"

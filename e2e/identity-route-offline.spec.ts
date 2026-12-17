@@ -4,11 +4,11 @@ import { createJobSearchWorkspace } from "./support/workspaces"
 test("Given a loaded Identity route catalog, when the device goes offline before its first export, then signed route data can still round-trip locally", async ({ page, context }) => {
   await page.goto("/")
   await expect(page.getByRole("button", { name: "Open workspaces" })).toBeEnabled()
-  await page.evaluate(async () => (await import("/src/sync/identityWorkspaceRouteWorkerClient.ts")).warmIdentityWorkspaceRoutes())
+  await page.evaluate(async () => (await import("/src/app/identity/identityWorkspaceRouteRecovery.ts")).warmIdentityWorkspaceRoutes())
   await context.setOffline(true)
   const routes = await page.evaluate(async () => {
     const { identityWorkspaceRouteRecoveryComponent, readIdentityWorkspaceRouteRecoveryComponent } =
-      await import("/src/sync/identityWorkspaceRouteRecovery.ts")
+      await import("/src/app/identity/identityWorkspaceRouteRecovery.ts")
     const { bootstrapIdentity } = await import("/src/domain/identity.ts")
     const owner = await bootstrapIdentity()
     const value = { personId: owner.identity.personId, envelopes: [{ version: 1 as const, workspaceId: "offline-board",
@@ -24,7 +24,7 @@ test("Given a loaded Identity route catalog, when the device goes offline before
 test("Given the Identity route worker is loading, when Rejected opens and closes, then the board responds before the worker is ready", async ({ page, context }) => {
   const requested = Promise.withResolvers<void>()
   const allowWorker = Promise.withResolvers<void>()
-  await context.route(/\/identityWorkspaceRouteWorker\.ts(?:\?|$)/, async route => {
+  await context.route(/\/identityWorkspaceRouteCatalog\.ts(?:\?|$)/, async route => {
     requested.resolve()
     await allowWorker.promise
     await route.continue()
@@ -42,5 +42,5 @@ test("Given the Identity route worker is loading, when Rejected opens and closes
   } finally {
     allowWorker.resolve()
   }
-  await page.evaluate(async () => (await import("/src/sync/identityWorkspaceRouteWorkerClient.ts")).warmIdentityWorkspaceRoutes())
+  await page.evaluate(async () => (await import("/src/app/identity/identityWorkspaceRouteRecovery.ts")).warmIdentityWorkspaceRoutes())
 })

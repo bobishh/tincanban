@@ -88,7 +88,7 @@ test("Given a restored board with an offline participant and a saved browser, wh
   await page.evaluate(async () => {
     const { useTincanban } = await import("/src/state.ts")
     const { createRecoverableIdentity } = await import("/vendor/meta-mesh/packages/mesh-identity/src/index.ts")
-    const { createWorkspaceGrant } = await import("/src/sync/meshRecords.ts")
+    const { createWorkspaceGrant } = await import("/src/app/peer/meshRecords.ts")
     const { certHashDefault, createDelegatedCertificate, defaultProofStore } = await import("/src/domain/proofs.ts")
     const { signEnvelope } = await import("/src/domain/identity.ts")
     const { registerDeviceInRoot } = await import("/src/domain/personalRoot.ts")

@@ -79,19 +79,19 @@ test("Given one owner cache, when tabs add and remove keepers concurrently, then
   const added = `keeper-${crypto.randomUUID()}`
 
   await Promise.all([
-    page.evaluate(async args => (await import("/src/sync/ownerKeeper.ts")).saveOwnerKeeper(args.owner,
+    page.evaluate(async args => (await import("/src/app/keeper/ownerKeeper.ts")).saveOwnerKeeper(args.owner,
       { personId: args.person, role: "editor" }), { owner, person: first }),
-    second.evaluate(async args => (await import("/src/sync/ownerKeeper.ts")).saveOwnerKeeper(args.owner,
+    second.evaluate(async args => (await import("/src/app/keeper/ownerKeeper.ts")).saveOwnerKeeper(args.owner,
       { personId: args.person, role: "visitor" }), { owner, person: retained }),
   ])
   await Promise.all([
-    page.evaluate(async args => (await import("/src/sync/ownerKeeper.ts")).removeOwnerKeeper(args.owner, args.person),
+    page.evaluate(async args => (await import("/src/app/keeper/ownerKeeper.ts")).removeOwnerKeeper(args.owner, args.person),
       { owner, person: first }),
-    second.evaluate(async args => (await import("/src/sync/ownerKeeper.ts")).saveOwnerKeeper(args.owner,
+    second.evaluate(async args => (await import("/src/app/keeper/ownerKeeper.ts")).saveOwnerKeeper(args.owner,
       { personId: args.person, role: "editor" }), { owner, person: added }),
   ])
 
-  const keepers = await second.evaluate(async id => (await import("/src/sync/ownerKeeper.ts")).ownerKeepers(id), owner)
+  const keepers = await second.evaluate(async id => (await import("/src/app/keeper/ownerKeeper.ts")).ownerKeepers(id), owner)
   expect(keepers).toEqual([
     { personId: retained, role: "visitor" },
     { personId: added, role: "editor" },

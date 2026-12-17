@@ -8,15 +8,10 @@ import tempfile
 
 
 APP_ROOT = Path(__file__).resolve().parents[1]
-TEST_FILE = "src/sync/workspaceSet.test.ts"
-SOURCE_FILE = "src/sync/workspaceSetLive.ts"
-TARGET = """        const task = handleLiveWorkspaceStream(stream, incomingContext)
-        frameHandlers.add(task)
-"""
-MUTANT = """        const task = handleLiveWorkspaceStream(stream, incomingContext)
-        await Promise.race([task])
-        frameHandlers.add(task)
-"""
+TEST_FILE = "src/app/peer/workspacePeerListener.test.ts"
+SOURCE_FILE = "src/app/peer/workspacePeerListener.ts"
+TARGET = "      void (async () => {"
+MUTANT = "      await (async () => {"
 
 
 def run_vitest(root: Path, tool_root: Path) -> subprocess.CompletedProcess[str]:
@@ -56,7 +51,7 @@ def main() -> None:
         )
     print("Tincanban receive contract passed", flush=True)
 
-    with tempfile.TemporaryDirectory(prefix="match-receive-mutant-") as directory:
+    with tempfile.TemporaryDirectory(prefix="tincanban-receive-mutant-") as directory:
         root = Path(directory)
         prepare_copy(match_root, root)
         source = root / SOURCE_FILE
@@ -70,7 +65,7 @@ def main() -> None:
                 "serialized receive mutation was not caught by the Tincanban contract:\n"
                 + mutant.stdout
             )
-        print("Tincanban mutation caught: heartbeat waits behind blocked persistence", flush=True)
+        print("Tincanban mutation caught: second connection waits behind blocked persistence", flush=True)
 
 
 if __name__ == "__main__":

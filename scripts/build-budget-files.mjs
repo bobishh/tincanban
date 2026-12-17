@@ -1,5 +1,5 @@
 const roots = {
-  private: ["src/App.vue", "src/sync/startupDiagnostics.ts"],
+  private: ["src/App.vue", "src/diagnostics/startupDiagnostics.ts"],
   public: ["src/public/PublicBoardApp.vue"],
 }
 

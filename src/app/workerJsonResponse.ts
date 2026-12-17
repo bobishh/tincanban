@@ -1,5 +1,5 @@
-import { withRecoveryCheckpoint } from "../sync/recoveryDiagnostics"
-import { record, traceDiagnosticOperation } from "../sync/telemetry"
+import { withRecoveryCheckpoint } from "../diagnostics/recoveryDiagnostics"
+import { record, traceDiagnosticOperation } from "../diagnostics/telemetry"
 
 type RequestTrace = { action: string; detail: Record<string, string | number> }
 export const automationActivationResponseTimeoutMs = 130_000

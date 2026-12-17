@@ -5,9 +5,9 @@ import type { AutomationMembershipGrant, StandingAutomationWorkspaceGrant } from
 import type { LocalProfile } from "../domain/identity"
 import { canonicalizeJson } from "../domain/identityCrypto"
 import { signWithContext } from "../domain/signingContext"
-import { ensureRustyIdentityAuthorityPublished, readRustyOwnerWorkspaceScopeAuthority } from "../sync/rustyIdentityTransport"
-import { fetchBlind } from "../sync/rustyHttp"
-import { workspaceOwnerSigningContext } from "../sync/workspaceOwnerSigning"
+import { ensureRustyIdentityAuthorityPublished, readRustyOwnerWorkspaceScopeAuthority } from "./rusty/rustyIdentityTransport"
+import { fetchBlind } from "./rusty/rustyHttp"
+import { workspaceOwnerSigningContext } from "./peer/workspaceOwnerSigning"
 import type { BlindReplicaConfig } from "./blindReplication"
 import type { AutomationWorkerIdentity } from "./automation"
 

@@ -8,7 +8,7 @@ import { defaultStorage } from "../storage"
 import * as local from "../localDb"
 import { saveIdentityName } from "./identityName"
 import { saveIdentityPhoto } from "./identityPhoto"
-import { subscribeIdentityDevicePreferences } from "../sync/identityDevicePreferenceEvents"
+import { subscribeIdentityDevicePreferences } from "./identity/identityDevicePreferenceEvents"
 
 const rootKey = "tincanban.v1.personal_roots", profileKey = "tincanban.local_profile.v1"
 beforeEach(resetIdentityStorageForTest)

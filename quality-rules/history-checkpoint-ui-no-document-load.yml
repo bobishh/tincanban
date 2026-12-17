@@ -3,8 +3,7 @@ language: TypeScript
 severity: error
 message: Checkpoint orchestration must not open whole Automerge documents on the browser main thread.
 files:
-  - '**/src/sync/historyCheckpointSource.ts'
-  - '**/src/sync/blindCheckpointAdmission.ts'
+  - '**/src/recovery/historyCheckpointSource.ts'
 rule:
   any:
     - kind: string

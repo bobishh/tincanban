@@ -5,7 +5,7 @@ vi.mock("./store", () => ({ chatStore: { load: mocks.load, loadProfiles: async (
 vi.mock("../domain/identity", async importOriginal => ({ ...await importOriginal<typeof IdentityModule>(),
   bootstrapIdentity: async () => ({ identity: { personId: "person", publicKey: "public", displayName: "Person" }, device: { deviceId: "device" }, certificate: { signature: "certificate", payload: { deviceId: "device" } } }) }))
 vi.mock("../domain/proofs", () => ({ defaultProofStore: { listCertificates: async () => [], listGrants: async () => [] } }))
-vi.mock("../sync/peerStore", () => ({ peerStore: { listPeers: mocks.peers, getWorkspaceCredential: async () => null, getWorkspaceAuthority: async () => null } }))
+vi.mock("../app/peer/peerStore", () => ({ peerStore: { listPeers: mocks.peers, getWorkspaceCredential: async () => null, getWorkspaceAuthority: async () => null } }))
 vi.mock("./records", () => ({ verifyChatRecord: async (value: unknown) => value }))
 vi.mock("./signing", () => ({ createSignedChatRecord: async (workspaceId: string, kind: string, text: string,
   access: { readScope: (workspaceId: string) => Promise<string> }, revision: number, context?: unknown) =>

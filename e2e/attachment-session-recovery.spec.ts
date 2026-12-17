@@ -1,5 +1,6 @@
 import { openSettingsFromSync } from "./support/settingsNavigation"
 import { chooseAttachment } from "./support/attachmentPicker"
+import { checkpointReads, traceCheckpointReads } from "./support/checkpointReads"
 import { newRelayContext, relayTest as test } from "./support/irohRelay"
 import { readFile } from "node:fs/promises"
 import { expect, type Page } from "./support/coverage"
@@ -143,12 +144,15 @@ test("Given a multi-chunk attachment transfer loses its stream, when the recipie
   const guestContext = await newRelayContext(browser, { acceptDownloads: true })
   await guestContext.route("**/api/sync-signal**", route => route.fulfill({ status: 404 }))
   const guest = await guestContext.newPage()
+  await traceCheckpointReads(guest)
   await guest.route("**/mesh-workspace/src/browserRuntime.ts*", async route => {
     const response = await route.fetch()
     const source = await response.text()
+    const rangeReader = source.indexOf("async *readPeerBlobRange")
     const opening = /\bstream = await connection\.openStream\(\);?/
-    if (!opening.test(source)) throw new Error("Workspace runtime has no attachment stream to instrument")
-    const instrumented = source.replace(opening, match => `${match}
+    const reader = source.slice(rangeReader)
+    if (rangeReader < 0 || !opening.test(reader)) throw new Error("Workspace runtime has no attachment stream to instrument")
+    const instrumented = source.slice(0, rangeReader) + reader.replace(opening, match => `${match}
       {
         const gate = window.__TINCANBAN_ATTACHMENT_RECOVERY_GATE__
         if (gate?.armed && descriptor.name === "${attachmentName}") {
@@ -179,7 +183,18 @@ test("Given a multi-chunk attachment transfer loses its stream, when the recipie
             }
           }
         }
-      }`)
+      }`).replace(/catch \(error\) \{\s*await ensureCallerCurrent\(\);?/, `catch (error) {
+        const gate = window.__TINCANBAN_ATTACHMENT_RECOVERY_GATE__
+        if (gate?.armed && descriptor.name === "${attachmentName}") {
+          (gate.failures ??= []).push({ name: "transfer", message: String(error) })
+        }
+        try { await ensureCallerCurrent() }
+        catch (cause) {
+          if (gate?.armed && descriptor.name === "${attachmentName}") {
+            (gate.failures ??= []).push({ name: "authority", message: String(cause) })
+          }
+          throw cause
+        }`)
     await route.fulfill({ response, body: instrumented })
   })
 
@@ -189,6 +204,7 @@ test("Given a multi-chunk attachment transfer loses its stream, when the recipie
     await guest.getByRole("dialog", { name: "Item overview" }).getByRole("tab", { name: "Materials", exact: true }).click()
     const remoteAttachment = guest.getByRole("group", { name: attachmentTitle })
     const expectedPreview = fileBytes.subarray(0, 32 * 1024).toString("utf8")
+    const before = await checkpointReads(guest)
     await guest.evaluate(() => {
       let release!: () => void
       const releaseResponse = new Promise<void>(resolve => { release = resolve })
@@ -226,7 +242,10 @@ test("Given a multi-chunk attachment transfer loses its stream, when the recipie
       gate.release()
     })
     await expect.poll(() => guest.evaluate(() => window.__TINCANBAN_ATTACHMENT_RECOVERY_GATE__?.resets)).toBeGreaterThan(0)
-    await expect.poll(() => guest.evaluate(() => window.__TINCANBAN_ATTACHMENT_RECOVERY_GATE__?.reconnected)).toBe(true)
+    await expect.poll(() => guest.evaluate(() => {
+      const gate = window.__TINCANBAN_ATTACHMENT_RECOVERY_GATE__
+      return gate?.reconnected ? true : gate?.failures ?? []
+    })).toBe(true)
     await expect(guest.getByLabel("Mesh connected")).toBeVisible({ timeout: 30_000 })
 
     try {
@@ -250,6 +269,7 @@ test("Given a multi-chunk attachment transfer loses its stream, when the recipie
     const downloadedPath = await download.path()
     expect(downloadedPath).toBeTruthy()
     expect(await readFile(downloadedPath!)).toEqual(fileBytes)
+    expect((await checkpointReads(guest)).replays).toEqual(before.replays)
     await expect(guest.getByRole("button", { name: "Open Attachment recovery — Engineer" })).toBeVisible()
     await expect(page.getByRole("button", { name: "Open Attachment recovery — Engineer" })).toBeVisible()
     await expect.poll(async () => guest.evaluate(async descriptorInput => {
@@ -319,7 +339,13 @@ test("Given an owner with two archived history generations, when adding my phone
 
     await expect(panel.locator(":scope > .rusty-connections").getByText("Synced", { exact: true })).toBeVisible({ timeout: 30_000 })
     await openSettingsFromSync(source, "Workspace")
-    // The local checkpoint completes while its optional storage copy waits.
+    // With a configured mirror, coverage must precede activation of the next baseline.
+    const readBaseline = () => source.evaluate(async () => {
+      const { useTincanban } = await import("/src/test/stateFixture.ts")
+      return (await import("/e2e/support/nativeDocument.ts")).readFixtureBaseline(useTincanban().activeWorkspace.id)
+    })
+    const firstBaseline = await readBaseline()
+    expect(firstBaseline).toBeTruthy()
     let releaseSync!: () => void
     const pendingSync = new Promise<void>(resolve => { releaseSync = resolve })
     let heldSync = false
@@ -334,7 +360,8 @@ test("Given an owner with two archived history generations, when adding my phone
     await maintenance.getByRole("button", { name: "Archive older history", exact: true }).click()
     try {
       await expect.poll(() => heldSync).toBe(true)
-      await expect(maintenance.getByRole("status").filter({ hasText: "Older history archived" })).toBeVisible()
+      await expect(maintenance.getByRole("button", { name: "Archiving history…" })).toBeDisabled()
+      expect(await readBaseline()).toBe(firstBaseline)
     } finally {
       releaseSync()
       await source.unroute(requests)
@@ -343,6 +370,9 @@ test("Given an owner with two archived history generations, when adding my phone
       .toBeVisible({ timeout: 60_000 })
     await expect(maintenance.getByRole("alert"), (await maintenance.getByRole("alert").allTextContents()).join(" ")).toHaveCount(0)
     await host.getByRole("button", { name: /^(Close|Dismiss)$/, exact: true }).click()
+    const nextBaseline = await readBaseline()
+    expect(nextBaseline).toBeTruthy()
+    expect(nextBaseline).not.toBe(firstBaseline)
     await source.getByRole("button", { name: "Sync", exact: true }).click()
     await host.getByRole("button", { name: "Add someone", exact: true }).click()
     await host.getByRole("button", { name: "Add my device", exact: true }).click()
@@ -395,6 +425,21 @@ test("Given an owner with two archived history generations, when adding my phone
     await phoneBackups.getByRole("checkbox", { name: "Replace an existing local copy of this workspace", exact: true }).check()
     await phoneBackups.getByRole("button", { name: "Restore recovered workspace", exact: true }).click()
     await expect(phoneBackups.getByText("Workspace recovery restored", { exact: true })).toBeVisible({ timeout: 60_000 })
+    await test.step("Keep the active peer baseline only in the checkpoint", async () => {
+      const restored = await phone.evaluate(async () => {
+        const { useTincanban } = await import("/src/test/stateFixture.ts")
+        const { openWorkspaceJournal, readWorkspaceEngineCheckpoint, requestResult, transactionDone } = await import("/src/storageJournal.ts")
+        const workspaceId = useTincanban().activeWorkspace.id
+        const baseline = await (await import("/e2e/support/nativeDocument.ts")).readFixtureBaseline(workspaceId)
+        const checkpoint = await readWorkspaceEngineCheckpoint(workspaceId)
+        const tx = (await openWorkspaceJournal()).transaction("receivedBaselines")
+        const done = transactionDone(tx)
+        const rows = await requestResult(tx.objectStore("receivedBaselines").index("workspaceId").getAll(workspaceId)) as Array<{ baselineId?: string }>
+        await done
+        return { baseline, hasCheckpoint: !!checkpoint, duplicates: rows.filter(row => row.baselineId === baseline).length }
+      })
+      expect(restored).toMatchObject({ baseline: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/), hasCheckpoint: true, duplicates: 0 })
+    })
     await phoneSettings.getByRole("button", { name: "Dismiss", exact: true }).click()
     await phone.getByRole("button", { name: "Open Enrolled history — Latest position", exact: true }).click()
     const phoneDetail = phone.getByRole("dialog", { name: "Item overview" })
@@ -433,7 +478,9 @@ test("Given a private board archived without a storage connection, when a new ed
     await editor.addInitScript(() => {
       const post = Worker.prototype.postMessage
       Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
-        if ((message as { kind?: string }).kind === "archived-history-list" && !sessionStorage.getItem("archive-reader-worker-interrupted")) {
+        const job = (message as { request?: { kind?: string; action?: string } }).request
+        if (job?.kind === "workspace-engine" && job.action && JSON.parse(job.action).type === "listArchivedEntityChanges" &&
+            !sessionStorage.getItem("archive-reader-worker-interrupted")) {
           sessionStorage.setItem("archive-reader-worker-interrupted", "yes")
           throw new Error("Archive reader worker interrupted")
         }
@@ -441,6 +488,20 @@ test("Given a private board archived without a storage connection, when a new ed
       }
     })
     const attachBackupProgress = await captureHistoryBackupProgress(editor, testInfo)
+    // Activation is now committed by the host after the worker returns its
+    // verified projection. Lose the response only after IndexedDB commits.
+    await page.route("**/src/runtime/workspaceHistoryCompaction.ts*", async route => {
+      const response = await route.fetch()
+      const source = await response.text()
+      const marker = "return activated;"
+      expect(source).toContain(marker)
+      await route.fulfill({ response, body: source.replace(marker, `
+        if (!sessionStorage.getItem("archive-response-lost")) {
+          sessionStorage.setItem("archive-response-lost", "yes")
+          throw new Error("Archive reply lost after commit")
+        }
+        ${marker}`) })
+    })
     await page.goto("/")
     await addLead(page, "Peer archive")
     await page.getByRole("button", { name: "Open Peer archive — Engineer", exact: true }).click()
@@ -455,12 +516,11 @@ test("Given a private board archived without a storage connection, when a new ed
     await page.evaluate(() => {
       const post = Worker.prototype.postMessage
       Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
-        const job = message as { kind?: string; storage?: MessagePort }
-        if (job?.kind === "archive" && job.storage instanceof MessagePort) {
+        const job = (message as { request?: { kind?: string; action?: string } }).request
+        if (job?.kind === "workspace-engine" && job.action && JSON.parse(job.action).type === "activateLocalArchive") {
           const attempts = Number(sessionStorage.getItem("history-archive-worker-attempts") ?? 0) + 1
           sessionStorage.setItem("history-archive-worker-attempts", String(attempts))
-          Worker.prototype.postMessage = post
-          throw new Error("Cannot start archive activation worker")
+          if (attempts === 1) throw new Error("Cannot start archive activation worker")
         }
         Reflect.apply(post, this, [message, ...args])
       }
@@ -468,40 +528,36 @@ test("Given a private board archived without a storage connection, when a new ed
     await maintenance.getByRole("button", { name: "Archive older history", exact: true }).click()
     await expect(maintenance.getByRole("alert")).toContainText("Cannot start archive activation worker")
     expect(await page.evaluate(async () => {
-      const { defaultStorage } = await import("/src/storage.ts")
       const { useTincanban } = await import("/src/test/stateFixture.ts")
-      return defaultStorage.readWorkspaceBaselineId(useTincanban().activeWorkspace.id)
+      return (await import("/e2e/support/nativeDocument.ts")).readFixtureBaseline(useTincanban().activeWorkspace.id)
     })).toBeNull()
     expect(await page.evaluate(() => sessionStorage.getItem("history-archive-worker-attempts"))).toBe("1")
+    await maintenance.getByRole("button", { name: "Archive older history", exact: true }).click()
+    await expect(maintenance.getByRole("alert")).toContainText("Archive reply lost after commit")
     await maintenance.getByRole("button", { name: "Archive older history", exact: true }).click()
     const success = maintenance.getByRole("status").filter({ hasText: "Older history archived" })
     await expect(success.or(maintenance.getByRole("alert"))).toBeVisible({ timeout: 45_000 })
     await expect(success).toBeVisible()
-    await test.step("Reopen the compact document without rechecking the native proof in the window", async () => {
-      const restored = await page.evaluate(async () => {
+    expect(await page.evaluate(() => sessionStorage.getItem("history-archive-worker-attempts"))).toBe("2")
+    await test.step("Reopen the workspace from its saved compact projection", async () => {
+      const readProjection = () => page.evaluate(async () => {
         const { useTincanban } = await import("/src/test/stateFixture.ts")
         const { defaultStorage } = await import("/src/storage.ts")
         const id = useTincanban().activeWorkspace.id
-        const baseline = await defaultStorage.readWorkspaceBaselineId(id)
-        defaultStorage.invalidateWorkspaceCache(id)
-        const storage = defaultStorage as unknown as { ensureReceivedHistory(): Promise<void> }
-        const original = storage.ensureReceivedHistory
-        storage.ensureReceivedHistory = async () => { throw new Error("Window opened the native received basis") }
-        try {
-          const { readFixtureWorkspace } = await import("/e2e/support/nativeDocument.ts")
-          const loaded = await readFixtureWorkspace(id)
-          if (!loaded) throw new Error("Missing compact workspace")
-          return { sameBaseline: await defaultStorage.readWorkspaceBaselineId(loaded.doc.id) === baseline && !!baseline, sameBoard: loaded.doc.id === id }
-        } finally { storage.ensureReceivedHistory = original }
+        return { id, baseline: await (await import("/e2e/support/nativeDocument.ts")).readFixtureBaseline(id),
+          projection: await defaultStorage.readAdmittedEditorState(id) }
       })
-      expect(restored).toEqual({ sameBaseline: true, sameBoard: true })
+      const saved = await readProjection()
+      expect(saved.baseline).toBeTruthy()
+      expect(saved.projection.current).toBe(true)
+      await page.reload()
+      await expect(page.getByRole("button", { name: "Open Peer archive — After archive", exact: true })).toBeVisible({ timeout: 30_000 })
+      expect(await readProjection()).toEqual(saved)
     })
-    await settings.getByRole("button", { name: /^(Dismiss|Close)$/, exact: true }).first().click()
 
     const activeBaseline = (tab: Page) => tab.evaluate(async () => {
       const { useTincanban } = await import("/src/test/stateFixture.ts")
-      const { defaultStorage } = await import("/src/storage.ts")
-      return defaultStorage.readWorkspaceBaselineId(useTincanban().activeWorkspace.id)
+      return (await import("/e2e/support/nativeDocument.ts")).readFixtureBaseline(useTincanban().activeWorkspace.id)
     })
     const baseline = await activeBaseline(page)
     expect(baseline).toBeTruthy()
@@ -595,7 +651,7 @@ test("Given a compacted shared board, when its editor removes it offline, then d
     const invite = owner.getByRole("dialog", { name: "Device sync" })
     await invite.getByRole("button", { name: "Add someone", exact: true }).click()
     await invite.getByRole("button", { name: "Generate link", exact: true }).click()
-    await editor.route("**/src/sync/workspaceRustyAccess.ts*", async route => {
+    await editor.route("**/src/app/rusty/workspaceRustyAccess.ts*", async route => {
       const response = await route.fetch()
       await route.fulfill({ response, body: `${await response.text()}\n;receiveBoardStorageAccess = async function() {}\n` })
     })
@@ -631,11 +687,19 @@ test("Given a compacted shared board, when its editor removes it offline, then d
   } catch (error) {
     {
       for (const [label, page] of [["owner", owner], ["editor", editor]] as const) {
-        const diagnostics = await page.evaluate(async () => ({
-          alerts: [...document.querySelectorAll('[role="alert"]')].map(element => element.textContent?.trim()),
-          trace: (await import("/src/sync/meshTrace.ts")).meshTraceSnapshot(),
-          pending: await (await import("/src/storageWorkspaceDeparture.ts")).listPendingWorkspaceDepartures(),
-        })).catch(error => ({ error: String(error) }))
+        const diagnostics = await page.evaluate(async id => {
+          const { readWorkspaceRevisionRecord } = await import("/src/storageJournal.ts")
+          const { evaluateWorkspaceCheckpointInWorker } = await import("/src/runtime/workspaceEnginePolicy.ts")
+          const row = await readWorkspaceRevisionRecord(id)
+          const checkpoint = row?.workspaceEngine
+          const departure = checkpoint && await evaluateWorkspaceCheckpointInWorker(checkpoint.configuration, null,
+            checkpoint.bytes, { type: "inspectDeparture" })
+          return {
+            alerts: [...document.querySelectorAll('[role="alert"]')].map(element => element.textContent?.trim()),
+            trace: (await import("/src/diagnostics/meshTrace.ts")).meshTraceSnapshot(),
+            departure: departure?.departure?.state, recoveryPending: row?.recoveryPending,
+          }
+        }, workspaceId).catch(error => ({ error: String(error) }))
         console.error(`${label}-departure`, JSON.stringify(diagnostics))
         await test.info().attach(`${label}-departure`, { body: JSON.stringify(diagnostics), contentType: "application/json" })
       }

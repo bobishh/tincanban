@@ -1,6 +1,6 @@
-export type { SyncStep } from "../sync/useDeviceSync";
+export type { SyncStep } from "./peer/useDeviceSync";
 
-export type { OwnerReconnectReview } from "../sync/deviceSyncState"
+export type { OwnerReconnectReview } from "./peer/deviceSyncState"
 
 export interface SuccessionView {
   successorPersonId: string | null

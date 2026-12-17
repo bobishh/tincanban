@@ -1,4 +1,6 @@
+import "./workspaceWorkerHost"
 import { readFileSync } from "node:fs"
+import "fake-indexeddb/auto"
 import { initializePolicyBrowserRuntime } from "./iroh"
 import { installPairingCodec } from "@meta-uber/mesh-pairing"
 import { installMeshRustRuntime } from "@meta-uber/mesh-replication/runtime"
@@ -8,17 +10,26 @@ import {
   WasmAutomergeDeviceSyncFlow,
   WasmMeshBatchDeliveryFlow,
   WasmDeviceRouteCatalog,
-  WasmMeshRuntimeState,
-  WasmGossipLifecycleState,
+  WasmRelayDialPolicy,
   WasmMeshLifecycleState,
-  WasmMeshSessionLifecycle,
-  WasmLiveWorkspaceSession,
-  WasmMeshScopeRuntime,
-  WasmMeshHandshakeFlow,
-  WasmMeshAuthenticatedSessions,
   WasmPairingCodec,
   WasmStateCore,
 } from "./vendor/browser-policy/tincanban_browser_policy.js"
+
+const locks = new Map<string, Promise<unknown>>()
+type TestLockCallback = (lock: { name: string; mode: "exclusive" } | null) => unknown
+Object.defineProperty(navigator, "locks", { configurable: true, value: {
+  async request(name: string, options: { ifAvailable?: boolean } | TestLockCallback, callback?: TestLockCallback) {
+    const operation = typeof options === "function" ? options : callback!
+    const pending = locks.get(name)
+    if (pending && typeof options !== "function" && options.ifAvailable) return operation(null)
+    const current = Promise.resolve(pending).catch(() => undefined).then(() => operation({ name, mode: "exclusive" }))
+    locks.set(name, current)
+    try { return await current }
+    finally { if (locks.get(name) === current) locks.delete(name) }
+  },
+} })
+
 const wasm = readFileSync(new URL("./vendor/browser-policy/tincanban_browser_policy_bg.wasm", import.meta.url))
 initSync({ module: wasm })
 
@@ -35,14 +46,8 @@ installMeshRustRuntime({
     WasmAutomergeDeviceSyncFlow.encodeResponse(batchId, ack, frame),
   createBatchDeliveryFlow: (targetDeviceId, routeInstanceIds, fallbackDelayMs, retryDelaysMs) =>
     new WasmMeshBatchDeliveryFlow(targetDeviceId, routeInstanceIds, fallbackDelayMs, retryDelaysMs),
-  createMeshRuntimeState: () => new WasmMeshRuntimeState(),
-  createGossipLifecycleState: topicPrefix => new WasmGossipLifecycleState(topicPrefix),
+  createRelayDialPolicy: () => new WasmRelayDialPolicy(),
   createMeshLifecycleState: () => new WasmMeshLifecycleState(),
-  createMeshSessionLifecycleState: stableAfterMs => new WasmMeshSessionLifecycle(stableAfterMs),
-  createLiveWorkspaceSession: (workspaceId, secret) => new WasmLiveWorkspaceSession(workspaceId, secret),
-  createMeshScopeRuntime: (workspaceId, secret) => new WasmMeshScopeRuntime(workspaceId, secret),
-  createMeshHandshakeFlow: direction => new WasmMeshHandshakeFlow(direction),
-  createMeshAuthenticatedSessions: () => new WasmMeshAuthenticatedSessions(),
 })
 
 installPairingCodec(new WasmPairingCodec())

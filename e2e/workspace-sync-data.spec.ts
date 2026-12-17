@@ -69,7 +69,7 @@ test("Given a workspace attachment, when another peer opens it, then verified by
     expect((await downloadStarted).suggestedFilename()).toBe("mesh-design.txt")
   } catch (error) {
     for (const [name, current] of [["host", page], ["guest", guest]] as const) {
-      const trace = await current.evaluate(async () => (await import("/src/sync/meshTrace.ts")).meshTraceSnapshot()).catch(() => [])
+      const trace = await current.evaluate(async () => (await import("/src/diagnostics/meshTrace.ts")).meshTraceSnapshot()).catch(() => [])
       await test.info().attach(`${name}-mesh-lifecycle`, { body: JSON.stringify(trace, null, 2), contentType: "application/json" })
     }
     throw error

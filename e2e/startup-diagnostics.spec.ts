@@ -1,5 +1,6 @@
 import { expect, test } from "./support/coverage"
 import type { Page } from "@playwright/test"
+import supported from "../release/readers.json" with { type: "json" }
 
 type Attribute = { key: string; value: Record<string, unknown> }
 type LogRecord = { body?: Record<string, unknown>; attributes?: Attribute[] }
@@ -14,15 +15,16 @@ test("Given a current tab, when an incompatible release is observed, then load t
     if (url.pathname.endsWith("/ReleaseUpgradeNotice.vue") && !url.searchParams.has("type")) noticeRequests.push(request.url())
   })
   await page.goto("/")
+  await page.evaluate(async () => (await import("/src/state.ts")).useTincanban().whenReady())
   await expect(page.getByRole("button", { name: "Open workspaces", exact: true })).toBeEnabled()
   await expect(page.getByRole("button", { name: "Reload to update" })).toHaveCount(0)
   expect(noticeRequests).toHaveLength(0)
-  await page.evaluate(async () => {
+  await page.evaluate(async minimumWriterVersion => {
     const { applyReleaseObservation } = await import("/src/release/runtimeRelease.ts")
     applyReleaseObservation({ kind: "tincanban-release-cohort", version: 1, cohortId: "a".repeat(64),
       components: { frontend: { sourceSha: "b".repeat(40), candidateId: "next-build", artifactSha256: "b".repeat(64) } },
-      contract: { minimumWriterVersion: 3, readers: { frontend: { identityDevice: 1, privateReplicas: 4, workspaceSnapshot: 1 } } } }, "a".repeat(40))
-  })
+      contract: { minimumWriterVersion, readers: { frontend: { identityDevice: 1, privateReplicas: 4, workspaceSnapshot: 1 } } } }, "a".repeat(40))
+  }, supported.writerVersions.frontend + 1)
   await expect(page.getByRole("status").filter({ hasText: "Update required." })).toBeVisible()
   await expect(page.getByRole("button", { name: "Reload to update" })).toBeEnabled()
   expect(noticeRequests).toHaveLength(1)
@@ -76,15 +78,8 @@ for (const authorityStale of [false, true]) test(`Given startup diagnostics and 
   })
   if (authorityStale) await page.evaluate(async () => {
     const app = (await import("/src/test/stateFixture.ts")).useTincanban()
-    const { openWorkspaceJournal, requestResult, transactionDone } = await import("/src/storageJournal.ts")
-    const db = await openWorkspaceJournal()
-    const transaction = db.transaction("revisions", "readwrite")
-    const revisions = transaction.objectStore("revisions")
-    const row = await requestResult(revisions.get(app.activeWorkspace.id))
-    if (!row?.workspaceEngine) throw new Error("Missing saved workspace engine")
-    row.workspaceEngine.authorityFingerprint = "previous-authority"
-    await requestResult(revisions.put(row))
-    await transactionDone(transaction)
+    const { staleFixtureWorkspaceAuthority } = await import("/e2e/support/nativeDocument.ts")
+    await staleFixtureWorkspaceAuthority(app.activeWorkspace.id)
   })
   const before = entries.length
   await page.reload()
@@ -92,10 +87,10 @@ for (const authorityStale of [false, true]) test(`Given startup diagnostics and 
   await expect(page.locator('[data-item-id="saved-startup-card"]')).toHaveText(/Saved startup card/)
   await expect.poll(() => entries.slice(before).some(item => event(item) === "startup.phase.completed" && attr(item, "startup.stage") === "start-sync")).toBe(true)
   await expect.poll(() => entries.slice(before).some(item => event(item) === "startup.phase.completed" && attr(item, "code.operation") === "access-ui-commit")).toBe(true)
-  for (const stage of ["entry", "policy-wasm", "admission-worker-init", "automerge-wasm", "identity-load", "initial-workspace-load", "workspace-preview", "history-reclassification", "reclassify-engine-authority", "workspace-projection", "personal-root-load", "start-sync", "access-active-workspace", "access-history-frontiers", "access-policy", "access-worker-wasm", "access-worker-decide", "access-current-owner", "access-ui-commit"]) {
+  for (const stage of ["entry", "policy-wasm", "admission-worker-init", "automerge-wasm", "identity-load", "initial-workspace-load", "initial-workspace-editor-projection-worker", "workspace-preview", "personal-root-load", "start-sync", "access-active-workspace", "access-history-frontiers", "access-policy", "access-worker-wasm", "access-worker-decide", "access-current-owner", "access-ui-commit"]) {
     await expect.poll(() => entries.slice(before).some(item => event(item) === "startup.phase.started" && attr(item, "code.operation") === stage), { message: `Missing checkpoint: ${stage}` }).toBe(true)
   }
-  expect(entries.slice(before).some(item => event(item) === "startup.phase.completed" && attr(item, "code.operation") === "reclassify-commit-engine-authority")).toBe(authorityStale)
+  expect(entries.slice(before).some(item => event(item) === "startup.phase.completed" && attr(item, "code.operation") === "refresh-workspace-authority")).toBe(authorityStale)
   expect(entries.slice(before).some(item => attr(item, "code.operation") === "access-serialize")).toBe(false)
   expect(Number(attr(entries.slice(before).find(item => event(item) === "startup.phase.completed" && attr(item, "code.operation") === "access-worker-wasm")!, "sync.bytes"))).toBeGreaterThan(0)
   expect(entries.slice(before).find(item => attr(item, "startup.stage") === "entry")).toBeTruthy()

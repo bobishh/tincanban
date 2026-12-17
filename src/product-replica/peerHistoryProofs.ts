@@ -2,11 +2,11 @@ import { sha256Base64Url } from "@meta-uber/mesh-identity"
 import { readArchiveIndex, type ArchiveIndexRoot, type ArchiveObjectReadBinding, type ArchiveObjectStore,
   type ArchiveTreeContext } from "@meta-uber/mesh-replication/history-archive"
 
-export type PeerHistoryPlaintextFetch = {
+type PeerHistoryPlaintextFetch = {
   ensureCurrent(): void | Promise<void>
   read(objectId: string, binding?: ArchiveObjectReadBinding): Promise<Uint8Array | undefined>
 }
-type PeerRoute = { workspaceId: string; historyEpoch: number; archive: { context: ArchiveTreeContext; root: ArchiveIndexRoot }; sourceHeads: string[] }
+type PeerRoute = { workspaceId: string; historyEpoch: number; archive: { context: ArchiveTreeContext; root: ArchiveIndexRoot; sourceGenesis?: string }; sourceHeads: string[] }
 const decoder = new TextDecoder("utf-8", { fatal: true })
 
 function parsePeerRoute(signedJson: Uint8Array): PeerRoute {
@@ -17,12 +17,18 @@ function parsePeerRoute(signedJson: Uint8Array): PeerRoute {
       !isRecord(payload.archive) || !isRecord(payload.archive.context) || !isRecord(payload.archive.root) || !Array.isArray(payload.sourceHeads)) {
     throw new Error("Peer history bootstrap routing is invalid")
   }
-  const context = payload.archive.context as unknown as ArchiveTreeContext
-  if (context.workspaceId !== payload.workspaceId || context.historyEpoch !== payload.historyEpoch || context.indexId !== "catalogue" ||
+  validatePeerRoute(payload as unknown as PeerRoute)
+  return payload as unknown as PeerRoute
+}
+
+function validatePeerRoute(payload: PeerRoute) {
+  const context = payload.archive.context
+  const root = payload.archive.sourceGenesis
+  if ((root !== undefined && (typeof root !== "string" || !/^[a-f0-9]{64}$/.test(root))) ||
+      context.workspaceId !== payload.workspaceId || context.historyEpoch !== payload.historyEpoch || context.indexId !== "catalogue" ||
       !payload.sourceHeads.every((hash: unknown) => typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash)) || payload.sourceHeads.length > 256) {
     throw new Error("Peer history bootstrap routing is invalid")
   }
-  return payload as unknown as PeerRoute
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -72,7 +78,9 @@ export async function readPeerHistoryProofs(signedJson: Uint8Array, fetch: PeerH
   ensureCurrent: () => void, maximumProofBytes = 64 * 1024 * 1024) {
   const route = parsePeerRoute(signedJson)
   const proofs = createProofStore(fetch, ensureCurrent, maximumProofBytes)
-  await readRequiredProofs(route.archive.context, route.archive.root, proofs.store, route.sourceHeads, proofs.guard)
+  const { context, root, sourceGenesis } = route.archive
+  const heads = sourceGenesis ? [...new Set([...route.sourceHeads, sourceGenesis])] : route.sourceHeads
+  await readRequiredProofs(context, root, proofs.store, heads, proofs.guard)
   await proofs.guard()
   return proofs
 }

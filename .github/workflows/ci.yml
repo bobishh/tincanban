@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 env:
-  RUSTY_REVISION: 312fc5c18102358f1f4d6928bbba401fc897415f
+  RUSTY_REVISION: 14b0155c86a86a1324d5b7ae66de82bbc4c9c20f
 
 jobs:
   browser-relay-fixture:
@@ -59,18 +59,15 @@ jobs:
       - run: npm run verify:meta-mesh
       - name: Verify Ubuntu mirror rewrite fixtures
         run: bash scripts/use-primary-ubuntu-mirror.test.sh
-      - name: Verify Match receive mutation contract
+      - name: Verify concurrent peer receive contract
         run: python3 scripts/check-receive-mutation.py
       - run: npm run verify:policy
       - run: npm run quality
       - name: Verify independent replica import boundaries
         if: ${{ !cancelled() }}
         run: npm run quality:replica
-      - run: npm run test:coverage -- --exclude src/sync/workspaceAdmissionScale.test.ts
+      - run: npm run test:coverage
         if: ${{ !cancelled() }}
-      - name: Verify admission from 200,000 saved revisions
-        if: ${{ !cancelled() }}
-        run: npm test -- src/sync/workspaceAdmissionScale.test.ts --maxWorkers=1
       - name: Verify frontend deployment adapter
         run: node --test workers/frontend/*.test.mjs
       - name: Install pinned frontend Wrangler for package regression
@@ -203,10 +200,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - group: durable
-            projects: durable-mesh
+          - group: workspace-peer
+            projects: workspace-peer
           - group: replication
-            projects: chat sync workspace-sync-data workspace-schema-migration scoped-sync scoped-enrollment
+            projects: chat sync workspace-sync-data scoped-sync scoped-enrollment
           - group: authority
             projects: scoped-delegated-owner member-access workspace-roles scoped-existing-board scoped-existing-identity succession-named succession-quorum
     steps:
@@ -299,14 +296,12 @@ jobs:
           cache-on-failure: true
           workspaces: |
             vendor/meta-mesh -> target
-            crates/tincanban-keeper -> target
+            . -> target
       - name: Use Ubuntu primary archive mirror for Chromium dependencies
         run: bash scripts/use-primary-ubuntu-mirror.sh
       - run: npx playwright install --with-deps chromium
       - uses: ./.github/actions/local-iroh-relay
-      - run: cargo build --locked --manifest-path vendor/meta-mesh/crates/meta-mesh-native/Cargo.toml --example browser_document_probe
-      - run: node scripts/with-test-iroh-relay.mjs npx playwright test --reporter=list --project=browser-native
-      - run: cargo build --locked --manifest-path crates/tincanban-keeper/Cargo.toml
+      - run: cargo build --locked -p tincanban-authority --features keeper --example mesh_keeper
       - run: node scripts/with-test-iroh-relay.mjs npx playwright test --reporter=list --project=keeper-join
       - uses: actions/upload-artifact@v6
         if: failure()
@@ -332,7 +327,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: vendor/meta-mesh -> target
-      - name: Check Tincanban admission and SDK conformance
+      - name: Check SDK conformance and admission from 200,000 saved revisions
         run: sh scripts/check-sdk-core.sh
 
   native-management:
@@ -352,9 +347,13 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
       - run: npm ci
+      - name: Install locked Worker dependencies for native archive activation
+        run: |
+          npm install --global pnpm@11.25.0
+          pnpm --dir workers/automation install --frozen-lockfile
       - run: npm run verify:meta-mesh
       - uses: dtolnay/rust-toolchain@stable
       - name: Move Rusty outside the application Cargo workspace

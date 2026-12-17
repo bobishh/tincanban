@@ -913,5 +913,9 @@ fn compare_extension_from_genesis(
     let extension = evaluate_received_extension(&base_document, base.decisions, input).unwrap();
     assert_eq!(extension.reused_changes, 1);
     assert_eq!(extension.evaluated_changes, full.decisions.len() - 1);
-    assert_eq!(extension.plan, full);
+    assert_eq!(extension.plan.decisions, full.decisions);
+    assert_eq!(extension.plan.verified_authorizations, full.verified_authorizations);
+    assert_eq!(extension.plan.authorized_document, full.authorized_document);
+    assert_eq!(extension.plan.history_pressure, full.history_pressure);
+    assert!(full.history_pressure.is_some());
 }

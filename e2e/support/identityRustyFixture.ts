@@ -9,9 +9,9 @@ export async function approveRustyForFixture(page: Page, origin: string): Promis
     const { createIdentityRustyServicePinOperation, readIdentityProfileState } =
       await import("/vendor/meta-mesh/packages/mesh-identity/src/index.ts")
     const { createIdentityAuthorityView } = await import("/vendor/meta-mesh/packages/mesh-identity/src/index.ts")
-    const { discoverBlindKeeper } = await import("/src/sync/blindClient.ts")
+    const { discoverBlindKeeper } = await import("/src/app/rusty/rustyHttp.ts")
     const { defaultProofStore } = await import("/src/domain/proofs.ts")
-    const { mergeIdentityAuthorityView, readIdentityAuthorityView } = await import("/src/sync/identityAuthorityStore.ts")
+    const { mergeIdentityAuthorityView, readIdentityAuthorityView } = await import("/src/app/identity/identityAuthorityStore.ts")
 
     const profile = await bootstrapIdentity()
     const root = await defaultStorage.loadPersonalRoot()
@@ -43,7 +43,7 @@ export async function approveRustyForFixture(page: Page, origin: string): Promis
 export async function readStoredBoardAccess(page: Page, workspaceId: string) {
   return page.evaluate(async id => {
     const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-    const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
+    const { getReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
     const profile = await bootstrapIdentity()
     const config = (await getReplicaConfigurations(profile.identity.personId)).find(value => value.workspaceId === id)
     const access = config?.boardAccess

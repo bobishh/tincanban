@@ -1,7 +1,7 @@
 import { registerWebMcpTools } from "./ui/webmcpTools";
 import type { ModelContext, ToolStore } from "./webmcpContract";
-import { meshTraceSnapshot } from "./sync/meshTrace";
-import { telemetryStatus } from "./sync/telemetry";
+import { meshTraceSnapshot } from "./diagnostics/meshTrace";
+import { telemetryStatus } from "./diagnostics/telemetry";
 
 export {
   type ModelContext,

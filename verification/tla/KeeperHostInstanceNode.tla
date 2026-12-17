@@ -20,7 +20,7 @@ StartInvitationHost ==
   /\ hostEndpointKey' = InitialHostKey
   /\ UNCHANGED <<adoptedEndpointKey, meshAdopted, reloaded>>
 
-AdoptWorkspaceIntoDurableMesh ==
+AdoptWorkspaceIntoEngine ==
   /\ hostRunning
   /\ ~meshAdopted
   /\ meshAdopted' = TRUE
@@ -35,7 +35,7 @@ ReloadInvitationHost ==
   /\ reloaded' = TRUE
   /\ UNCHANGED <<hostRunning, adoptedEndpointKey, meshAdopted>>
 
-Next == StartInvitationHost \/ AdoptWorkspaceIntoDurableMesh \/ ReloadInvitationHost
+Next == StartInvitationHost \/ AdoptWorkspaceIntoEngine \/ ReloadInvitationHost
   \/ UNCHANGED vars
 Spec == Init /\ [][Next]_vars
 

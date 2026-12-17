@@ -20,7 +20,6 @@ export type StateRuntime = {
   docVersion: Ref<number>;
   workspaceSelectionVersion: number;
   workspaceSelectionPending: number | null;
-  workspaceAdmissionChecks: Map<string, Promise<void>>;
   availableWorkspaces: Ref<WorkspaceSummary[]>;
   archivedWorkspaces: Ref<WorkspaceSummary[]>;
   causalReview: Ref<Array<{ hash: string; status: { type: "quarantined" | "pending"; reason: string };
@@ -53,7 +52,6 @@ export const stateRuntime: StateRuntime = {
   docVersion: ref(0),
   workspaceSelectionVersion: 0,
   workspaceSelectionPending: null,
-  workspaceAdmissionChecks: new Map(),
   availableWorkspaces: ref([]),
   archivedWorkspaces: ref([]),
   causalReview: ref([]),

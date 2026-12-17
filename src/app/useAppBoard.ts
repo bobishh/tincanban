@@ -11,8 +11,6 @@ import { boardCardPreview, configuredCardFields, narrativeFieldId } from "../dom
 import type { WorkspaceDocumentV2 } from "../domain/entitySchemas"
 import { orderItemsByPriority, projectItemPriority } from "../domain/priority"
 import { isInlineNarrativeNote, itemNarrative } from "../domain/narrative"
-import type { PeerHistoryRemoteRead } from "../sync/workspacePeerHistoryRecoverySources"
-import type { PeerHistoryBaselineDescriptor } from "../sync/workspaceSetHistory"
 import { useArchivedItemHistory } from "./useArchivedItemHistory"
 import { useBoardSearch } from "./useBoardSearch"
 
@@ -23,9 +21,7 @@ export type AppBoardContext = Pick<ReturnType<typeof useAppCore>,
   | "canEditItems" | "canEditBoard" | "notice" | "archiveUndo" | "boardRenderKey"
   | "selectedItemId" | "editingItemId" | "itemToMove" | "detailDialog"
   | "quickNoteDraft" | "quickNoteError"
-> & { sync?: { fetchHistoryObject: PeerHistoryRemoteRead
-  fetchHistoryBaseline?: (workspaceId: string, baselineId: string) => Promise<PeerHistoryBaselineDescriptor | undefined>
-  fetchHistoryDocument?: (workspaceId: string, descriptor: PeerHistoryBaselineDescriptor) => Promise<Uint8Array | undefined> } }
+> & { readArchiveObject?: ReturnType<typeof useAppCore>["sync"]["readArchiveObject"] }
 
 export function useAppBoard(core: AppBoardContext) {
   const presentation = useBoardPresentation(core)

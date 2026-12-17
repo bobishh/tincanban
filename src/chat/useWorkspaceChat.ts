@@ -1,7 +1,7 @@
 import { recordUsageAction } from "../usageActions"
 import type { MessageContext } from "./context"
 import { computed, nextTick, onBeforeUnmount, ref, watch, type Ref } from "vue"
-import { meshTrace } from "../sync/meshTrace"
+import { meshTrace } from "../diagnostics/meshTrace"
 import { bootstrapIdentity } from "../domain/identity"
 import { messageOrderKey, type ChatSnapshot } from "./store"
 import { resolveDisplayNamesWithIdentity } from "./names"

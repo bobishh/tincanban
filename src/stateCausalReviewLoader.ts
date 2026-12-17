@@ -1,4 +1,3 @@
-import { workspaceAuthorityIsInvalid } from "./sync/changeAuthorization"
 import { defaultStorage } from "./storage"
 import { stateRuntime } from "./stateContext"
 
@@ -6,13 +5,6 @@ export async function refreshCausalReview(storage = defaultStorage, workspaceId 
   if (stateRuntime.activeDoc && workspaceId !== stateRuntime.activeDoc.id) return
   if (!workspaceId) {
     stateRuntime.causalReview.value = []
-    return
-  }
-  const invalid = await workspaceAuthorityIsInvalid(workspaceId)
-  if (!invalid && await storage.readCausalReviewHint(workspaceId) === false) {
-    if (stateRuntime.activeDoc?.id !== workspaceId) return
-    stateRuntime.causalReview.value = []
-    stateRuntime.causalReviewError.value = ""
     return
   }
   const causalReview = await loadReviewAction()

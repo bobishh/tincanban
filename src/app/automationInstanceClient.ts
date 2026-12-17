@@ -1,6 +1,6 @@
 import { z } from "zod"
-import { withRecoveryCheckpoint } from "../sync/recoveryDiagnostics"
-import { record, traceDiagnosticOperation } from "../sync/telemetry"
+import { withRecoveryCheckpoint } from "../diagnostics/recoveryDiagnostics"
+import { record, traceDiagnosticOperation } from "../diagnostics/telemetry"
 import { automationActivationResponseTimeoutMs, requestWorkerJson } from "./workerJsonResponse"
 import { automationBodyHash } from "../domain/automationProtocol"
 import { canonicalizeJson } from "../domain/identity"

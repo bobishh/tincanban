@@ -17,6 +17,10 @@ const wasm = {
   name: 'participant-wasm',
   setup(builder) {
     builder.onResolve({ filter: browserPolicyAlias.find }, () => ({ path: browserPolicyAlias.replacement }));
+    // Vite URL imports in shared browser modules must remain URLs in the Node bundle.
+    builder.onLoad({ filter: /\.wasm$/, namespace: 'file' }, async ({ path, suffix }) => {
+      if (suffix === '?url') return { loader: 'dataurl', contents: await readFile(path) };
+    });
     builder.onResolve({ filter: /\.wasm$/ }, async args => {
       if (args.pluginData?.participantWasmResolved) return;
       const resolved = await builder.resolve(args.path, {
@@ -63,6 +67,7 @@ async function testEntries(directory) {
 }
 const tests = await testEntries(join(service, 'test'));
 if (!tests.length) throw new Error('Participant build requires its acceptance tests');
+if (process.env.TINCANBAN_AUTOMATION_REAL_RUSTY) tests.push(join(service, 'test/participantReceiptBootstrap.ts'));
 await build({ ...options, entryPoints: tests, outbase: join(service, 'test'), outdir: join(output, 'test'), outExtension: { '.js': '.mjs' } });
 await build({ ...options, entryPoints: [join(service, 'test/ownerProofFixture.ts')], outfile: join(output, 'test/ownerProofFixture.mjs') });
 const compiledTests = tests.map(path => join(output, 'test', relative(join(service, 'test'), path).replace(/\.ts$/, '.mjs')));

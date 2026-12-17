@@ -1,6 +1,6 @@
 // UI-facing types for the blind storage application boundary.
-export type { BlindReplicationController } from "../sync/useBlindReplication"
+export type { BlindReplicationController } from "./rusty/useBlindReplication"
 export type { BlindReplicaConfig } from "../product-replica/config"
-export { syncTime } from "../sync/replicationHealth"
+export { syncTime } from "./rusty/replicationHealth"
 
-export type { RustyRemovalProgress } from "../sync/pendingRustyOperation"
+export type { RustyRemovalProgress } from "./peer/pendingRustyOperation"

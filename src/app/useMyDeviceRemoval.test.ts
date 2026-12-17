@@ -101,7 +101,7 @@ it("Given a saved device removal is changed by explicit local reset, when prefer
   await f.controller.remove(await f.controller.prepare("old"))
   expect(f.controller.jobs.value[0]?.origins["https://offline.example"]).toBeDefined()
   const { writeLocal } = await import("../localDb")
-  const { identityDevicePreferencesChanged } = await import("../sync/identityDevicePreferenceEvents")
+  const { identityDevicePreferencesChanged } = await import("./identity/identityDevicePreferenceEvents")
   const job = structuredClone(toRaw(f.controller.jobs.value[0]!))
   delete job.origins["https://offline.example"]
   await writeLocal("tincanban.my-device-removals.v1.test-owner", JSON.stringify([job]))

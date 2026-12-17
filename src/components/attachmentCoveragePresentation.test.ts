@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { BlobDescriptor } from "@meta-uber/mesh-blob"
-import type { AttachmentCoverageStatus } from "../sync/attachmentReplicationTypes"
+import type { AttachmentCoverageStatus } from "../app/rusty/attachmentReplicationTypes"
 import { attachmentCoveragePresentation } from "./attachmentCoveragePresentation"
 
 type Status = AttachmentCoverageStatus

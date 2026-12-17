@@ -6,18 +6,8 @@ test("Given file controls and streaming storage were preloaded online, when the 
   await page.goto(baseURL!)
   await ensureJobSearchWorkspace(page)
   await page.evaluate(async () => {
-    const [signing, spatial, detail, itemDetail, itemForm, documents, blobStore, fileStream] = await Promise.all([
-      import("/src/sync/localCommandSigning.ts"),
-      import("/src/components/SpatialWindow.vue"),
-      import("/src/components/ItemDetailDialog.vue"),
-      import("/src/components/ItemDetailDialog.vue"),
-      import("/src/components/ItemFormDialog.vue"),
-      import("/src/components/ItemDocuments.vue"),
-      import("/src/attachmentBlobStore.ts"),
-      import("/src/attachmentFileStream.ts"),
-    ])
-    void [signing, spatial, detail, itemDetail, itemForm, documents, blobStore]
-    await fileStream.preloadBlobStreamStorage()
+    const { preloadOfflineDetailChunks } = await import("/src/app/offlineDetailPreload.ts")
+    await preloadOfflineDetailChunks()
   })
   await page.evaluate(() => {
     File.prototype.arrayBuffer = async () => { throw new Error("Whole-file read is forbidden") }

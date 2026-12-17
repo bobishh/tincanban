@@ -9,8 +9,8 @@ function stored(page: Page, key = "tincanban.local_profile.v1") {
 async function attachPeerDiagnostics(name: string, page: Page) {
   if (page.isClosed()) return
   const diagnostic = await page.evaluate(async () => {
-    const { meshTraceSnapshot } = await import("/src/sync/meshTrace.ts")
-    const { peerStore } = await import("/src/sync/peerStore.ts")
+    const { meshTraceSnapshot } = await import("/src/diagnostics/meshTrace.ts")
+    const { peerStore } = await import("/src/app/peer/peerStore.ts")
     return { trace: meshTraceSnapshot(), peers: (await peerStore.listPeers()).map(({ workspaceId, deviceId, endpoint, revokedAt }) =>
       ({ workspaceId, deviceId, endpoint, revokedAt })) }
   }).catch(error => ({ error: String(error) }))
@@ -55,8 +55,15 @@ test("Given an editor with unreachable peers, when leaving and removing the loca
     await expect(observing.getByText(/Connected to/)).toBeVisible({ timeout: 30_000 })
     await observing.getByRole("button", { name: "Close", exact: true }).click()
     await hosting.getByRole("button", { name: "Close", exact: true }).click()
-    await expect.poll(() => observer.evaluate(async id =>
-      (await (await import("/src/sync/peerStore.ts")).peerStore.listPeers(id)).length, workspaceId)).toBeGreaterThan(1)
+    const ownerProfile = await profile(owner)
+    await expect.poll(() => observer.evaluate(async id => {
+      const checkpoint = await (await import("/src/storageJournal.ts")).readWorkspaceEngineCheckpoint(id)
+      if (!checkpoint) return []
+      const { evaluateWorkspaceInWorker } = await import("/src/runtime/workspaceEngineWorkerClient.ts")
+      const result = JSON.parse(await evaluateWorkspaceInWorker(checkpoint.configuration, "null", checkpoint.bytes,
+        JSON.stringify({ type: "inspectPeerRoutes" }), Date.now()))
+      return result.peerRoutes.map((route: { advertisement: { payload: { deviceId: string } } }) => route.advertisement.payload.deviceId)
+    }, workspaceId)).toEqual(expect.arrayContaining([ownerProfile.device.deviceId, editorProfile.device.deviceId]))
     await observerContext.setOffline(true)
     await observer.evaluate(() => window.dispatchEvent(new Event("offline")))
     await ownerContext.setOffline(true)
@@ -97,7 +104,7 @@ test("Given an editor with unreachable peers, when leaving and removing the loca
     await owner.evaluate(() => window.dispatchEvent(new Event("online")))
     await owner.reload()
     await expect.poll(() => owner.evaluate(async ({ id, personId }) => {
-      const { peerStore } = await import("/src/sync/peerStore.ts")
+      const { peerStore } = await import("/src/app/peer/peerStore.ts")
       const credential = await peerStore.getWorkspaceCredential(id)
       const records = credential?.catalog?.departures as Array<{ record: { payload: { personId: string } } }> | undefined
       return records?.some(departure => departure.record.payload.personId === personId) ?? false
@@ -126,15 +133,23 @@ test("Given an editor with unreachable peers, when leaving and removing the loca
     await editor.reload()
     await observerContext.setOffline(false)
     await observer.reload()
-    await expect.poll(() => observer.evaluate(async ({ id, personId }) => {
-      const credential = await (await import("/src/sync/peerStore.ts")).peerStore.getWorkspaceCredential(id)
+    const observedDeparture = () => observer.evaluate(async ({ id, personId }) => {
+      const credential = await (await import("/src/app/peer/peerStore.ts")).peerStore.getWorkspaceCredential(id)
       return (credential?.catalog?.departures as Array<{ record: { payload: { personId: string } } }> | undefined)
         ?.some(value => value.record.payload.personId === personId) ?? false
-    }, { id: workspaceId, personId: editorPersonId }), { timeout: 30_000 }).toBe(true)
+    }, { id: workspaceId, personId: editorPersonId })
+    await expect.poll(() => observer.evaluate(async id =>
+      (await import("/src/diagnostics/meshTrace.ts")).meshTraceSnapshot()
+        .some(entry => entry.event === "peer.notice.received" && entry.workspaceId === id), workspaceId),
+    { timeout: 30_000 }).toBe(true)
+    // The signed departure covers the final edit. It cannot change authority before those heads arrive.
+    expect(await observedDeparture()).toBe(false)
     expect(await editor.evaluate(async id => Boolean(await (await import("/e2e/support/nativeDocument.ts")).readFixtureWorkspace(id)), workspaceId)).toBe(false)
-    await observerContext.close()
     await ownerContext.setOffline(false)
     await owner.reload()
+    await expect(observer.getByRole("button", { name: "Open Queued before leaving — Engineer", exact: true })).toBeVisible({ timeout: 30_000 })
+    await expect.poll(observedDeparture, { timeout: 30_000 }).toBe(true)
+    await observerContext.close()
     await owner.getByRole("button", { name: "Sync", exact: true }).click()
     await hosting.getByRole("button", { name: "Add someone", exact: true }).click()
     await hosting.getByRole("button", { name: "Generate link", exact: true }).click()
@@ -179,25 +194,37 @@ test("Given a retained shared board and alternative connection keys, when probin
     await expect(joining.getByText(/Connected to/)).toBeVisible({ timeout: 30_000 })
     const result = await editor.evaluate(async () => {
       const app = (await import("/src/state.ts")).useTincanban()
-      const { peerStore } = await import("/src/sync/peerStore.ts")
-      const { captureWorkspaceRouteEnvelopes } = await import("/src/sync/identityWorkspaceRouteRecovery.ts")
-      const { DurableMesh } = await import("/src/sync/durableMesh.ts")
-      const { irohTransport } = await import("/src/sync/irohTransport.ts")
+      const { peerStore } = await import("/src/app/peer/peerStore.ts")
+      const { captureWorkspaceRouteEnvelopes, restoreIdentityWorkspaceRoutes } = await import("/src/app/identity/identityWorkspaceRouteRecovery.ts")
+      const { createOwnerReconnectPort } = await import("/src/app/peer/ownerReconnectPort.ts")
+      const { openInvitationReplica } = await import("/src/runtime/workspaceInvitation.ts")
+      const { meshNetworkConnection, meshNetworkIO } = await import("/@id/@meta-uber/mesh-transport")
+      const { meshIngressBudgetProfile } = await import("/src/iroh.ts")
+      const { irohTransport } = await import("/src/app/peer/irohTransport.ts")
       const profile = app.getCurrentProfile()!, id = app.activeWorkspace.id
       const before = JSON.stringify(await peerStore.getWorkspaceCredential(id))
       const history = await app.readWorkspaceBytes(id)
       const envelope = (await captureWorkspaceRouteEnvelopes(peerStore, [id], profile))[0]!
-      const mesh = new DurableMesh({ transport: irohTransport, getProfile: async () => profile,
-        workspaceStore: { read: app.readWorkspaceBytes } as never, workspace: {} as never })
-      const grant = await mesh.enrollmentGrant(id, profile)
+      const node = await irohTransport.start()
+      const mesh = createOwnerReconnectPort({ getProfile: async () => profile, ensureNode: async () => node, assertActive() {} })
+      const restore = (transportSecret: string) => restoreIdentityWorkspaceRoutes({ profile, mesh,
+        envelopes: [{ ...envelope, transportSecret }], workspaceIds: [id], readCredential: key => peerStore.getWorkspaceCredential(key) })
       try {
-        const wrong = await mesh.probeWorkspaceConnection({ ...envelope, transportSecret: "unreachable-old-key" }, profile, grant)
-        const working = await mesh.probeWorkspaceConnection(envelope, profile, grant)
+        const wrong = await restore("unreachable-old-key").then(() => "", error => String(error))
+        await restore(envelope.transportSecret)
+        const credential = await peerStore.getWorkspaceCredential(id)
+        const [route] = await mesh.createGuestAdvertisements([id], node.endpointId, profile)
+        const runtime = await openInvitationReplica({ envelope, profile, assertActive() {},
+          peer: { ...route!, grant: credential!.localGrant, ownerPublicKey: envelope.ownerPublicKey, ownerCertificates: envelope.ownerCertificates },
+          connect: async target => meshNetworkConnection(await meshNetworkIO(node.dialRelay ? node.dialRelay(target) : node.dial(target)), meshIngressBudgetProfile()) })
+        const endpoints = await runtime.peerEndpoints()
+        const probes = await Promise.allSettled(endpoints.map(endpoint => runtime.probePeer(endpoint)))
+        const working = probes.some(probe => probe.status === "fulfilled" && probe.value.person === envelope.ownerPersonId)
         return { wrong, working, credentialPreserved: before === JSON.stringify(await peerStore.getWorkspaceCredential(id)),
           historyPreserved: String(history) === String(await app.readWorkspaceBytes(id)) }
-      } finally { await mesh.dispose() }
+      } finally { await node.close() }
     })
-    expect(result).toEqual({ wrong: false, working: true, credentialPreserved: true, historyPreserved: true })
+    expect(result).toEqual({ wrong: expect.stringContaining("different transport secret"), working: true, credentialPreserved: true, historyPreserved: true })
   } finally { await context.close() }
 })
 
@@ -216,8 +243,8 @@ test("Given an owner board with conflicting saved connection keys, when the owne
     const workspaceId = await page.evaluate(async () => {
       const { useTincanban } = await import("/src/test/stateFixture.ts")
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-      const { peerStore } = await import("/src/sync/peerStore.ts")
-      const { identityWorkspaceRouteRecoveryComponent, planIdentityWorkspaceRouteRecoveryImport } = await import("/src/sync/identityWorkspaceRouteRecovery.ts")
+      const { peerStore } = await import("/src/app/peer/peerStore.ts")
+      const { identityWorkspaceRouteRecoveryComponent, planIdentityWorkspaceRouteRecoveryImport } = await import("/src/app/identity/identityWorkspaceRouteRecovery.ts")
       const { compareAndSwapLocal } = await import("/src/localDb.ts")
       const owner = await bootstrapIdentity()
       const id = useTincanban().activeWorkspace.id
@@ -248,7 +275,7 @@ test("Given an owner board with conflicting saved connection keys, when the owne
     await expect(participant.getByRole("button", { name: "Open Local reset proof — Engineer", exact: true })).toBeVisible()
     await page.reload()
     await expect(page.getByRole("button", { name: "Open Local reset proof — Engineer", exact: true })).toBeVisible()
-    const secret = await page.evaluate(async id => (await import("/src/sync/peerStore.ts")).peerStore.getWorkspaceCredential(id)
+    const secret = await page.evaluate(async id => (await import("/src/app/peer/peerStore.ts")).peerStore.getWorkspaceCredential(id)
       .then(credential => credential?.transportSecret), workspaceId)
     expect(secret).toBeTruthy()
     expect(["first-saved-key", "second-saved-key"]).not.toContain(secret)
@@ -272,7 +299,7 @@ test.describe("Scoped Sync Outer Scenarios", () => {
       await page.getByLabel("Company *").fill("Enrollment proof")
       await page.getByLabel("Role *").fill("Engineer")
       await page.getByRole("button", { name: "Create item" }).click()
-      await page.getByRole("button", { name: "Close detail" }).click()
+      await expect(page.getByRole("button", { name: "Open Enrollment proof — Engineer" })).toBeVisible()
       await page.getByRole("button", { name: "Sync", exact: true }).click()
 
       const hostDialog = page.getByRole("dialog", { name: "Device sync" })
@@ -698,7 +725,9 @@ test.describe("Scoped Sync Outer Scenarios", () => {
 
 
 test("Given a real pending device request, when declined, then guest sees refusal and keeps its identity", async ({ page, browser }) => {
+  test.setTimeout(60_000)
   await page.goto("/")
+  await page.evaluate(async () => { const { whenReady } = await import("/src/statePersistence.ts"); await whenReady() })
   await page.getByRole("button", { name: "Sync", exact: true }).click()
   const host = page.getByRole("dialog", { name: "Device sync" })
   await host.getByRole("button", { name: "Add someone" }).click()
@@ -723,6 +752,7 @@ test("Given a real pending device request, when declined, then guest sees refusa
 
 test("Given approved enrollment but failed storage, when receiving identity, then both devices report failure without claiming success", async ({ page, browser }) => {
   await page.goto("/")
+  await page.evaluate(async () => { const { whenReady } = await import("/src/statePersistence.ts"); await whenReady() })
   await page.getByRole("button", { name: "Sync", exact: true }).click()
   const host = page.getByRole("dialog", { name: "Device sync" })
   await host.getByRole("button", { name: "Add someone" }).click()

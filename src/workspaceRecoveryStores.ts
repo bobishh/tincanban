@@ -5,3 +5,5 @@ export const WORKSPACE_RECOVERY_STORES = [
 ] as const
 
 export type WorkspaceRecoveryStoreName = typeof WORKSPACE_RECOVERY_STORES[number]
+
+export const WORKSPACE_ENGINE_RECOVERY_STORES = ["snapshots", "receipts", "receivedBaselines", "revisions"] as const

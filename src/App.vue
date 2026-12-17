@@ -132,9 +132,9 @@ const boardFreshnessLabels = computed(() => {
   return labels
 })
 const { devicePresence, meshPresence, meshPresenceLabel,
-  activeMeshRetryAt, meshMembers, activeSuccession,
+  meshMembers, activeSuccession,
   canClaimSuccession, transferringOwnership, leavingMesh, revokingPeer,
-  peerAccessError, transferWorkspaceOwnership,
+  peerAccessError, peerAccessStatus, transferWorkspaceOwnership,
   leaveWorkspaceMesh, setWorkspaceSuccessor, voteForWorkspaceSuccessor,
   claimWorkspaceSuccession, revokeWorkspacePeer, promoteWorkspacePeer, renewWorkspacePeerAccess,
 } = app.collaboration.mesh
@@ -498,7 +498,7 @@ function saveProfile(draft: { name?: string; avatarData?: string | null; revisio
     />
 
     </template>
-    <SyncDialog v-if="sync.isOpen.value" :sync="sync" :chat="chat" :workspace-id="activeWorkspace.id" :member-avatars="memberAvatars" :revoking-peer="revokingPeer" :blind-replication="app.collaboration.device.blindReplication" :my-device-removal="myDeviceRemoval" :mesh-members="meshMembers" :current-role="currentRole" :succession="activeSuccession" :can-claim-succession="canClaimSuccession" :can-manage-access="canManageAccess" :transferring-ownership="transferringOwnership" :leaving-mesh="leavingMesh" :peer-access-error="peerAccessError" :device-presence="devicePresence" :mesh-presence="meshPresence" :active-mesh-retry-at="activeMeshRetryAt" :identity-portal-origin="identityPortalOrigin ?? ''" :add-my-device="addMyDevice" :generate-workspace-invite="generateWorkspaceInviteWithIdentity" :begin-enrollment-sign-in="beginEnrollmentSignIn" :revoke-workspace-peer="revokeWorkspacePeer" :transfer-workspace-ownership="transferWorkspaceOwnership" :leave-workspace-mesh="leaveWorkspaceMesh" :set-workspace-successor="setWorkspaceSuccessor" :vote-for-workspace-successor="voteForWorkspaceSuccessor" :claim-workspace-succession="claimWorkspaceSuccession" :promote-workspace-peer="promoteWorkspacePeer" :renew-workspace-peer-access="renewWorkspacePeerAccess" @update-selected-workspace-ids="sync.selectedWorkspaceIds.value = $event" @update-selected-workspace-id="sync.selectedWorkspaceId.value = $event">
+    <SyncDialog v-if="sync.isOpen.value" :sync="sync" :chat="chat" :workspace-id="activeWorkspace.id" :member-avatars="memberAvatars" :revoking-peer="revokingPeer" :blind-replication="app.collaboration.device.blindReplication" :my-device-removal="myDeviceRemoval" :mesh-members="meshMembers" :current-role="currentRole" :succession="activeSuccession" :can-claim-succession="canClaimSuccession" :can-manage-access="canManageAccess" :transferring-ownership="transferringOwnership" :leaving-mesh="leavingMesh" :peer-access-error="peerAccessError" :peer-access-status="peerAccessStatus" :device-presence="devicePresence" :mesh-presence="meshPresence" :identity-portal-origin="identityPortalOrigin ?? ''" :add-my-device="addMyDevice" :generate-workspace-invite="generateWorkspaceInviteWithIdentity" :begin-enrollment-sign-in="beginEnrollmentSignIn" :revoke-workspace-peer="revokeWorkspacePeer" :transfer-workspace-ownership="transferWorkspaceOwnership" :leave-workspace-mesh="leaveWorkspaceMesh" :set-workspace-successor="setWorkspaceSuccessor" :vote-for-workspace-successor="voteForWorkspaceSuccessor" :claim-workspace-succession="claimWorkspaceSuccession" :promote-workspace-peer="promoteWorkspacePeer" :renew-workspace-peer-access="renewWorkspacePeerAccess" @update-selected-workspace-ids="sync.selectedWorkspaceIds.value = $event" @update-selected-workspace-id="sync.selectedWorkspaceId.value = $event">
       <template #board-freshness>
         <span class="save-state board-freshness" role="status" aria-label="Board freshness"
           title="Latest confirmed check for each board source.">

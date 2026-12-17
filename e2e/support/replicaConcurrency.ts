@@ -1,9 +1,9 @@
 import { encodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
 import { useTincanban } from "../../src/test/stateFixture"
-import { discoverBlindKeeper } from "../../src/sync/blindClient"
-import { getReplicaConfigurations, setReplicaPreference } from "../../src/sync/privateReplicaRepository"
-import { approveRustyScope } from "../../src/sync/rustyEnrollment"
-import { createWorkspaceMirrorReplica } from "../../src/sync/workspaceMirrorReplica"
+import { discoverBlindKeeper } from "../../src/app/rusty/rustyHttp"
+import { getReplicaConfigurations, setReplicaPreference } from "../../src/app/rusty/privateReplicaRepository"
+import { approveRustyScope } from "../../src/app/rusty/rustyEnrollment"
+import { syncWorkspace } from "../../src/app/rusty/workspaceSync"
 
 export async function prepare(origin: string) {
   const app = useTincanban()
@@ -22,6 +22,5 @@ export async function sync(scopeId: string): Promise<boolean> {
   const profile = app.getCurrentProfile()!
   const selected = (await getReplicaConfigurations(profile.identity.personId)).find(config => config.scopeId === scopeId)
   if (!selected) throw new Error("Rusty connection is missing")
-  const replica = await createWorkspaceMirrorReplica(app, selected, () => {})
-  return replica.sync()
+  return syncWorkspace(app, selected, () => {}, { send: true })
 }

@@ -1,5 +1,4 @@
 import { sha256Base64Url, isCurrentIdentityProfile, type LocalProfile } from "./domain/identity"
-import { save, free } from "@automerge/automerge/slim"
 import {
   createPersonalRoot,
   pruneForeignGenesisWorkspaceRefs,
@@ -10,11 +9,13 @@ import type { WorkspaceStorage } from "./storage"
 import { createLocalRootIdentityAuthorityView } from "@meta-uber/mesh-identity"
 import { defaultProofStore } from "./domain/proofs"
 import { rootIdentityProfileState } from "./domain/identityProfileRoot"
-import { mergeIdentityAuthorityView } from "./sync/identityAuthorityStore"
-import { hasPendingLocalWorkspaceOwnershipIntent } from "./sync/localWorkspaceOwnershipIntent"
+import { mergeIdentityAuthorityView } from "./app/identity/identityAuthorityStore"
+import { hasPendingLocalWorkspaceOwnershipIntent } from "./app/peer/localWorkspaceOwnershipIntent"
 
-export async function initializePersonalRootCatalog(storage: WorkspaceStorage, profile: LocalProfile): Promise<void> {
-  const workspaces = [...await storage.listWorkspaces(), ...await storage.listArchivedWorkspaces()]
+export async function initializePersonalRootCatalog(storage: WorkspaceStorage, profile: LocalProfile,
+  catalog?: Awaited<ReturnType<WorkspaceStorage["listWorkspaceCatalog"]>>): Promise<void> {
+  const { available, archived } = catalog ?? await storage.listWorkspaceCatalog()
+  const workspaces = [...available, ...archived]
   const ownerById = new Map<string, string>()
   for (const workspace of workspaces) {
     const owner = await storage.readWorkspaceOwner(workspace.id)
@@ -54,23 +55,11 @@ export async function initializePersonalRootCatalog(storage: WorkspaceStorage, p
     }
   }
   if (await hasPendingLocalWorkspaceOwnershipIntent(profile.device.deviceId)) {
-    const { completePendingLocalWorkspaceOwnershipTransfer } = await import("./sync/localWorkspaceOwnership")
+    const { completePendingLocalWorkspaceOwnershipTransfer } = await import("./app/peer/localWorkspaceOwnership")
     await completePendingLocalWorkspaceOwnershipTransfer({ profile,
       ensureCurrent: () => {
         if (!isCurrentIdentityProfile(profile)) throw new Error("Identity changed before registering added boards")
       },
-      workspaceStore: { read: async workspaceId => {
-        const unavailable = () => new Error("Added board is unavailable; its ownership registration remains pending")
-        if (typeof window === "undefined") {
-          const loaded = await storage.loadWorkspaceDoc(workspaceId)
-          if (!loaded) throw unavailable()
-          try { return save(loaded.doc) } finally { free(loaded.doc) }
-        }
-        const { readWorkspaceBytesInWorker } = await import("./sync/workspaceDocumentWorkerClient")
-        const bytes = await readWorkspaceBytesInWorker(workspaceId, "admitted")
-        if (!bytes) throw unavailable()
-        return bytes
-      } },
       registerOwnerReference: reference => registerWorkspaceInCurrentRoot(storage, profile, reference.workspaceId, reference.ownerGrantHash),
     })
   }

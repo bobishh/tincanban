@@ -20,11 +20,11 @@ async function connectFixtureBoard(page: Page, origin: string) {
   await page.getByRole("dialog", { name: "Device sync" }).getByRole("button", { name: "Close", exact: true }).click()
 }
 
-test("Given a connected board from before engine checkpoints, when it reopens, then Rusty resumes automatically from the saved history", async ({ page, context, browser, baseURL }) => {
+test("Given a Rusty-connected board with an offline edit, when the browser reopens it, then the edit survives and Rusty resumes", async ({ page, context, browser, baseURL }) => {
   test.setTimeout(75_000)
   await page.goto("/")
-  await createJobSearchWorkspace(page, "Legacy Rusty board")
-  await addJobSearchLead(page, "Saved before migration")
+  await createJobSearchWorkspace(page, "Offline Rusty board")
+  await addJobSearchLead(page, "Saved before going offline")
   const rusty = await startRustyService({}, baseURL!)
   let reopened: BrowserContext | undefined
   try {
@@ -32,26 +32,13 @@ test("Given a connected board from before engine checkpoints, when it reopens, t
     const objects = (url: URL) => url.origin === rusty.origin && /^\/v2\/scopes\/[^/]+\/objects\//.test(url.pathname)
     await page.route(objects, route => route.request().method() === "PUT" ? route.abort() : route.continue())
     await addJobSearchLead(page, "Saved only on this device")
-    await page.evaluate(async () => {
-      const { useTincanban } = await import("/src/test/stateFixture.ts")
-      const { openWorkspaceJournal, requestResult, transactionDone } = await import("/src/storageJournal.ts")
-      const { saveLegacyFixtureSnapshot } = await import("/e2e/support/nativeDocument.ts")
-      const app = useTincanban(), workspace = app.activeWorkspace.id
-      await saveLegacyFixtureSnapshot(workspace, app.getCurrentProfile()!)
-      const db = await openWorkspaceJournal()
-      const transaction = db.transaction("revisions")
-      const done = transactionDone(transaction)
-      const row = await requestResult(transaction.objectStore("revisions").get(workspace))
-      await done
-      if (!row || row.workspaceEngine) throw new Error("The fixture must have only the legacy workspace revision")
-    })
     const boardUrl = page.url()
     const storageState = await context.storageState({ indexedDB: true })
     await page.close()
     reopened = await browser.newContext({ storageState })
     const restored = await reopened.newPage()
     await restored.goto(boardUrl)
-    await expect(restored.getByRole("button", { name: "Open Saved before migration — Engineer", exact: true })).toBeVisible({ timeout: 25_000 })
+    await expect(restored.getByRole("button", { name: "Open Saved before going offline — Engineer", exact: true })).toBeVisible({ timeout: 25_000 })
     await expect(restored.getByRole("button", { name: "Open Saved only on this device — Engineer", exact: true })).toBeVisible()
     await restored.getByRole("button", { name: "Sync", exact: true }).click()
     const dialog = restored.getByRole("dialog", { name: "Device sync" })
@@ -74,7 +61,7 @@ test.describe("Rusty-only archived history", () => {
       const boardUrl = page.url()
       const board = await page.evaluate(async () => {
         const { useTincanban } = await import("/src/test/stateFixture.ts")
-        const { privateReplicaStateStorageKey } = await import("/src/sync/privateReplicaRepository.ts")
+        const { privateReplicaStateStorageKey } = await import("/src/app/rusty/privateReplicaRepository.ts")
         const app = useTincanban()
         const workspaceId = app.activeWorkspace.id, personId = app.getCurrentProfile()!.identity.personId
         return { workspaceId, replicaKey: privateReplicaStateStorageKey(personId) }
@@ -103,7 +90,6 @@ test.describe("Rusty-only archived history", () => {
         const send = Worker.prototype.postMessage
         Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
           const job = message as { kind?: string; request?: { kind?: string; action?: string } }
-          if (job?.kind === "rusty-history-backup") sessionStorage.setItem("rusty-history-backup-worker", "used")
           if (job?.request?.kind === "workspace-engine" && job.request.action) {
             const event = JSON.parse(job.request.action).event?.type
             if (event === "mirrorObject" || event === "tickMirror") sessionStorage.setItem(`workspace-engine-${event}`, "used")
@@ -128,7 +114,6 @@ test.describe("Rusty-only archived history", () => {
       await sender.getByRole("dialog", { name: "Device sync" }).getByRole("button", { name: "Close", exact: true }).click()
       await connectFixtureBoard(sender, replacementOrigin)
       await expect.poll(() => historyFixtureGenerations(sender, board.workspaceId, replacementOrigin, true), { timeout: 90_000 }).toBe(2)
-      expect(await sender.evaluate(() => sessionStorage.getItem("rusty-history-backup-worker"))).toBe("used")
       expect(await sender.evaluate(() => sessionStorage.getItem("workspace-engine-tickMirror"))).toBe("used")
       const replacementCredentials = await restored.storageState({ indexedDB: true })
       retainOnlyWorkspaceAccess(replacementCredentials, baseURL!, board.replicaKey, replacementOrigin)
@@ -175,26 +160,21 @@ test.describe("Rusty-only archived history", () => {
 async function historyFixtureGenerations(page: Page, workspaceId: string, origin: string, requireUpload: boolean) {
   return page.evaluate(async ({ workspaceId, origin, requireUpload }) => {
     const { useTincanban } = await import("/src/test/stateFixture.ts")
-    const { defaultStorage } = await import("/src/storage.ts")
-    const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
-    const { createPeerHistoryBackupRepository } = await import("/src/sync/peerHistoryBackupRepository.ts")
+    const { getReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
+    const { openWorkspaceArchiveSource } = await import("/src/app/workspaceArchivedEngine.ts")
     const app = useTincanban()
     const owner = app.getCurrentProfile()!.identity.personId
     const config = (await getReplicaConfigurations(owner)).find(item => item.workspaceId === workspaceId && item.origin === origin)
-    const baselineId = await defaultStorage.readWorkspaceBaselineId(workspaceId)
-    if (!config || !baselineId) return 0
-    if (!requireUpload) {
-      const { createReceivedHistoryBaselineRepository } = await import("/src/sync/receivedHistoryBaselineRepository.ts")
-      const repository = createReceivedHistoryBaselineRepository(workspaceId, () => {})
-      const records = await repository.readArchiveRecords()
-      return records.filter(record => record.state === "active" && record.peerProofs).length
+    if (!config) return 0
+    if (requireUpload) {
+      const { syncWorkspace } = await import("/src/app/rusty/workspaceSync.ts")
+      if (!await syncWorkspace(app, config, () => {}, { send: true })) return 0
     }
-    const backup = await createPeerHistoryBackupRepository(owner, config, () => {}).read(baselineId)
-    if (!backup) return 0
-    const { createWorkspaceMirrorReplica } = await import("/src/sync/workspaceMirrorReplica.ts")
-    const mirror = await createWorkspaceMirrorReplica(app, config, () => {})
-    await mirror.flushCurrentSnapshot()
-    return backup.entries.length
+    const source = await openWorkspaceArchiveSource(app, workspaceId)
+    try {
+      if (requireUpload && !(await source.runtime.activeArchive())) return 0
+      return source.lineage.length
+    } finally { source.dispose() }
   }, { workspaceId, origin, requireUpload })
 }
 
@@ -210,14 +190,13 @@ async function archiveFixtureRole(page: Page, fixture: { workspaceId: string; or
   await expect(page.getByRole("button", { name: `Open Rusty history card — ${to}`, exact: true })).toBeVisible()
   await expect.poll(() => page.evaluate(async ({ workspaceId, origin }) => {
     const { useTincanban } = await import("/src/test/stateFixture.ts")
-    const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
-    const { createWorkspaceMirrorReplica } = await import("/src/sync/workspaceMirrorReplica.ts")
+    const { getReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
+    const { syncWorkspace } = await import("/src/app/rusty/workspaceSync.ts")
     const app = useTincanban()
     const config = (await getReplicaConfigurations(app.getCurrentProfile()!.identity.personId))
       .find(candidate => candidate.workspaceId === workspaceId && candidate.origin === origin)
     if (!config) throw new Error("Missing Rusty connection for archive fixture")
-    const mirror = await createWorkspaceMirrorReplica(app, config, () => {})
-    return mirror.sync()
+    return syncWorkspace(app, config, () => {}, { send: true })
   }, fixture), { timeout: 30_000 }).toBe(true)
   await page.getByRole("button", { name: "Settings", exact: true }).click()
   const settings = page.getByRole("dialog", { name: "Settings", exact: true })
@@ -255,7 +234,7 @@ test("Given a public board connected directly to Rusty, when an update fails and
     await connectFixtureBoard(page, rusty.origin)
     const initialRevision = await page.evaluate(async origin => {
       const { useTincanban } = await import("/src/test/stateFixture.ts")
-      const { peerStore } = await import("/src/sync/peerStore.ts")
+      const { peerStore } = await import("/src/app/peer/peerStore.ts")
       const { buildPublicBoardDeliveryPolicy } = await import("/src/public/publicDeliveryPolicy.ts")
       const { publishBoardSnapshot } = await import("/src/public/publicationClient.ts")
       const app = useTincanban()
@@ -312,7 +291,7 @@ test("Given connected private board storage, when approving inspection from Rust
     await expect(panel.locator(".rusty-connections .rusty-connection").first().getByText("Synced", { exact: true })).toBeVisible({ timeout: 30_000 })
     const secrets = await page.evaluate(async () => {
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-      const { getPrivateReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
+      const { getPrivateReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
       return (await getPrivateReplicaConfigurations((await bootstrapIdentity()).identity.personId))
         .flatMap(config => [config.readToken, config.writeToken, config.contentKey]).filter(Boolean)
     })
@@ -379,7 +358,7 @@ test("Given a phone reopens a cached board, when Rusty is delayed or unreachable
     const boardUrl = page.url()
     const scope = await page.evaluate(async origin => {
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-      const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
+      const { getReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
       const configs = await getReplicaConfigurations((await bootstrapIdentity()).identity.personId)
       const config = configs.find(value => value.purpose !== "identity" && value.origin === origin)
       if (!config) throw new Error("The board has no Rusty scope")
@@ -474,7 +453,7 @@ test("Given an authorized cached board, when the personal inventory stalls, then
     const boardUrl = page.url()
     const scopes = await page.evaluate(async origin => {
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-      const { getPrivateReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
+      const { getPrivateReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
       const configs = await getPrivateReplicaConfigurations((await bootstrapIdentity()).identity.personId)
       return {
         profile: configs.find(config => config.purpose === "identity" && config.origin === origin)?.scopeId,
@@ -491,11 +470,11 @@ test("Given an authorized cached board, when the personal inventory stalls, then
     const mobile = await mobileContext.newPage()
     let pendingProfile: Request | undefined
     let boardReads = 0
-    await mobile.route(url => url.origin === rusty.origin && url.pathname === `/v2/scopes/${scopes.board}/objects`, async route => {
+    await mobile.route(`${rusty.origin}/v2/scopes/${scopes.board}/objects?*`, async route => {
       if (route.request().method() === "GET") boardReads++
       await route.continue()
     })
-    await mobile.route(url => url.origin === rusty.origin && url.pathname === `/v2/scopes/${scopes.profile}/objects`, async route => {
+    await mobile.route(`${rusty.origin}/v2/scopes/${scopes.profile}/objects?*`, async route => {
       if (route.request().method() === "GET") {
         pendingProfile ??= route.request()
         await releaseProfile.promise
@@ -561,7 +540,7 @@ test("Given an owned board, address-only Rusty connects once and removal waits f
     await page.screenshot({ path: testInfo.outputPath("rusty-connected.png") })
     const scope = await page.evaluate(async origin => {
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-      const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
+      const { getReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
       const configs = await getReplicaConfigurations((await bootstrapIdentity()).identity.personId)
       const config = configs.find(value => value.origin === origin)
       if (!config) throw new Error("Rusty workspace access missing")
@@ -581,28 +560,21 @@ test("Given an owned board, address-only Rusty connects once and removal waits f
     const object = JSON.parse(await readFile(join(directory, "scopes", scope!, "objects", files[0]!), "utf8"))
     expect(Object.keys(object.object).sort()).toEqual(["ciphertext", "keyEpoch", "nonce", "scopeId", "version"])
     expect(JSON.stringify(object)).not.toContain("Preserved Jobs")
-    // Queue distinct SDK snapshots above the compaction threshold before owner polling resumes.
+    // Reach the replacement threshold through normal durable SDK writes.
     await page.evaluate(async origin => {
       const { useTincanban } = await import("/src/test/stateFixture.ts")
-      const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
-      const { captureWorkspaceMirrorSnapshot } = await import("/src/sync/browserWorkspaceEngine.ts")
-      const { withPrivateReplicaOperation } = await import("/src/sync/privateReplicaOperation.ts")
-      const { inventoryBlindObjects, uploadBlindObject } = await import("/src/sync/blindClient.ts")
+      const { getReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
+      const { syncWorkspace } = await import("/src/app/rusty/workspaceSync.ts")
       const app = useTincanban()
       const profile = app.getCurrentProfile()!
       const configs = await getReplicaConfigurations(profile.identity.personId)
-      const config = configs.find(value => value.origin === origin)
+      const config = configs.find(value => value.origin === origin && value.workspaceId === app.activeWorkspace.id)
       if (!config) throw new Error("Rusty workspace access missing")
-      await withPrivateReplicaOperation(profile.identity.personId, config, async () => {
-        let sequence = (await inventoryBlindObjects(config, 0)).cursor
-        for (let copy = 1; copy < 8; copy++) {
-          await app.executeCommandAsync({ kind: "renameWorkspace", title: `Preserved Jobs ${copy}` })
-          const snapshot = await captureWorkspaceMirrorSnapshot(config.workspaceId, config.scopeId)
-          if (!snapshot) throw new Error("Expected an admitted SDK snapshot")
-          sequence = (await uploadBlindObject(config, snapshot, crypto.randomUUID(), sequence)).payload.sequence
-        }
-        await app.executeCommandAsync({ kind: "renameWorkspace", title: "Preserved Jobs" })
-      })
+      for (let copy = 1; copy <= 7; copy++) {
+        const title = copy === 7 ? "Preserved Jobs" : `Preserved Jobs ${copy}`
+        await app.executeCommandAsync({ kind: "renameWorkspace", title })
+        if (!await syncWorkspace(app, config, () => {}, { send: true, changed: true })) throw new Error("Rusty delivery incomplete")
+      }
     }, origin)
     await syncButton.click()
     await expect(panel.locator(".rusty-connections .rusty-connection").first().getByText("Synced", { exact: true }))
@@ -614,7 +586,7 @@ test("Given an owned board, address-only Rusty connects once and removal waits f
     // A reloaded client behind the compacted prefix admits the replacement through the native path.
     await page.evaluate(async ({ origin, scope }) => {
       const { useTincanban } = await import("/src/test/stateFixture.ts")
-      const { detachBrowserWorkspaceMirror } = await import("/src/sync/browserWorkspaceEngine.ts")
+      const { detachBrowserWorkspaceMirror } = await import("/src/runtime/browserWorkspaceEngine.ts")
       const app = useTincanban()
       const workspace = app.activeWorkspace.id
       await detachBrowserWorkspaceMirror(workspace, scope!, () => {
@@ -657,7 +629,7 @@ test("Given an owned board, address-only Rusty connects once and removal waits f
       .toBeVisible({ timeout: 30_000 })
     const newScope = await page.evaluate(async origin => {
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-      const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
+      const { getReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
       return (await getReplicaConfigurations((await bootstrapIdentity()).identity.personId)).find(value => value.origin === origin)?.scopeId
     }, origin)
     expect(newScope).toBeTruthy()
@@ -667,8 +639,8 @@ test("Given an owned board, address-only Rusty connects once and removal waits f
     await expect(syncButton).toBeEnabled()
     const beforeReset = await page.evaluate(async origin => {
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-      const { getPrivateReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
-      const { prepareReplicaCredentialFreeze } = await import("/src/sync/replicaCredentialFreeze.ts")
+      const { getPrivateReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
+      const { prepareReplicaCredentialFreeze } = await import("/src/app/rusty/replicaCredentialFreeze.ts")
       const { writeLocal } = await import("/src/localDb.ts")
       const profile = await bootstrapIdentity()
       const configs = (await getPrivateReplicaConfigurations(profile.identity.personId)).filter(config => config.origin === origin)
@@ -686,7 +658,7 @@ test("Given an owned board, address-only Rusty connects once and removal waits f
     await panel.getByRole("button", { name: "Cancel", exact: true }).click()
     expect(await page.evaluate(async origin => {
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-      const { readReplicaCredentialFreeze } = await import("/src/sync/replicaCredentialFreeze.ts")
+      const { readReplicaCredentialFreeze } = await import("/src/app/rusty/replicaCredentialFreeze.ts")
       return Boolean(await readReplicaCredentialFreeze((await bootstrapIdentity()).identity.personId, origin))
     }, origin)).toBe(true)
     expect(await page.evaluate(async key => (await import("/src/localDb.ts")).readLocal(key), beforeReset.removalKey)).toBe(beforeReset.removalRaw)
@@ -705,7 +677,7 @@ test("Given an owned board, address-only Rusty connects once and removal waits f
     }, { key: beforeReset.removalKey, raw: beforeReset.removalRaw })).toBe(true)
     const afterForget = await page.evaluate(async origin => {
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-      const { getPrivateReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
+      const { getPrivateReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
       const profile = await bootstrapIdentity()
       return (await getPrivateReplicaConfigurations(profile.identity.personId))
         .filter(config => config.origin === origin).map(({ purpose, scopeId }) => ({ purpose, scopeId }))
@@ -717,7 +689,7 @@ test("Given an owned board, address-only Rusty connects once and removal waits f
     await page.waitForTimeout(2000)
     const reconnectScopes = await page.evaluate(async origin => {
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-      const { getPrivateReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
+      const { getPrivateReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
       const profile = await bootstrapIdentity()
       return (await getPrivateReplicaConfigurations(profile.identity.personId)).filter(config => config.origin === origin)
         .map(({ purpose, scopeId }) => ({ purpose, scopeId }))
@@ -727,7 +699,7 @@ test("Given an owned board, address-only Rusty connects once and removal waits f
       .toBeVisible({ timeout: 30_000 })
     const afterReset = await page.evaluate(async origin => {
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-      const { getPrivateReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
+      const { getPrivateReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
       const profile = await bootstrapIdentity()
       const configs = (await getPrivateReplicaConfigurations(profile.identity.personId)).filter(config => config.origin === origin)
       return { personId: profile.identity.personId, deviceId: profile.device.deviceId, scopes: configs.map(config => config.scopeId), purposes: configs.map(config => config.purpose).sort() }

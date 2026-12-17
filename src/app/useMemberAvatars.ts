@@ -5,7 +5,7 @@ import { defaultStorage } from "../storage"
 import { parseIdentityPhoto, saveIdentityPhoto, type IdentityPhoto } from "./identityPhoto"
 import type { PersonalRootDocumentV1 } from "../domain/model"
 import type { useTincanban } from "../state"
-import { subscribeIdentityDevicePreferences } from "../sync/identityDevicePreferenceEvents"
+import { subscribeIdentityDevicePreferences } from "./identity/identityDevicePreferenceEvents"
 
 async function readProfileChoices(root: PersonalRootDocumentV1, ownerIsCurrent: () => boolean) {
   const { reconcileIdentityProfileRootPresentation, rootIdentityProfileState } = await import("../domain/identityProfileRoot")
@@ -40,7 +40,7 @@ async function readProjectedPhoto(workspace: ReturnType<typeof useTincanban>, wo
   if (typeof window === "undefined") {
     return workspace.withWorkspaceDoc(workspaceId, doc => memberProfileData(doc, personId))
   }
-  const { readStoredMemberProfileData } = await import("../sync/workspaceDocumentWorkerClient")
+  const { readStoredMemberProfileData } = await import("../runtime/workspaceDocumentWorkerClient")
   return readStoredMemberProfileData(workspaceId, personId)
 }
 

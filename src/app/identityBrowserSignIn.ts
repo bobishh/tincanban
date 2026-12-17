@@ -1,5 +1,5 @@
 import { ref, type Ref } from "vue"
-import { record } from "../sync/telemetry"
+import { record } from "../diagnostics/telemetry"
 import type { DeviceAuthorizationRequest } from "@meta-uber/mesh-identity"
 import type * as Protocol from "./identityBrowserSignInProtocol"
 import type { PendingIdentityBrowserSignIn } from "./identityBrowserSignInProtocol"
@@ -20,16 +20,16 @@ export async function beginIdentityBrowserSignInDiagnostic(phase: "request" | "c
   beforeRedirect(): Promise<void>
 }> {
   try {
-    const contexts = await import("../sync/diagnosticTraceContext")
+    const contexts = await import("../diagnostics/diagnosticTraceContext")
     if (phase === "request") contexts.clearDiagnosticContinuation()
-    const { beginDiagnosticOperation } = await import("../sync/telemetry")
+    const { beginDiagnosticOperation } = await import("../diagnostics/telemetry")
     const operation = await beginDiagnosticOperation(`identity.browser_signin.${phase}`, {})
     contexts.rememberDiagnosticContinuation(operation.context)
     return {
       end: operation.end,
       async beforeRedirect() {
         operation.end()
-        try { await (await import("../sync/telemetry")).flushTelemetryBeforeNavigation() }
+        try { await (await import("../diagnostics/telemetry")).flushTelemetryBeforeNavigation() }
         catch { /* Optional diagnostics cannot block sign-in. */ }
       },
     }

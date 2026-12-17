@@ -28,11 +28,20 @@ describe("publication through connected board storage", () => {
   function create() {
     return scope.run(() => useAppPublicBoards({
       workspace: { activeBoard: board, activeWorkspace: reactive({ id: "workspace" }), getActiveDoc: () => null,
-        docVersion: ref(1), availableWorkspaces: ref([]), getCurrentProfile: () => null, executeCommandAsync: execute },
+        docVersion: ref(1), availableWorkspaces: ref([{ id: "workspace" }, { id: "local" }]), getCurrentProfile: () => null, executeCommandAsync: execute },
       actions: { currentDocHeads: ref([]) },
       collaboration: { permissions: { confirmedRole: ref("owner") }, device: { blindReplication: { configs: connections }, sync: { isOpen: ref(false), ownershipRevision } } },
     } as never, ref(true)))!
   }
+  it("Given local boards at startup, background publication only opens boards connected to Rusty", () => {
+    create()
+    const { workspaceIds } = mocks.background.mock.calls[0]![0] as { workspaceIds(): string[] }
+    expect(workspaceIds()).toEqual([])
+    connections.value = [{ workspaceId: "workspace", origin: "https://rusty.example" }]
+    expect(workspaceIds()).toEqual(["workspace"])
+    connections.value[0]!.removalPending = true
+    expect(workspaceIds()).toEqual([])
+  })
   it("Given active board delivery, when mesh authority changes without a board edit, then expose the existing authority revision to delivery recovery", () => {
     create()
     const input = mocks.editor.mock.calls[0]![0]

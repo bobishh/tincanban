@@ -1,4 +1,3 @@
-import { reclassifyStoredWorkspace, sameWorkspaceHeads, trackWorkspaceAdmission, waitForWorkspaceAdmission } from "./stateCausalAdmission"
 import type { Preset } from "./domain/seeds"
 import * as Automerge from "@automerge/automerge/slim";
 import type { WorkspaceRole } from "./domain/permissions";
@@ -7,7 +6,7 @@ import { cloneJsonData } from "./domain/jsonData"
 import { createWorkspaceDoc, type WorkspaceCreationDraft } from "./domain/seeds";
 import type { WorkspaceDocumentV2 } from "./domain/model";
 import { registerWorkspaceInRoot } from "./domain/personalRoot";
-import { workspaceRole } from "./sync/changeAuthorization";
+import { workspaceRole } from "./runtime/changeAuthorization";
 import { defaultStorage, type WorkspaceStorage } from "./storage";
 import {
   commitAndPersist,
@@ -19,7 +18,7 @@ import { stateRuntime } from "./stateContext";
 import { writeLocal } from "./localDb";
 import type { WorkspaceView } from "./stateProjection"
 import type { Command } from "./domain/commands"
-import type { WorkspaceGenesisSource } from "./sync/workspaceGenesis"
+import type { WorkspaceGenesisSource } from "./runtime/workspaceGenesis"
 import { registerWorkspaceInCurrentRoot } from "./statePersonalRoot"
 
 let selectionCommit = Promise.resolve()
@@ -99,23 +98,8 @@ export async function switchWorkspace(
     let transferred = false
     try {
       if (doc.archivedAt) return;
-      let begin!: () => void
-      const previewReady = new Promise<void>(resolve => { begin = resolve })
-      const checking = previewReady.then(async () => {
-        const checked = await reclassifyStoredWorkspace(workspaceId, storage, undefined, doc)
-        if (!checked.present) throw new Error("Saved workspace is unavailable")
-        if (!checked.doc) return
-        if (selectionVersion === stateRuntime.workspaceSelectionVersion && !sameWorkspaceHeads(doc, checked.doc)) {
-          await updateReactiveState(checked.doc, checked.view)
-        } else if (Automerge.isAutomerge(checked.doc)) {
-          Automerge.free(checked.doc)
-        }
-      })
-      void trackWorkspaceAdmission(workspaceId, checking)
-      try {
-        transferred = await activateSelectedWorkspace(doc, selectionVersion, loaded.view)
-      } finally { begin() }
-      await checking
+      if (!loaded.valid) throw new Error("Saved workspace projection is invalid")
+      transferred = await activateSelectedWorkspace(doc, selectionVersion, loaded.view)
     } finally { if (!transferred && Automerge.isAutomerge(doc)) Automerge.free(doc) }
   })
 }
@@ -147,7 +131,6 @@ async function getWorkspaceRole(
   storage = defaultStorage,
 ): Promise<WorkspaceRole> {
   const profile = await requireProfile();
-  await waitForWorkspaceAdmission(workspaceId)
   const active = stateRuntime.activeDoc
   if (active?.id === workspaceId) return workspaceRole(active, profile)
   if (typeof window === "undefined") {
@@ -156,7 +139,7 @@ async function getWorkspaceRole(
     try { return await workspaceRole(loaded.doc, profile) }
     finally { Automerge.free(loaded.doc) }
   }
-  const { readStoredWorkspaceRole } = await import("./sync/workspaceDocumentWorkerClient")
+  const { readStoredWorkspaceRole } = await import("./runtime/workspaceDocumentWorkerClient")
   const role = await readStoredWorkspaceRole(workspaceId, profile)
   if (role === null) throw new Error("Workspace not found")
   return role

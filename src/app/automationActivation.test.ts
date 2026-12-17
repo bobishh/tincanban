@@ -6,26 +6,29 @@ import { createWorkspaceDoc } from "../test/boardFixture"
 import { initializeAutomerge } from "../crdt"
 import type { LocalProfile } from "../domain/identity"
 import type { WorkspaceDocumentV2 } from "../domain/model"
+import type * as MeshWorkspace from "@meta-uber/mesh-workspace"
 import { SigningAuthorityChangedError } from "../domain/signingContext"
-import { exportApprovedAutomation } from "./automationActivation"
+import { exportApprovedAutomation, exportAutomationConnectionPacket } from "./automationActivation"
 
 const mocks = vi.hoisted(() => ({ prepare: vi.fn(), resolveContext: vi.fn(), exportAuthorization: vi.fn(),
-  workspaceRole: vi.fn(), admissionAuthority: vi.fn(), readSigningAuthority: vi.fn(), readOwnerHistory: vi.fn(), assertUnfrozen: vi.fn(async () => {}), freezeKey: vi.fn(async () => "freeze-key"),
-  assertHistoryReader: vi.fn(async () => {}), savedConfigs: vi.fn() }))
+  workspaceRole: vi.fn(), admissionAuthority: vi.fn(), readSigningAuthority: vi.fn(), assertUnfrozen: vi.fn(async () => {}), freezeKey: vi.fn(async () => "freeze-key"),
+  assertHistoryReader: vi.fn(async () => {}), savedConfigs: vi.fn(), archiveSource: vi.fn(), archiveEvidence: vi.fn() }))
 
-vi.mock("../app/automation", () => ({ prepareAutomationActivation: mocks.prepare }))
+vi.mock("./workspaceArchivedEngine", () => ({ openWorkspaceArchiveSource: mocks.archiveSource }))
+vi.mock("@meta-uber/mesh-workspace", async (importOriginal) => ({ ...(await importOriginal<typeof MeshWorkspace>()),
+  fetchWorkspaceHistoryBaselineEvidence: mocks.archiveEvidence }))
+
+vi.mock("../app/automation", () => ({ prepareAutomationActivation: mocks.prepare,
+  automationBoardDescription: () => ({ fingerprint: "board" }) }))
 vi.mock("../domain/localSigningContext", () => ({ resolveLocalSigningContext: mocks.resolveContext }))
-vi.mock("../sync/changeAuthorization", () => ({ exportAuthorizationBundle: mocks.exportAuthorization,
+vi.mock("../runtime/changeAuthorization", () => ({ exportAuthorizationBundle: mocks.exportAuthorization,
   workspaceRole: mocks.workspaceRole, localWorkspaceAdmissionAuthority: mocks.admissionAuthority,
   readWorkspaceSigningAuthority: mocks.readSigningAuthority }))
-vi.mock("../sync/peerHistoryArchiveClient", () => ({ readOwnerHistorySnapshotInWorker: mocks.readOwnerHistory }))
-vi.mock("../sync/workspaceMirrorReplica", () => ({ createWorkspaceMirrorReplica: (_app: unknown, _config: unknown, guard: () => void) => ({
-  flushCurrentSnapshot: async () => { guard() },
-}) }))
-vi.mock("../sync/replicaCredentialFreeze", () => ({ assertReplicaCredentialsUnfrozen: mocks.assertUnfrozen,
+vi.mock("./rusty/workspaceSync", () => ({ syncWorkspace: async (_app: unknown, _config: unknown, guard: () => void) => { guard(); return true } }))
+vi.mock("./rusty/replicaCredentialFreeze", () => ({ assertReplicaCredentialsUnfrozen: mocks.assertUnfrozen,
   replicaCredentialFreezeKey: mocks.freezeKey }))
 vi.mock("./automationInstanceClient", () => ({ assertAutomationKeyHistorySupported: mocks.assertHistoryReader }))
-vi.mock("../sync/privateReplicaRepository", () => ({ getReplicaConfigurations: mocks.savedConfigs }))
+vi.mock("./rusty/privateReplicaRepository", () => ({ getReplicaConfigurations: mocks.savedConfigs }))
 
 beforeAll(async () => {
   const wasm = await readFile("node_modules/@automerge/automerge/dist/automerge.wasm")
@@ -68,10 +71,13 @@ function fixture() {
 
 function readyMocks(state: Fixture) {
   mocks.savedConfigs.mockResolvedValue([state.config])
+  const baseline = { signed: "checkpoint-signature", document: "checkpoint-document", objects: {} }
+  mocks.archiveSource.mockResolvedValue({ lineage: [baseline], identity: () => "baseline", read: () => vi.fn(),
+    ensureCurrent: vi.fn(async () => {}), dispose: vi.fn() })
+  mocks.archiveEvidence.mockResolvedValue(baseline)
   mocks.workspaceRole.mockResolvedValue("owner")
   mocks.admissionAuthority.mockResolvedValue(state.authority)
   mocks.readSigningAuthority.mockReset().mockResolvedValue({ invalid: false, authority: { scopeAuthoritySnapshot: state.scopeAuthoritySnapshot } })
-  mocks.readOwnerHistory.mockReset().mockResolvedValue(undefined)
   mocks.exportAuthorization.mockResolvedValue({ version: 1, records: [], authority: state.authority.authority })
   mocks.prepare.mockImplementation(async (input: Record<string, unknown>) => {
     const factory = input.signingContext as ((purpose: string, binding: Record<string, string | number>) => Promise<unknown>) | undefined
@@ -95,6 +101,31 @@ describe("automation activation signing boundary", () => {
     mocks.assertUnfrozen.mockReset().mockResolvedValue(undefined)
     mocks.freezeKey.mockReset().mockResolvedValue("freeze-key")
     mocks.savedConfigs.mockReset()
+  })
+
+  it("uses only the engine's active signed routes for direct approval without Rusty", async () => {
+    const state = fixture()
+    readyMocks(state)
+    mocks.savedConfigs.mockResolvedValue([])
+    const peer = { advertisement: { payload: { deviceId: "holder", endpoint: "peer" }, signature: "signed" } }
+    const relayUrl = "https://relay.example.test"
+    const { peerStore } = await import("./peer/peerStore")
+    const readCredential = vi.spyOn(peerStore, "getWorkspaceCredential").mockResolvedValue(null)
+    const relays = vi.spyOn(await import("../browserRelaySettings"), "browserRelayUrls").mockReturnValue([relayUrl])
+    const checkpoint = vi.spyOn(await import("../storageJournal"), "readWorkspaceEngineCheckpoint")
+      .mockResolvedValue({ configuration: "{}", bytes: "checkpoint", authorityFingerprint: "authority" })
+    const evaluate = vi.spyOn(await import("../runtime/workspaceEngineWorkerClient"), "evaluateWorkspaceInWorker")
+      .mockResolvedValue(JSON.stringify({ peerRoutes: [peer] }))
+    try {
+      const approve = () => exportAutomationConnectionPacket(state.host as never, {} as never, state.doc.id, "board", {} as never)
+      const packet = JSON.parse(await approve())
+      expect(packet.blind).toBeUndefined()
+      expect(mocks.prepare).toHaveBeenCalledWith(expect.objectContaining({ mesh: { version: 1, routes: [{ relayUrl, peer }] } }))
+      expect(evaluate).toHaveBeenCalledWith("{}", "null", "checkpoint", '{"type":"inspectPeerRoutes"}', expect.any(Number))
+      evaluate.mockResolvedValue(JSON.stringify({ peerRoutes: [] }))
+      await expect(approve()).rejects.toThrow("No workspace synchronization route")
+      expect(mocks.prepare).toHaveBeenCalledOnce()
+    } finally { readCredential.mockRestore(); relays.mockRestore(); checkpoint.mockRestore(); evaluate.mockRestore() }
   })
 
   it("retries an interrupted authority read before writing an approval once", async () => {
@@ -161,7 +192,6 @@ describe("automation activation signing boundary", () => {
     const state = fixture()
     readyMocks(state)
     const checkpoint = { signedJson: "checkpoint-signature", document: "checkpoint-document", proofs: [] }
-    mocks.readOwnerHistory.mockResolvedValue(checkpoint)
     const worker = { origin: "https://worker.example.test", integrationId: "legacy-route", definitionId: "typed-definition",
       personId: "worker-person", identityPublicKey: "worker-public", deviceId: "worker-device",
       devicePublicKey: "worker-device-public", deviceCertificate: { signature: "worker-cert" } }
@@ -172,9 +202,9 @@ describe("automation activation signing boundary", () => {
       initial: { scopeAuthoritySnapshot: state.scopeAuthoritySnapshot, history: checkpoint,
         authorization: { authority: { currentOwner: { certificates: expect.arrayContaining([{ signature: "prepared-leaf" }]) } } } } })
     expect(mocks.readSigningAuthority).toHaveBeenCalledWith(state.doc.id)
-    expect(mocks.readOwnerHistory).toHaveBeenCalledWith(state.doc.id, expect.any(Function))
+    expect(mocks.archiveSource).toHaveBeenCalledWith(state.host, state.doc.id)
     expect(mocks.workspaceRole).toHaveBeenCalledWith(state.doc, state.profile)
-    expect(mocks.admissionAuthority).toHaveBeenCalledWith(state.doc, state.profile)
+    expect(mocks.admissionAuthority).toHaveBeenCalledWith(state.doc)
     expect(mocks.prepare).toHaveBeenCalledWith(expect.objectContaining({ signingContext: expect.any(Function) }))
     expect(mocks.resolveContext).toHaveBeenCalledTimes(2)
     for (const [, purpose, , options] of mocks.resolveContext.mock.calls) {
@@ -184,6 +214,30 @@ describe("automation activation signing boundary", () => {
       await expect(options.ensureCurrent()).resolves.toBeUndefined()
       await expect(options.currentAuthority()).resolves.toContain("admission-v1")
     }
+  })
+
+  it("rejects approval when original archive evidence cannot be read", async () => {
+    const state = fixture()
+    readyMocks(state)
+    mocks.archiveEvidence.mockRejectedValueOnce(new Error("Archive bootstrap evidence is unavailable"))
+    await expect(exportApprovedAutomation(state.host as never, state.config, JSON.stringify({
+      origin: "https://worker.example.test", integrationId: "route", definitionId: "typed-definition",
+      personId: "worker-person", identityPublicKey: "worker-public", deviceId: "worker-device",
+      devicePublicKey: "worker-device-public", deviceCertificate: { signature: "worker-cert" },
+    }))).rejects.toThrow("Archive bootstrap evidence is unavailable")
+  })
+
+  it("omits archive history only when the verified SDK lineage is empty", async () => {
+    const state = fixture()
+    readyMocks(state)
+    mocks.archiveSource.mockResolvedValue({ lineage: [], ensureCurrent: vi.fn(async () => {}), dispose: vi.fn() })
+    const result = await exportApprovedAutomation(state.host as never, state.config, JSON.stringify({
+      origin: "https://worker.example.test", integrationId: "route", definitionId: "typed-definition",
+      personId: "worker-person", identityPublicKey: "worker-public", deviceId: "worker-device",
+      devicePublicKey: "worker-device-public", deviceCertificate: { signature: "worker-cert" },
+    }))
+    expect(JSON.parse(result).initial).not.toHaveProperty("history")
+    expect(mocks.archiveEvidence).not.toHaveBeenCalled()
   })
 
   it("Given a reactive Rusty config from app state, When exporting approval, Then snapshot JSON values before async work", async () => {

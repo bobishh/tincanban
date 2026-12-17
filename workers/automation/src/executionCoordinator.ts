@@ -1,3 +1,6 @@
+import { encryptReplicaValue, decryptReplicaValue, authenticateReplicaState, authenticatedReplicaBytes,
+  type AuthenticatedReplicaState } from "./replicaStateCipher";
+export { decryptParticipantReplicaState } from "./replicaStateCipher";
 import { runPipeline, type AutomationEvent, type AutomationPipelineResult } from "./pipeline";
 import { parseIntegrations, type AutomationIntegration } from "./configuration";
 import type { ExecutionAdapters, ExecutionContextPort, ExecutionEnvironment, ExecutionSqlTransactionPort } from "./executionPorts";
@@ -50,8 +53,8 @@ export function writeReplicaChunksAtomically(storage: ExecutionSqlTransactionPor
       );
     }
     storage.sql.exec(
-      `INSERT INTO automation_replica (singleton, encrypted_packet, encrypted_state, state_generation, updated_at)
-       VALUES (1, NULL, NULL, ?, ?) ON CONFLICT(singleton) DO UPDATE SET encrypted_state = NULL,
+      `INSERT INTO automation_replica (singleton, state_generation, updated_at)
+       VALUES (1, ?, ?) ON CONFLICT(singleton) DO UPDATE SET
        state_generation = excluded.state_generation, updated_at = excluded.updated_at`, generation, updatedAt,
     );
     if (previous && previous !== generation) storage.sql.exec(
@@ -127,9 +130,7 @@ export class ExecutionCoordinator {
         );
         CREATE TABLE IF NOT EXISTS automation_replica (
           singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-          encrypted_packet TEXT,
-          encrypted_state TEXT,
-          state_generation TEXT,
+          state_generation TEXT NOT NULL,
           updated_at INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS automation_replica_chunks (
@@ -175,35 +176,6 @@ export class ExecutionCoordinator {
         );
         CREATE INDEX IF NOT EXISTS events_queue ON events(status, created_at);
       `);
-      const replicaColumns = new Set(ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(automation_replica)").toArray().map(column => column.name));
-      if (!replicaColumns.has("state_generation")) ctx.storage.sql.exec("ALTER TABLE automation_replica ADD COLUMN state_generation TEXT");
-      const eventColumns = new Set(ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(events)").toArray().map(column => column.name));
-      if (!eventColumns.has("next_attempt_at")) ctx.storage.sql.exec("ALTER TABLE events ADD COLUMN next_attempt_at INTEGER NOT NULL DEFAULT 0");
-      if (!eventColumns.has("command_hash")) ctx.storage.sql.exec("ALTER TABLE events ADD COLUMN command_hash TEXT");
-      if (!eventColumns.has("classification_payload")) ctx.storage.sql.exec("ALTER TABLE events ADD COLUMN classification_payload TEXT");
-      const eventSchema = ctx.storage.sql.exec<{ sql: string }>(
-        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'events'",
-      ).one().sql;
-      if (!eventSchema.includes("'completed'")) {
-        ctx.storage.transactionSync(() => ctx.storage.sql.exec(`
-          DROP INDEX IF EXISTS events_queue;
-          ALTER TABLE events RENAME TO events_legacy;
-          CREATE TABLE events (
-            event_id TEXT PRIMARY KEY, source TEXT NOT NULL CHECK (source IN ('website', 'email')), source_id TEXT NOT NULL,
-            body_hash TEXT NOT NULL, payload TEXT NOT NULL,
-            status TEXT NOT NULL CHECK (status IN ('pending', 'processing', 'review', 'failed', 'applied', 'completed')),
-            attempt INTEGER NOT NULL DEFAULT 0, claimed_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-            result TEXT, command_hash TEXT, classification_payload TEXT, next_attempt_at INTEGER NOT NULL DEFAULT 0,
-            UNIQUE (source, source_id)
-          );
-          INSERT INTO events (event_id, source, source_id, body_hash, payload, status, attempt, claimed_at, created_at, updated_at,
-            result, command_hash, classification_payload, next_attempt_at)
-          SELECT event_id, source, source_id, body_hash, payload, status, attempt, claimed_at, created_at, updated_at,
-            result, command_hash, classification_payload, next_attempt_at FROM events_legacy;
-          DROP TABLE events_legacy;
-          CREATE INDEX events_queue ON events(status, created_at);
-        `));
-      }
       initializeApplicationBindingStorage(ctx.storage);
       new FreshRequestLedger(ctx.storage, "application_review_requests").initialize();
       new FreshRequestLedger(ctx.storage, "automation_instance_requests").initialize();
@@ -259,10 +231,10 @@ export class ExecutionCoordinator {
   observeOwner(registration: OwnerRegistration, nonce: string, origin: string) {
     return this.serializeMutation(async () => {
       this.assertOwnerRegistration(registration);
-      const serialized = await this.loadReplicaState(this.env.EVENT_STORAGE_SECRET!);
-      if (!serialized) return null;
+      const state = await this.loadAuthenticatedReplicaState(this.env.EVENT_STORAGE_SECRET!);
+      if (!state) return null;
       const profile = await this.getIdentityProfile(registration.integrationId, this.env.IDENTITY_STORAGE_SECRET!);
-      const replica = await this.restoreReplica(serialized, profile, this.env.EVENT_STORAGE_SECRET!);
+      const replica = await this.restoreReplica(state, profile, this.env.EVENT_STORAGE_SECRET!);
       return replica.signObservationForRuntime(origin, nonce);
     });
   }
@@ -356,8 +328,9 @@ export class ExecutionCoordinator {
     const activationPacket = this.packetWithTransport(packet);
     let replica: AutomationReplica;
     try {
-      const existing = await this.loadReplicaState(storageSecret);
-      if (existing) {
+      const authenticated = await this.loadAuthenticatedReplicaState(storageSecret);
+      if (authenticated) {
+        const existing = authenticatedReplicaBytes(authenticated);
         const state = JSON.parse(existing) as { grant: unknown; definition?: unknown; blind: AutomationActivationPacket["blind"] };
         const priorAccess = { ...state.blind, cursor: 0, lastUploaded: "" };
         const nextAccess = { ...packet.blind, cursor: 0, lastUploaded: "" };
@@ -365,9 +338,9 @@ export class ExecutionCoordinator {
           canonicalizeJson(state.definition ?? null) !== canonicalizeJson(packet.definition ?? null) ||
           canonicalizeJson(priorAccess) !== canonicalizeJson(nextAccess)) {
           if (!origin || packet.version !== 2) throw new Error("Scope renewal requires a signed enrolled owner request");
-          replica = await AutomationReplica.renew(existing, { ...activationPacket, persist }, profile, origin);
+          replica = await AutomationReplica.renew(authenticated, { ...activationPacket, persist }, profile, origin);
         } else {
-          replica = await this.restoreReplica(existing, profile, storageSecret);
+          replica = await this.restoreReplica(authenticated, profile, storageSecret);
           if (replica.controlForRuntime().state === "deleted") throw new Error("Deleted automation cannot be reactivated");
         }
       } else replica = await AutomationReplica.activate({ ...activationPacket, persist }, profile, origin);
@@ -414,11 +387,16 @@ export class ExecutionCoordinator {
   }
 
   async loadReplicaState(secret: string): Promise<string | null> {
-    const row = this.ctx.storage.sql.exec<{ encrypted_state: string | null; state_generation: string | null }>(
-      "SELECT encrypted_state, state_generation FROM automation_replica WHERE singleton = 1",
+    const state = await this.loadAuthenticatedReplicaState(secret);
+    return state ? authenticatedReplicaBytes(state) : null;
+  }
+
+  private async loadAuthenticatedReplicaState(secret: string): Promise<AuthenticatedReplicaState | null> {
+    const row = this.ctx.storage.sql.exec<{ state_generation: string }>(
+      "SELECT state_generation FROM automation_replica WHERE singleton = 1",
     ).toArray()[0];
     if (!row) return null;
-    if (!row.state_generation) return row.encrypted_state ? decryptReplicaValue(secret, this.ctx.id.name ?? "", "state", row.encrypted_state) : null;
+    if (!row.state_generation) throw new Error("Stored automation replica generation is missing");
     const chunks = this.ctx.storage.sql.exec<{ chunk_index: number; total_chunks: number; data: string }>(
       "SELECT chunk_index, total_chunks, data FROM automation_replica_chunks WHERE kind = 'state' AND generation = ? ORDER BY chunk_index",
       row.state_generation,
@@ -426,7 +404,12 @@ export class ExecutionCoordinator {
     if (!chunks.length || chunks.some((chunk, index) => chunk.chunk_index !== index || chunk.total_chunks !== chunks.length)) {
       throw new Error("Stored automation replica chunks are incomplete");
     }
-    return decryptReplicaValue(secret, this.ctx.id.name ?? "", "state", chunks.map(chunk => chunk.data).join(""));
+    return authenticateReplicaState(secret, this.ctx.id.name ?? "", chunks.map(chunk => chunk.data).join(""));
+  }
+
+  private async authenticateCandidate(secret: string, serialized: string): Promise<AuthenticatedReplicaState> {
+    const integrationId = this.ctx.id.name ?? "";
+    return authenticateReplicaState(secret, integrationId, await encryptReplicaValue(secret, integrationId, "state", serialized));
   }
 
   async enqueueWebsite(input: {
@@ -725,7 +708,7 @@ export class ExecutionCoordinator {
       let response: AutomationInstanceIdentityProof | ActivationResult;
       const publishGuard = async (serialized: string) => {
         await guard();
-        const candidate = await AutomationReplica.inspectForManagement(serialized, profile, async () => {});
+        const candidate = await AutomationReplica.inspectForManagement(await this.authenticateCandidate(this.env.EVENT_STORAGE_SECRET!, serialized), profile, async () => {});
         candidate.assertOwner(owner, payload.deviceId);
         await verifyAutomationInstanceRequest(proof, expected);
       };
@@ -784,23 +767,28 @@ export class ExecutionCoordinator {
       "SELECT transition_id, storage_binding, source_heads FROM automation_history_transition WHERE singleton = 1").toArray()[0];
   }
 
-  private historyStorageBinding(inspector: AutomationManagementInspector, storage: AutomationInstancePrepareHistoryBody["storage"]): string {
-    const { blind } = JSON.parse(inspector.serialize()) as { blind: AutomationActivationPacket["blind"] };
-    const binding = canonicalizeJson({ origin: blind.origin, scopeId: blind.scopeId, keyEpoch: blind.keyEpoch, servicePublicKey: blind.servicePublicKey });
-    if (binding !== canonicalizeJson(storage)) throw new Error("History maintenance targets another pinned storage scope");
-    return binding;
+  private storageTransition(): { transition_id: string; storage_binding: string } | undefined {
+    return this.ctx.storage.sql.exec<{ transition_id: string; storage_binding: string }>(
+      "SELECT transition_id, storage_binding FROM automation_storage_transition WHERE singleton = 1").toArray()[0];
+  }
+
+  private assertStorageNotFrozen(): void {
+    if (this.historyTransition()) throw new Error("History transition is frozen; queued events stay available");
+    if (this.storageTransition()) throw new Error("Storage credential transition is frozen; queued events stay available");
   }
 
   private async prepareManagedHistory(inspector: AutomationManagementInspector, body: AutomationInstancePrepareHistoryBody,
     guard: () => Promise<void>): Promise<AutomationManagementInspector> {
-    const binding = this.historyStorageBinding(inspector, body.storage), frozen = this.historyTransition();
+    const value = JSON.parse(inspector.serialize()) as { blind?: AutomationActivationPacket["blind"] };
+    const blind = value.blind;
+    if (!blind || canonicalizeJson({ origin: blind.origin, scopeId: blind.scopeId, keyEpoch: blind.keyEpoch,
+      servicePublicKey: blind.servicePublicKey }) !== canonicalizeJson(body.storage)) throw new Error("History transition targets another Rusty scope or epoch");
+    const binding = canonicalizeJson(body.storage), frozen = this.historyTransition();
     if (frozen) {
       if (frozen.transition_id !== body.transitionId || frozen.storage_binding !== binding) throw new Error("Another history transition is pending");
-      await guard(); return inspector;
+      await guard();
+      return inspector;
     }
-    const completed = this.ctx.storage.sql.exec<{ transition_id: string }>(
-      "SELECT transition_id FROM automation_history_transition_completed WHERE singleton = 1").toArray()[0];
-    if (completed?.transition_id === body.transitionId) throw new Error("History transition already completed; use its exact activation acknowledgement");
     const heads = await inspector.prepareHistory(body.scopeAuthoritySnapshot, guard);
     await guard();
     this.ctx.storage.sql.exec("INSERT INTO automation_history_transition (singleton, transition_id, storage_binding, source_heads) VALUES (1, ?, ?, ?)",
@@ -813,31 +801,33 @@ export class ExecutionCoordinator {
   private async activateManagedHistory(inspector: AutomationManagementInspector,
     profile: Awaited<ReturnType<typeof profileFromIdentitySeedForDevice>>, body: AutomationInstanceActivateHistoryBody,
     guard: () => Promise<void>, publishGuard: (next: string) => Promise<void>,
-    observe: (next: AutomationManagementInspector) => void): Promise<AutomationManagementInspector> {
-    const binding = this.historyStorageBinding(inspector, body.storage), frozen = this.historyTransition();
+    observeInspector: (next: AutomationManagementInspector) => void): Promise<AutomationManagementInspector> {
+    const binding = canonicalizeJson(body.storage), frozen = this.historyTransition();
     if (!frozen) {
       const completed = this.ctx.storage.sql.exec<{ transition_id: string; storage_binding: string; baseline_id: string }>(
         "SELECT transition_id, storage_binding, baseline_id FROM automation_history_transition_completed WHERE singleton = 1").toArray()[0];
-      if (completed?.transition_id !== body.transitionId || completed.storage_binding !== binding || completed.baseline_id !== body.baselineId ||
-        inspector.historyBaselineId() !== body.baselineId) throw new Error("History activation requires its exact prepared transition");
-      await guard(); return inspector;
+      if (!completed || completed.transition_id !== body.transitionId || completed.storage_binding !== binding ||
+          completed.baseline_id !== body.baselineId || inspector.historyBaselineId() !== body.baselineId) {
+        throw new Error("History transition was not prepared");
+      }
+      await guard();
+      return inspector;
     }
-    if (frozen.transition_id !== body.transitionId || frozen.storage_binding !== binding) throw new Error("History activation requires its exact prepared transition");
-    const original = inspector.serialize(), secret = this.env.EVENT_STORAGE_SECRET!;
+    if (frozen.transition_id !== body.transitionId || frozen.storage_binding !== binding) throw new Error("History transition binding changed");
+    const sourceHeads: unknown = JSON.parse(frozen.source_heads);
+    if (!Array.isArray(sourceHeads) || sourceHeads.some(head => typeof head !== "string" || !/^[a-f0-9]{64}$/.test(head))) {
+      throw new Error("History transition heads are invalid");
+    }
+    await inspector.activateHistory(body.baselineId, sourceHeads, guard);
+    const serialized = inspector.serialize(), secret = this.env.EVENT_STORAGE_SECRET!;
+    await publishGuard(serialized);
     const generation = this.ctx.storage.sql.exec<{ state_generation: string | null }>(
       "SELECT state_generation FROM automation_replica WHERE singleton = 1").one().state_generation;
-    let candidateBytes = original;
-    let candidate = await AutomationReplica.inspectForManagement(original, profile, async value => { candidateBytes = value; });
-    observe(candidate);
-    await candidate.drainPending(guard);
-    await candidate.pull(guard);
-    await candidate.verifyHistory(body.baselineId, JSON.parse(frozen.source_heads) as string[], guard);
-    candidateBytes = candidate.serialize();
-    await publishGuard(candidateBytes); await guard();
-    if (await this.loadReplicaState(secret) !== original) throw new Error("Stored Worker source changed during history activation");
-    await this.persistReplicaState(secret, candidateBytes, async () => { await publishGuard(candidateBytes); await guard(); }, () => {
+    await this.persistReplicaState(secret, serialized, async () => { await publishGuard(serialized); await guard(); }, () => {
       const current = this.historyTransition();
-      if (current?.transition_id !== body.transitionId || current.storage_binding !== frozen.storage_binding || current.source_heads !== frozen.source_heads) throw new Error("History freeze changed before activation");
+      if (!current || current.transition_id !== frozen.transition_id || current.storage_binding !== binding || current.source_heads !== frozen.source_heads) {
+        throw new Error("History transition changed before publication");
+      }
       this.ctx.storage.sql.exec(`INSERT INTO automation_history_transition_completed (singleton, transition_id, storage_binding, baseline_id)
         VALUES (1, ?, ?, ?) ON CONFLICT(singleton) DO UPDATE SET transition_id = excluded.transition_id,
         storage_binding = excluded.storage_binding, baseline_id = excluded.baseline_id`, body.transitionId, binding, body.baselineId);
@@ -845,20 +835,12 @@ export class ExecutionCoordinator {
     }, generation);
     this.loadedReplica = undefined;
     this.loadedInspector = undefined;
-    candidate = await AutomationReplica.inspectForManagement(candidateBytes, profile, value => this.saveReplicaState(secret, value));
-    observe(candidate);
+    const authenticated = await this.loadAuthenticatedReplicaState(secret);
+    if (!authenticated || authenticatedReplicaBytes(authenticated) !== serialized) throw new Error("Completed history transition changed before inspection");
+    const result = await AutomationReplica.inspectForManagement(authenticated, profile, next => this.saveReplicaState(secret, next));
+    observeInspector(result);
     await this.scheduleEarlierAlarm(Date.now() + controlPollMs);
-    return candidate;
-  }
-
-  private storageTransition(): { transition_id: string; storage_binding: string } | undefined {
-    return this.ctx.storage.sql.exec<{ transition_id: string; storage_binding: string }>(
-      "SELECT transition_id, storage_binding FROM automation_storage_transition WHERE singleton = 1").toArray()[0];
-  }
-
-  private assertStorageNotFrozen(): void {
-    if (this.historyTransition()) throw new Error("History transition is frozen; queued events stay available");
-    if (this.storageTransition()) throw new Error("Storage credential transition is frozen; queued events stay available");
+    return result;
   }
 
   private async prepareManagedStorageRotation(inspector: AutomationManagementInspector, body: AutomationInstancePrepareRotationBody,
@@ -939,7 +921,7 @@ export class ExecutionCoordinator {
     }, generation);
     this.loadedReplica = undefined;
     this.loadedInspector = undefined;
-    candidate = await AutomationReplica.inspectForManagement(candidateBytes, profile, value => this.saveReplicaState(secret, value));
+    candidate = await AutomationReplica.inspectForManagement(await this.authenticateCandidate(secret, candidateBytes), profile, value => this.saveReplicaState(secret, value));
     observeInspector(candidate);
     await this.scheduleEarlierAlarm(Date.now() + controlPollMs);
     return candidate;
@@ -964,7 +946,7 @@ export class ExecutionCoordinator {
       };
       await this.persistReplicaState(secret, next, beforeCommit, undefined, generation);
     };
-    return AutomationReplica.refreshStoragePolicy(serialized, profile, receipt.payload.revision, persist, guard);
+    return AutomationReplica.refreshStoragePolicy(await this.authenticateCandidate(secret, serialized), profile, receipt.payload.revision, persist, guard);
   }
 
   private async managementInspectorNow(recovery?: { workspaceId: string; personId: string;
@@ -973,8 +955,9 @@ export class ExecutionCoordinator {
     if (!this.ctx.storage.sql.exec("SELECT singleton FROM automation_replica WHERE singleton = 1").toArray().length) return null;
     if (!this.env.EVENT_STORAGE_SECRET || !this.env.IDENTITY_STORAGE_SECRET) throw new Error("Automation storage is not configured");
     const storageSecret = this.env.EVENT_STORAGE_SECRET;
-    let serialized = await this.loadReplicaState(storageSecret);
-    if (!serialized) return null;
+    let authenticated = await this.loadAuthenticatedReplicaState(storageSecret);
+    if (!authenticated) return null;
+    let serialized = authenticatedReplicaBytes(authenticated);
     const profile = await this.existingIdentityProfile(this.ctx.id.name!, this.env.IDENTITY_STORAGE_SECRET);
     if (!profile) throw new Error("Stored replica has no existing executor identity");
     const profileFingerprint = participantProfileFingerprint(profile);
@@ -990,12 +973,14 @@ export class ExecutionCoordinator {
     const transport = this.replicaTransport();
     let inspector: AutomationManagementInspector;
     try {
-      inspector = await AutomationReplica.inspectForManagement(serialized, profile, persist, transport);
+      inspector = await AutomationReplica.inspectForManagement(authenticated, profile, persist, transport);
     } catch (error) {
       if (!(error instanceof AutomationAdmissionCheckpointUnavailable) || !recovery) throw error;
-      serialized = await AutomationReplica.recoverAutomationAdmissionCheckpoint(serialized, profile, persist,
+      serialized = await AutomationReplica.recoverAutomationAdmissionCheckpoint(authenticated, profile, persist,
         recovery.guard, recovery, transport);
-      inspector = await AutomationReplica.inspectForManagement(serialized, profile, persist, transport);
+      authenticated = await this.loadAuthenticatedReplicaState(storageSecret);
+      if (!authenticated || authenticatedReplicaBytes(authenticated) !== serialized) throw new Error("Recovered Worker replica changed before inspection");
+      inspector = await AutomationReplica.inspectForManagement(authenticated, profile, persist, transport);
     }
     owned = { serialized, storageSecret, profileFingerprint, inspector };
     this.loadedInspector = owned;
@@ -1038,7 +1023,7 @@ export class ExecutionCoordinator {
     observeInspector(candidate);
     await guard();
     await this.scheduleEarlierAlarm(Date.now() + controlPollMs);
-    try { await replica.sync({ publishAfterPending: true }); }
+    try { await replica.sync(); }
     catch {
       return { ok: false, status: 503, error: "Approval saved. Workspace synchronization is pending." };
     }
@@ -1410,20 +1395,21 @@ export class ExecutionCoordinator {
     if (!secret || !identitySecret) return null;
     const integrationId = this.ctx.id.name ?? "unknown";
     const stageAttributes = (phase: string) => ({ "integration.id": integrationId, "automation.phase": phase });
-    const serialized = await withAutomationSpan(automationTelemetry(), "automation.control.load-replica-state",
-      stageAttributes("load-replica-state"), () => this.loadReplicaState(secret));
-    if (!serialized) return null;
+    const authenticated = await withAutomationSpan(automationTelemetry(), "automation.control.load-replica-state",
+      stageAttributes("load-replica-state"), () => this.loadAuthenticatedReplicaState(secret));
+    if (!authenticated) return null;
     const profile = await withAutomationSpan(automationTelemetry(), "automation.control.load-identity-profile",
       stageAttributes("load-identity-profile"), () => this.getIdentityProfile(integrationId, identitySecret));
     const replica = await withAutomationSpan(automationTelemetry(), "automation.control.restore-replica",
-      stageAttributes("restore-replica"), () => this.restoreReplica(serialized, profile, secret));
+      stageAttributes("restore-replica"), () => this.restoreReplica(authenticated, profile, secret));
     await replica.sync();
     return replica;
   }
 
-  private async restoreReplica(serialized: string, profile: Awaited<ReturnType<typeof profileFromIdentitySeedForDevice>>,
+  private async restoreReplica(authenticated: AuthenticatedReplicaState, profile: Awaited<ReturnType<typeof profileFromIdentitySeedForDevice>>,
     storageSecret: string): Promise<AutomationReplica> {
     this.assertStorageNotFrozen();
+    const serialized = authenticatedReplicaBytes(authenticated);
     // Always read and decrypt durable evidence first. Only an exact match may reuse its verification.
     const cached = this.loadedReplica;
     const profileFingerprint = participantProfileFingerprint(profile);
@@ -1431,7 +1417,7 @@ export class ExecutionCoordinator {
       cached.profileFingerprint === profileFingerprint) return cached.replica;
     this.loadedReplica = undefined;
     let owned: CachedReplica | undefined;
-    const replica = await AutomationReplica.restore(serialized, profile,
+    const replica = await AutomationReplica.restore(authenticated, profile,
       async value => {
         if (owned) return this.persistReplicaState(storageSecret, value, undefined, undefined, undefined, owned);
         const generation = this.ctx.storage.sql.exec<{ state_generation: string | null }>(
@@ -1477,6 +1463,7 @@ export class ExecutionCoordinator {
   } | { kind: "review"; reason: string } | CompletedEmail | null> {
     const recorded = replica?.appliedForRuntime(eventId);
     if (recorded && replica) {
+      if (recorded.kind === "task") throw new Error("Task event cannot be reused for application intake");
       if (binding && (recorded.kind === "lead" || recorded.cardId !== binding.proof.signed.payload.cardId)) {
         throw new ApplicationBindingReviewError("Recorded application action differs from its owner binding");
       }
@@ -1683,35 +1670,6 @@ function encodeBytes(value: Uint8Array): string {
   let binary = "";
   for (let offset = 0; offset < value.length; offset += 0x8000) binary += String.fromCharCode(...value.subarray(offset, offset + 0x8000));
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-}
-
-async function encryptReplicaValue(secret: string, integrationId: string, kind: "packet" | "state" | `review-response:${string}` | `instance-response:${string}`, value: string): Promise<string> {
-  const key = await replicaStorageKey(secret);
-  const nonce = crypto.getRandomValues(new Uint8Array(12));
-  const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce,
-    additionalData: new TextEncoder().encode(`TIN/automation-replica/v1/${integrationId}/${kind}`), tagLength: 128 },
-  key, new TextEncoder().encode(value));
-  return `${encodeBytes(nonce)}.${encodeBytes(new Uint8Array(ciphertext))}`;
-}
-
-async function decryptReplicaValue(secret: string, integrationId: string, kind: "packet" | "state" | `review-response:${string}` | `instance-response:${string}`, value: string): Promise<string> {
-  const [nonceValue, ciphertextValue, extra] = value.split(".");
-  if (!nonceValue || !ciphertextValue || extra !== undefined) throw new Error("Stored automation replica is invalid");
-  const plaintext = await crypto.subtle.decrypt({ name: "AES-GCM", iv: decodeBytes(nonceValue),
-    additionalData: new TextEncoder().encode(`TIN/automation-replica/v1/${integrationId}/${kind}`), tagLength: 128 },
-  await replicaStorageKey(secret), decodeBytes(ciphertextValue));
-  return new TextDecoder("utf-8", { fatal: true }).decode(plaintext);
-}
-
-/** Decode the existing encrypted participant state for read-only operator inventory tools. */
-export function decryptParticipantReplicaState(secret: string, integrationId: string, value: string): Promise<string> {
-  return decryptReplicaValue(secret, integrationId, "state", value);
-}
-
-async function replicaStorageKey(secret: string): Promise<CryptoKey> {
-  if (new TextEncoder().encode(secret).byteLength < 32) throw new Error("Event storage secret must contain at least 32 bytes");
-  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`TIN/event-key/v1/${secret}`));
-  return crypto.subtle.importKey("raw", bytes, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
 }
 
 function decodeBytes(value: string): Uint8Array {

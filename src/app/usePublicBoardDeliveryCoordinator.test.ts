@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   role: vi.fn(), ownerHook: vi.fn(), editorHook: vi.fn(),
 }))
 vi.mock("@automerge/automerge/slim", () => ({ getHeads: () => ["a".repeat(64)] }))
-vi.mock("../sync/changeAuthorization", () => ({ workspaceRole: mocks.role }))
+vi.mock("../runtime/changeAuthorization", () => ({ workspaceRole: mocks.role }))
 vi.mock("./usePublicBoardAccess", () => ({ usePublicBoardAccess: mocks.ownerHook }))
 vi.mock("./usePublicBoardDelivery", () => ({ usePublicBoardDelivery: mocks.editorHook }))
 

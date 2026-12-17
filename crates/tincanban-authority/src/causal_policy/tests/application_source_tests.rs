@@ -1054,6 +1054,24 @@ fn a_scalar_edit_near_long_unchanged_prose_inspects_only_its_own_operation() {
 }
 
 #[test]
+fn historical_text_edits_keep_their_entity_after_the_parent_is_deleted() {
+    let (mut doc, owner, _, device, _, _) = source_base();
+    let entities = doc.get(ROOT, "entities").unwrap().unwrap().1;
+    let card = doc.get(&entities, "card").unwrap().unwrap().1;
+    let title = doc.put_object(card, "title", ObjType::Text).unwrap();
+    commit_owner_edit(&mut doc, &owner, &device);
+    doc.splice_text(title, 0, 0, "Archived").unwrap();
+    commit_owner_edit(&mut doc, &owner, &device);
+    let change = doc.get_changes(&[]).pop().unwrap();
+    doc.delete(entities, "card").unwrap();
+    commit_owner_edit(&mut doc, &owner, &device);
+    assert_eq!(
+        touched_entity_ids(doc.document(), &change).unwrap(),
+        BTreeSet::from(["card".to_owned()])
+    );
+}
+
+#[test]
 fn only_root_entities_operations_require_the_rebinding_check() {
     let (mut doc, owner, _seed, device, _certs, _) = source_base();
     doc.put(ROOT, "title", "Renamed workspace").unwrap();
@@ -1065,31 +1083,6 @@ fn only_root_entities_operations_require_the_rebinding_check() {
     commit_owner_edit(&mut doc, &owner, &device);
     let change = doc.get_changes(&[]).last().unwrap().clone();
     assert!(change_may_rebind_workspace_entities(&change));
-}
-
-#[test]
-fn source_touch_scan_can_prove_new_root_title_text_is_outside_entities() {
-    use automerge::legacy::{ObjectId, OpId};
-
-    let (mut doc, owner, _seed, device, _certs, _) = source_base();
-    let title = doc.put_object(ROOT, "title", ObjType::Text).unwrap();
-    doc.splice_text(&title, 0, 0, "Workspace title").unwrap();
-    commit_owner_edit(&mut doc, &owner, &device);
-    let change = doc.get_changes(&[]).last().unwrap().clone();
-    let expanded = change.decode();
-    let title_id = ObjectId::Id(OpId::new(expanded.start_op.get(), &expanded.actor_id));
-    assert!(safe_created_root_path_objects(&expanded).contains(&title_id));
-
-    let entities = doc.get(ROOT, "entities").unwrap().unwrap().1;
-    let card_title = doc
-        .put_object(&entities, "card-title", ObjType::Text)
-        .unwrap();
-    doc.splice_text(&card_title, 0, 0, "Card title").unwrap();
-    commit_owner_edit(&mut doc, &owner, &device);
-    let change = doc.get_changes(&[]).last().unwrap().clone();
-    let expanded = change.decode();
-    let card_title_id = ObjectId::Id(OpId::new(expanded.start_op.get(), &expanded.actor_id));
-    assert!(!safe_created_root_path_objects(&expanded).contains(&card_title_id));
 }
 
 #[test]

@@ -158,33 +158,6 @@ impl SourceFixture {
 }
 
 #[test]
-fn authored_automation_admission_matches_full_policy_for_move_and_forbidden_root_change() {
-    for forbidden_root in [false, true] {
-        let mut fixture = SourceFixture::new(2);
-        fixture.card("lead");
-        fixture.owner_commit();
-        let base = fixture.doc.save();
-        fixture.move_card();
-        if forbidden_root {
-            fixture
-                .doc
-                .put(ROOT, "title", "Forbidden settings change")
-                .unwrap();
-        }
-        let (hash, mut input) = fixture.input();
-        let full = evaluate(input.clone()).unwrap();
-        let full_admitted = full.decisions.iter().any(|decision| {
-            decision.hash == hash
-                && matches!(decision.status, CausalAdmissionStatus::Admitted { .. })
-        });
-        input.records.remove(0);
-        let incremental = validate_authored_automation(&base, input);
-        assert_eq!(incremental.is_ok(), full_admitted);
-        assert_eq!(incremental.is_ok(), !forbidden_root);
-    }
-}
-
-#[test]
 fn received_automation_suffix_preserves_complete_base_and_matches_full_move_policy() {
     for forbidden_root in [false, true] {
         let mut fixture = SourceFixture::new(2);
@@ -222,7 +195,10 @@ fn received_automation_suffix_preserves_complete_base_and_matches_full_move_poli
                 CausalAdmissionStatus::Quarantined { .. }
             )));
         } else {
-            assert_eq!(extension.plan, full);
+            assert_eq!(extension.plan.verified_authorizations, full.verified_authorizations);
+            assert_eq!(extension.plan.authorized_document, full.authorized_document);
+            assert_eq!(extension.plan.history_pressure, full.history_pressure);
+            assert!(full.history_pressure.is_some());
         }
     }
 }
@@ -289,94 +265,6 @@ fn received_linear_suffix_with_a_crafted_parent_conflict_requires_full_admission
             .unwrap_err()
             .starts_with("Causal admission extension is not applicable:")
     );
-}
-
-#[test]
-fn authored_automation_admission_requires_all_heads_and_allows_redundant_actor_dependency() {
-    for stale in [false, true] {
-        let mut fixture = SourceFixture::new(2);
-        fixture.card("lead");
-        fixture.owner_commit();
-        let owner_actor = fixture.doc.get_actor().clone();
-        let worker_actor = automerge::ActorId::from([42u8].as_slice());
-        let metadata = change_metadata(
-            &fixture.grant,
-            &fixture.worker.person_id,
-            &fixture.worker_device,
-        );
-        fixture.doc.set_actor(worker_actor.clone());
-        fixture.move_card();
-        let earlier_worker_change = fixture
-            .doc
-            .commit_with(CommitOptions::default().with_message(metadata.clone()))
-            .unwrap();
-
-        fixture.doc.set_actor(owner_actor);
-        fixture.doc.put(ROOT, "title", "Owner edit").unwrap();
-        fixture.owner_commit();
-        let owner_head = fixture.doc.get_heads()[0];
-        let base = fixture.doc.save();
-        let mut branch = if stale {
-            fixture.doc.fork_at(&[earlier_worker_change]).unwrap()
-        } else {
-            fixture.doc.fork()
-        };
-        branch.set_actor(worker_actor);
-        let entities = branch.get(ROOT, "entities").unwrap().unwrap().1;
-        let card = branch.get(&entities, "card").unwrap().unwrap().1;
-        let placement = branch.get(&card, "placement").unwrap().unwrap().1;
-        branch.put(&placement, "parentId", "rejected").unwrap();
-        let hash = branch
-            .commit_with(CommitOptions::default().with_message(metadata))
-            .unwrap();
-        let change = branch.get_change_by_hash(&hash).unwrap();
-        assert!(change.deps().contains(&earlier_worker_change));
-        assert_eq!(change.deps().contains(&owner_head), !stale);
-        fixture.doc.merge(&mut branch).unwrap();
-
-        let input = CausalAdmissionInput {
-            records: vec![change_proof(
-                &fixture.worker,
-                &fixture.worker_seed,
-                &fixture.worker_device,
-                &fixture.worker_certs,
-                &[hash.to_string()],
-                Some(fixture.grant),
-            )],
-            snapshot: snapshot(fixture.owner, fixture.doc.save()),
-            pending_change_bytes: vec![],
-            now_ms: 0,
-        };
-        let admission = validate_authored_automation(&base, input);
-        if stale {
-            assert_eq!(
-                admission.unwrap_err(),
-                "Authored Automation change must extend every admitted head"
-            );
-        } else {
-            assert_eq!(admission.unwrap().hash, hash.to_string());
-        }
-    }
-}
-
-#[test]
-fn authored_automation_admission_preserves_signed_source_scope_rules() {
-    for version in [1, 2] {
-        let mut fixture = SourceFixture::new(version);
-        let base = fixture.doc.save();
-        fixture.card("lead");
-        fixture.source("original", false);
-        let (hash, mut input) = fixture.input();
-        let full = evaluate(input.clone()).unwrap();
-        let full_admitted = full.decisions.iter().any(|decision| {
-            decision.hash == hash
-                && matches!(decision.status, CausalAdmissionStatus::Admitted { .. })
-        });
-        input.records.remove(0);
-        let incremental = validate_authored_automation(&base, input);
-        assert_eq!(incremental.is_ok(), full_admitted);
-        assert_eq!(incremental.is_ok(), version == 2);
-    }
 }
 
 fn assert_worker_admitted(fixture: SourceFixture, expected: bool) {

@@ -17,7 +17,7 @@ beforeAll(async () => {
   await Automerge.initializeWasm(new Uint8Array(await readFile("node_modules/@automerge/automerge/dist/automerge.wasm")))
 })
 
-vi.mock("./sync/localWorkspaceOwnership", () => {
+vi.mock("./app/peer/localWorkspaceOwnership", () => {
   throw new Error("Heavy local ownership recovery module loaded without a pending intent")
 })
 
@@ -34,8 +34,7 @@ describe("identity-scoped local workspace catalog", () => {
     const failure = new Error("Catalog persistence unavailable")
     let saved = root
     const storage = {
-      listWorkspaces: async () => [{ id: "owned", title: "Owned" }],
-      listArchivedWorkspaces: async () => [{ id: "archived", title: "Archived" }],
+      listWorkspaceCatalog: async () => ({ available: [{ id: "owned", title: "Owned" }], archived: [{ id: "archived", title: "Archived" }] }),
       readWorkspaceOwner: WorkspaceStorage.prototype.readWorkspaceOwner,
       loadWorkspaceDoc: async (id: string) => {
         const doc = Automerge.from(createWorkspaceDoc(id, id, profile.identity.personId, "blank"))
@@ -101,13 +100,12 @@ describe("identity-scoped local workspace catalog", () => {
       ["foreign-owned", "another-identity"],
     ])
     const storage = {
-      listWorkspaces: vi.fn().mockResolvedValue([
+      listWorkspaceCatalog: vi.fn().mockResolvedValue({ available: [
         { id: "retained-owned", title: "Retained" },
         { id: "forgotten-owned", title: "Forgotten" },
         { id: "foreign-owned", title: "Foreign" },
         { id: "stale-anonymous", title: "Anonymous" },
-      ]),
-      listArchivedWorkspaces: vi.fn().mockResolvedValue([{ id: "archived-owned", title: "Archived" }]),
+      ], archived: [{ id: "archived-owned", title: "Archived" }] }),
       readWorkspaceOwner: vi.fn(async (id: string) => owners.get(id)),
       updatePersonalRootForIdentity: vi.fn(async (_personId: string, update: (current: typeof root | null) => Promise<typeof root | null>) => {
         const previous = savedRoot
@@ -143,8 +141,7 @@ describe("identity-scoped local workspace catalog", () => {
     const otherIdentity = { ...profile.identity, personId: "another-identity" }
     const otherRoot = createPersonalRoot({ ...profile, identity: otherIdentity }, "certificate")
     const storage = {
-      listWorkspaces: vi.fn().mockResolvedValue([{ id: "current-owned", title: "Current" }]),
-      listArchivedWorkspaces: vi.fn().mockResolvedValue([]),
+      listWorkspaceCatalog: vi.fn().mockResolvedValue({ available: [{ id: "current-owned", title: "Current" }], archived: [] }),
       readWorkspaceOwner: vi.fn(async () => profile.identity.personId),
       updatePersonalRootForIdentity: vi.fn(async (_personId: string, update: (current: typeof otherRoot | null) => Promise<typeof otherRoot | null>) => update(otherRoot)),
     } as unknown as WorkspaceStorage
@@ -190,8 +187,7 @@ describe("identity-scoped local workspace catalog", () => {
     profile.device.deviceId = crypto.randomUUID()
     const root = createPersonalRoot(profile, "certificate")
     const storage = {
-      listWorkspaces: vi.fn().mockResolvedValue([]),
-      listArchivedWorkspaces: vi.fn().mockResolvedValue([]),
+      listWorkspaceCatalog: vi.fn().mockResolvedValue({ available: [], archived: [] }),
       loadWorkspaceDoc: vi.fn(),
       updatePersonalRootForIdentity: vi.fn(async (_personId: string, update: (current: typeof root | null) => Promise<typeof root | null>) => {
         return await update(root)
@@ -220,8 +216,7 @@ describe("identity-scoped local workspace catalog", () => {
     const adopted = { ...owner, identity: { ...owner.identity, displayName: "Portal device label" } }
     let savedRoot = root
     const storage = {
-      listWorkspaces: vi.fn().mockResolvedValue([]),
-      listArchivedWorkspaces: vi.fn().mockResolvedValue([]),
+      listWorkspaceCatalog: vi.fn().mockResolvedValue({ available: [], archived: [] }),
       loadWorkspaceDoc: vi.fn(),
       updatePersonalRootForIdentity: vi.fn(async (_personId: string, update: (current: typeof root | null) => Promise<typeof root | null>) => {
         savedRoot = (await update(savedRoot))!
@@ -246,8 +241,7 @@ describe("identity-scoped local workspace catalog", () => {
     const adopted = { ...owner, identity: { ...owner.identity, displayName: "Portal device label" } }
     let savedRoot = root
     const storage = {
-      listWorkspaces: vi.fn().mockResolvedValue([]),
-      listArchivedWorkspaces: vi.fn().mockResolvedValue([]),
+      listWorkspaceCatalog: vi.fn().mockResolvedValue({ available: [], archived: [] }),
       loadWorkspaceDoc: vi.fn(),
       updatePersonalRootForIdentity: vi.fn(async (_personId: string, update: (current: typeof root | null) => Promise<typeof root | null>) => {
         savedRoot = (await update(savedRoot))!

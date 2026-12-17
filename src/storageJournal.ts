@@ -1,18 +1,33 @@
-import { clearLocalJournal, localJournalEntries, readLocalJournal, readLocalJournalReference, requestResult, transactionDone,
-  type StoredWorkspaceSnapshot } from "./storageJournalRecords"
-import { WorkspaceDeltaJournal, type WorkspaceDeltaFrontier } from "./workspaceDeltaJournal"
+import { createChatStores } from "./chat/storeSchema"
+import { requestResult, transactionDone,
+  type StoredWorkspaceRevision, type StoredWorkspaceSnapshot, type WorkspaceAdmissionIndexKey } from "./storageJournalRecords"
+import { WORKSPACE_ENGINE_RECOVERY_STORES, WORKSPACE_RECOVERY_STORES, type WorkspaceRecoveryStoreName } from "./workspaceRecoveryStores"
 export * from "./storageJournalRecords"
 
 const journalDatabaseName = "tincanban-workspace-state"
-const journalStores = ["changes", "archivedChanges", "proofs", "receipts", "snapshots", "authorizations", "archivedAuthorizations", "frontiers", "deltas", "revisions", "receivedBaselines", "historyProgress"] as const
-type JournalStoreName = typeof journalStores[number]
-type JournalIndexedStoreName = JournalStoreName
+const journalStores = [...WORKSPACE_ENGINE_RECOVERY_STORES, "historyProgress"] as const
 
 let journalDatabasePromise: Promise<IDBDatabase> | undefined
 
+function ensureIndexes(store: IDBObjectStore) {
+  const index = (name: string, path: string | string[]) => {
+    if (!store.indexNames.contains(name)) store.createIndex(name, path)
+  }
+  index("workspaceId", "workspaceId")
+  if (store.name === "revisions") {
+    index("engineCatalog", ["workspaceEngine.authorityFingerprint", "workspaceId"])
+    index("workspaceRevision", ["workspaceId", "revision"])
+    index("editorProjection", ["workspaceId", "workspaceEngine.authorityFingerprint", "editorHeads", "revision"])
+    index("workspaceAdmission", ["workspaceId", "projectionOwner", "revision", "admissionKey"])
+  } else if (store.name === "snapshots") {
+    index("catalog", ["workspaceId", "title", "savedAt"])
+    index("archiveDate", ["workspaceId", "archivedAt"])
+  }
+}
+
 function openCurrentJournal(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(journalDatabaseName, 7)
+    const request = indexedDB.open(journalDatabaseName, 11)
     let settled = false
     let blockedTimer: ReturnType<typeof setTimeout> | undefined
     request.onupgradeneeded = () => {
@@ -21,17 +36,9 @@ function openCurrentJournal(): Promise<IDBDatabase> {
       for (const name of journalStores) {
         const store = database.objectStoreNames.contains(name)
           ? request.transaction!.objectStore(name) : database.createObjectStore(name, { keyPath: "id" })
-        if (!store.indexNames.contains("workspaceId")) store.createIndex("workspaceId", "workspaceId", { unique: false })
-        if (name === "archivedChanges" && !store.indexNames.contains("activeBaseline")) {
-          store.createIndex("activeBaseline", ["workspaceId", "archivedUnderBaselineId"], { unique: false })
-        }
-        if (name === "deltas" && !store.indexNames.contains("sequence")) {
-          store.createIndex("sequence", ["workspaceId", "generation", "sequence"], { unique: true })
-        }
-        if (name === "snapshots" && !store.indexNames.contains("catalog")) {
-          store.createIndex("catalog", ["workspaceId", "title", "savedAt"], { unique: false })
-        }
+        ensureIndexes(store)
       }
+      createChatStores(database)
     }
     request.onsuccess = () => {
       if (blockedTimer) clearTimeout(blockedTimer)
@@ -58,8 +65,23 @@ function openCurrentJournal(): Promise<IDBDatabase> {
   })
 }
 
-function openJournalDatabase(): Promise<IDBDatabase> {
-  if (typeof indexedDB === "undefined") return Promise.reject(new Error("IndexedDB is not available"))
+export function workspaceRevisionKey(transaction: IDBTransaction, workspaceId: string,
+  index: "workspaceRevision"): Promise<[string, string] | undefined>
+export function workspaceRevisionKey(transaction: IDBTransaction, workspaceId: string,
+  index: "editorProjection"): Promise<[string, string, string[], string] | undefined>
+export function workspaceRevisionKey(transaction: IDBTransaction, workspaceId: string,
+  index: "workspaceRevision" | "editorProjection") {
+  const keys = transaction.objectStore("revisions").index(index)
+  return readWorkspaceIndexKey<[string, string] | [string, string, string[], string]>(keys, workspaceId)
+}
+
+async function readWorkspaceIndexKey<Key extends IDBValidKey>(index: IDBIndex, workspaceId: string) {
+  const cursor = await requestResult(index.openKeyCursor(IDBKeyRange.bound([workspaceId], [workspaceId, []])))
+  return cursor?.key as Key | undefined
+}
+
+export async function openWorkspaceJournal(): Promise<IDBDatabase> {
+  if (typeof indexedDB === "undefined") throw new Error("IndexedDB is not available")
   return journalDatabasePromise ??= openCurrentJournal().catch(error => {
     // A refused upgrade remains queued until its blocking tab closes. Reuse
     // that refusal rather than queueing a retry behind the abandoned request.
@@ -68,15 +90,40 @@ function openJournalDatabase(): Promise<IDBDatabase> {
   })
 }
 
-export async function openWorkspaceJournal(): Promise<IDBDatabase> {
-  return openJournalDatabase()
+export async function readWorkspaceRevisionRecord(workspaceId: string, database?: IDBDatabase) {
+  const transaction = (database ?? await openWorkspaceJournal()).transaction("revisions")
+  const completion = transactionDone(transaction)
+  const row = await requestResult(transaction.objectStore("revisions").get(workspaceId) as IDBRequest<StoredWorkspaceRevision | undefined>)
+  await completion
+  return row
+}
+
+export async function readWorkspaceAdmission(workspaceId: string) {
+  const tx = (await openWorkspaceJournal()).transaction("revisions")
+  const done = transactionDone(tx)
+  const basis = await readWorkspaceIndexKey<[string, string, string, WorkspaceAdmissionIndexKey]>(
+    tx.objectStore("revisions").index("workspaceAdmission"), workspaceId)
+  const projection = basis && await workspaceRevisionKey(tx, workspaceId, "editorProjection")
+  await done
+  if (basis && projection?.[3] === basis[2]) {
+    const key = basis[3]
+    return { ownerPersonId: basis[1], revision: basis[2], heads: projection[2], authorityFingerprint: projection[1],
+      admissionKey: Array.isArray(key) ? key[0] : key, reviewEmpty: Array.isArray(key) && key[1] === "empty" }
+  }
+}
+
+export async function readWorkspaceEngineCheckpoint(workspaceId: string) {
+  const revision = await readWorkspaceRevisionRecord(workspaceId)
+  if (revision?.recoveryPending) throw new Error("Workspace recovery is pending")
+  return revision?.workspaceEngine
 }
 
 export async function recordsForWorkspace<T>(
   database: IDBDatabase,
-  storeName: JournalIndexedStoreName,
+  storeName: WorkspaceRecoveryStoreName,
   workspaceId: string
 ): Promise<T[]> {
+  if (!database.objectStoreNames.contains(storeName)) return []
   const transaction = database.transaction(storeName, "readonly")
   const completion = transactionDone(transaction)
   const records = await requestResult(
@@ -87,14 +134,11 @@ export async function recordsForWorkspace<T>(
 }
 
 export async function deleteWorkspaceJournal(workspaceId: string): Promise<void> {
-  clearLocalJournal(workspaceId)
-  if (typeof indexedDB === "undefined") {
-    return
-  }
-  const database = await openJournalDatabase()
-  const transaction = database.transaction([...journalStores], "readwrite")
+  const database = await openWorkspaceJournal()
+  const stores = [...WORKSPACE_RECOVERY_STORES, "historyProgress"].filter(name => database.objectStoreNames.contains(name))
+  const transaction = database.transaction(stores, "readwrite")
   const completion = transactionDone(transaction)
-  for (const name of journalStores) {
+  for (const name of stores) {
     const store = transaction.objectStore(name)
     const keys = await requestResult(store.index("workspaceId").getAllKeys(workspaceId))
     for (const key of keys) {
@@ -104,23 +148,7 @@ export async function deleteWorkspaceJournal(workspaceId: string): Promise<void>
   await completion
 }
 
-export async function readWorkspaceSnapshot(workspaceId: string): Promise<StoredWorkspaceSnapshot | undefined> {
-  if (typeof window === "undefined") {
-    const journal = new WorkspaceDeltaJournal(typeof indexedDB === "undefined" ? undefined : await openWorkspaceJournal())
-    const frontier = await journal.readFrontier(workspaceId)
-    if (!frontier?.revision) return readWorkspaceBasisSnapshot(workspaceId)
-    const saved = await journal.read(workspaceId)
-    if (!saved) return undefined
-    const { materializeDeltaWorkspace } = await import("./workspaceDeltaJournal")
-    return materializeDeltaWorkspace(saved)
-  }
-  const { readWorkspaceSnapshotInWorker } = await import("./sync/workspaceDocumentWorkerClient")
-  return readWorkspaceSnapshotInWorker(workspaceId)
-}
-
-export async function readWorkspaceBasisSnapshot(workspaceId: string): Promise<StoredWorkspaceSnapshot | undefined> {
-  if (typeof window !== "undefined") throw new Error("Reading a workspace basis requires a worker")
-  if (typeof indexedDB === "undefined") return readLocalJournal(workspaceId).snapshot
+export async function readCommittedWorkspaceProjection(workspaceId: string): Promise<StoredWorkspaceSnapshot | undefined> {
   const database = await openWorkspaceJournal()
   const transaction = database.transaction("snapshots", "readonly")
   const completion = transactionDone(transaction)
@@ -129,56 +157,23 @@ export async function readWorkspaceBasisSnapshot(workspaceId: string): Promise<S
   return snapshot
 }
 
-export async function readWorkspaceDeltaAuthorizations(workspaceId: string): Promise<unknown[]> {
-  if (typeof indexedDB === "undefined") {
-    const journal = readLocalJournalReference(workspaceId)
-    const frontier = journal.frontier
-    return frontier ? (journal.deltas ?? []).filter(delta => delta.generation === frontier.generation &&
-      delta.sequence <= frontier.revision).flatMap(delta => delta.command.authorizations) : []
-  }
-  const database = await openWorkspaceJournal()
-  const transaction = database.transaction(["frontiers", "deltas"], "readonly")
-  const done = transactionDone(transaction)
-  const frontier = await requestResult(transaction.objectStore("frontiers").get(workspaceId)) as WorkspaceDeltaFrontier | undefined
-  const deltas = frontier ? await requestResult(transaction.objectStore("deltas").index("sequence").getAll(
-    IDBKeyRange.bound([workspaceId, frontier.generation, 0], [workspaceId, frontier.generation, frontier.revision]),
-  )) as Array<{ generation: string; sequence: number; command: { authorizations: unknown[] } }> : []
-  await done
-  return deltas.flatMap(delta => delta.command.authorizations)
-}
-
 export type CommittedWorkspaceMeta = { id: string; title: string; updatedAt: string; archivedAt?: string | null }
 
 export async function listCommittedWorkspaces(): Promise<CommittedWorkspaceMeta[]> {
-  if (typeof indexedDB === "undefined") return [...localJournalEntries()].flatMap(journal => {
-    const saved = journal.frontier ?? journal.snapshot
-    return saved ? [{ id: saved.workspaceId, title: saved.title, updatedAt: saved.savedAt, archivedAt: saved.archivedAt }] : []
-  })
   const database = await openWorkspaceJournal()
-  const transaction = database.transaction(["snapshots", "frontiers"], "readonly")
-  const completion = transactionDone(transaction)
-  const results: CommittedWorkspaceMeta[] = []
-  const frontiers = requestResult(transaction.objectStore("frontiers").getAll()) as Promise<WorkspaceDeltaFrontier[]>
-  const snapshots = transaction.objectStore("snapshots")
-  const request = snapshots.index("catalog").openKeyCursor()
-  const scanned = new Promise<void>((resolve, reject) => {
-    request.onsuccess = () => {
-      const cursor = request.result
-      if (!cursor) { resolve(); return }
-      const [id, title, updatedAt] = cursor.key as string[]
-      if (typeof id !== "string" || typeof title !== "string" || typeof updatedAt !== "string") {
-        reject(new Error(`Stored workspace catalog record ${String(cursor.primaryKey)} is invalid`))
-        return
-      }
-      results.push({ id, title, updatedAt })
-      cursor.continue()
-    }
-    request.onerror = () => reject(request.error ?? new Error("Workspace catalog read failed"))
-  })
-  await Promise.all([scanned, completion])
-  const latest = new Map((await frontiers).map(frontier => [frontier.workspaceId, frontier]))
-  return results.map(result => {
-    const frontier = latest.get(result.id)
-    return frontier ? { id: result.id, title: frontier.title, updatedAt: frontier.savedAt, archivedAt: frontier.archivedAt } : result
-  })
+  const tx = database.transaction(["snapshots", "revisions"])
+  const done = transactionDone(tx)
+  const snapshots = tx.objectStore("snapshots")
+  const ids = await requestResult(tx.objectStore("revisions").index("engineCatalog").getAllKeys()) as string[]
+  const rows = await Promise.all(ids.sort().map(id => readWorkspaceCatalogEntry(snapshots, id)))
+  await done
+  return rows.filter(row => row !== undefined)
+}
+
+export async function readWorkspaceCatalogEntry(snapshots: IDBObjectStore, workspaceId: string): Promise<CommittedWorkspaceMeta | undefined> {
+  const key = await readWorkspaceIndexKey<[string, string, string]>(snapshots.index("catalog"), workspaceId)
+  if (!key) return
+  const [id, title, updatedAt] = key
+  const archived = await readWorkspaceIndexKey<[string, string]>(snapshots.index("archiveDate"), id)
+  return { id, title, updatedAt, archivedAt: archived?.[1] ?? null }
 }

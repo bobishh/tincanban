@@ -1,26 +1,25 @@
 import { computed, onScopeDispose, ref, watch } from "vue"
-import { exportAuthorizationBundle, exportDocumentAuthorizationBundle } from "../sync/changeAuthorization"
 import { canWorkspace, type WorkspaceRole } from "../domain/permissions"
 import { useTincanban } from "../state"
 import { type Column, type Item } from "../domain/model"
-import { configureChat, exportChat, receiveChat, subscribeChat } from "../chat/service"
+import { configureChat, exportPeerChat, receiveChat } from "../chat/service"
 import type { WorkspaceAccessResult } from "./workspaceAccessState"
 import { refreshWorkspaceAccess } from "./workspaceAccessRefresh"
 import type { AppStartupStage } from "./startup"
 import { useWorkspaceChat } from "../chat/useWorkspaceChat"
 import { defaultBoardFilters, type BoardFilters } from "../filters"
-import { useBlindReplication } from "../sync/useBlindReplication"
-import { useDeviceSync } from "../sync/useDeviceSync"
-import { createPeerBoardChecks } from "../sync/peerBoardFreshness"
-import { meshTrace } from "../sync/meshTrace"
+import { useBlindReplication } from "./rusty/useBlindReplication"
+import { useDeviceSync } from "./peer/useDeviceSync"
+import type { BoardFreshness } from "./rusty/replicationHealth"
+import { meshTrace } from "../diagnostics/meshTrace"
 import { useAppMesh } from "./useAppMesh"
 import { configureAttachmentFetcher } from "../attachments"
 import { workspaceChatRoomId } from "../domain/workspaceChatRoom"
 import { useIdentityProfileRecovery } from "./useIdentityProfileRecovery"
-import { createLazyWorkspacePeerHistorySource } from "../sync/workspacePeerHistorySourceLoader"
+import { subscribeIdentityDevicePreferences } from "./identity/identityDevicePreferenceEvents"
 import { deliverIndependent, startSharedBoardDelivery } from "./boardDelivery"
 import { WorkspaceUnavailableError } from "../workspaceAvailability"
-import { PeerHistoryReceiveTicket } from "../sync/peerHistoryReceiveTicket"
+import { defaultStorage } from "../storage"
 
 type ArchiveUndo = { workspaceId: string; itemId: string; title: string }
 
@@ -83,8 +82,6 @@ function useAppUiState() {
 }
 
 function useAppCollaboration(tincanban: ReturnType<typeof useTincanban>, ui: ReturnType<typeof useAppUiState>) {
-  const peerHistorySource = createLazyWorkspacePeerHistorySource({ getProfile: () => tincanban.getCurrentProfile(),
-    withWorkspaceDoc: tincanban.withWorkspaceDoc })
   configureChat(
     async id => (await tincanban.readWorkspaceSummary(id)).ownerPersonId,
     async id => workspaceChatRoomId(await tincanban.readWorkspaceSummary(id)),
@@ -92,57 +89,27 @@ function useAppCollaboration(tincanban: ReturnType<typeof useTincanban>, ui: Ret
   const profileRecovery = useIdentityProfileRecovery(tincanban)
   const chatWorkspaceId = computed(() => tincanban.ready.value ? tincanban.activeWorkspace.id : "")
   const chatOwnerId = computed(() => { void tincanban.docVersion.value; return tincanban.getActiveDoc()?.ownerPersonId ?? "" })
-  const identityName = computed(() => { void tincanban.docVersion.value; return tincanban.getCurrentProfile()?.identity.displayName ?? "" })
+  const profile = computed(() => { void tincanban.docVersion.value; return tincanban.getCurrentProfile() })
+  const identityName = computed(() => profile.value?.identity.displayName ?? "")
   const chat = useWorkspaceChat(chatWorkspaceId, chatOwnerId, identityName)
-  const peerChecks = createPeerBoardChecks()
   const sync = useDeviceSync({
     displayName: () => identityName.value,
+    localDeviceId: computed(() => profile.value?.device.deviceId ?? ""),
     identityChanged: tincanban.refreshIdentity,
     ownerReconnect: {
       expectedOwner: async input => (await import("./ownerReconnectFlow")).expectedOwnerForReconnect(input),
       readSource: async input => (await import("./ownerReconnectFlow")).readOwnerReconnectSource(input),
-      async admitHistory(input) { return (await import("../product-replica/workspaceHistoryImport")).admitOwnerReconnectHistory(input) },
+      openWorkspace: async input => (await import("./ownerReconnectFlow")).openOwnerReconnectSource(input),
       commit: async input => (await import("./ownerReconnectFlow")).persistVerifiedOwnerReconnect(input),
-      title: async workspace => (await import("./ownerReconnectFlow")).verifiedOwnerReconnectTitle(workspace),
-    },
-    workspace: {
-      subscribe: listener => subscribeWorkspaceAndChat(tincanban.subscribeLocalChanges, listener),
     },
     workspaceStore: {
-      read: id => timedWorkspaceStoreStage("read", id, () => tincanban.readWorkspaceBytes(id)),
+      hasWorkspace: async id => Boolean(await defaultStorage.readWorkspaceOwner(id)),
       readAuthorityHeads: id => timedWorkspaceStoreStage("authority-heads", id, () => tincanban.readWorkspaceHeads(id)),
-      observePeerFrontier: peerChecks.observe,
-      reclassify: id => timedWorkspaceStoreStage("reclassify", id, () => tincanban.reclassifyWorkspace(id)),
-      validate: (id, bytes, authorization, receivedBasis) => timedWorkspaceStoreStage("validate", id, async () => {
-        await tincanban.validateAuthorizedWorkspace(id, bytes, authorization, undefined, receivedBasis)
-      }),
-      merge: (id, bytes, authorization, receivedBasis, ensureCurrent) => timedWorkspaceStoreStage("merge", id, () =>
-        tincanban.mergeAuthorizedWorkspace(id, bytes, authorization, undefined, receivedBasis, ensureCurrent)),
-      receiveHistoryBaseline: async (id, _workspaceBytes, _authorization, descriptor, reader, baselineDocument) => {
-        const profile = tincanban.getCurrentProfile()
-        if (!profile) throw new Error("Identity unavailable during peer history receive")
-        return (await import("../sync/workspaceDocumentWorkerClient")).receivePeerHistoryInWorker({
-          workspaceId: id, personId: profile.identity.personId, descriptor, baselineDocument,
-        }, reader, () => {
-          if (tincanban.getCurrentProfile()?.identity.personId !== profile.identity.personId ||
-              tincanban.getCurrentProfile()?.device.deviceId !== profile.device.deviceId) throw new Error("Identity changed during peer history receive")
-        })
-      },
-      activateHistoryBaseline: async (id, ticket) => {
-        if (!(ticket instanceof PeerHistoryReceiveTicket)) throw new Error("Peer history activation requires a worker ticket")
-        await ticket.activate(id)
-      },
       recordVerifiedOwnerWorkspace: id => tincanban.recordVerifiedOwnerWorkspace(id),
-      readAuthorization: (bytes, id) => timedWorkspaceStoreStage("read-authorization", id ?? "unknown", () =>
-        readPeerWorkspaceAuthorization(tincanban, bytes, id)),
-      ...peerHistorySource,
       activate: tincanban.switchWorkspace,
-      readChat: exportChat,
+      readPeerChat: exportPeerChat,
       mergeChat: receiveChat,
-      blob: {
-        resolve: async (workspaceId, blobId) =>
-          (await import("../sync/workspaceDocumentWorkerClient")).readStoredWorkspaceAttachment(workspaceId, blobId),
-      },
+      peerAttachments: true,
     },
     origin: () => window.location.origin,
     availableWorkspaces: tincanban.availableWorkspaces,
@@ -165,36 +132,35 @@ function useAppCollaboration(tincanban: ReturnType<typeof useTincanban>, ui: Ret
       () => sync.deliverBoard(intent),
       () => blindReplication.syncWorkspace(intent),
     ], reportDelivery),
-    deliverPeer: sync.deliverBoard,
+    deliverChat: workspaceId => sync.deliverChat(workspaceId),
+    onDeliveryError: reportDelivery,
+    deliverChatContent: () => blindReplication.syncAllInBackground(),
     deliverUnknown: () => deliverIndependent([
       () => sync.deliverUnknownBoard(),
       () => blindReplication.syncAllInBackground(),
     ], reportDelivery),
   })
   onScopeDispose(stopBoardDelivery)
-  watch([sync.ownershipRevision, () => {
-    void tincanban.docVersion.value
-    const profile = tincanban.getCurrentProfile()
-    return profile ? `${profile.identity.personId}/${profile.device.deviceId}/${profile.certificate.signature}` : ""
-  }], peerChecks.reset, { flush: "sync" })
+  const stopPrivatePreferenceDelivery = subscribeIdentityDevicePreferences(personId => {
+    if (tincanban.getCurrentProfile()?.identity.personId !== personId) return
+    for (const { id } of tincanban.availableWorkspaces.value) {
+      if (sync.isWorkspaceLive(id)) void sync.deliverChat(id).catch(reportDelivery)
+    }
+  })
+  onScopeDispose(stopPrivatePreferenceDelivery)
   const boardFreshness = computed(() => {
-    const peers = sync.meshPeers.value.filter(peer => peer.deviceId !== sync.localDeviceId.value)
-    return { rusty: blindReplication.boardFreshness.value,
-      peer: peerChecks.status(tincanban.activeWorkspace.id, sync.networkOnline.value === false
-        ? peers.map(peer => ({ ...peer, online: false })) : peers, blindReplication.now.value) }
+    const peers = sync.meshPeers.value.filter(peer =>
+      peer.workspaceId === tincanban.activeWorkspace.id && peer.deviceId !== sync.localDeviceId.value && !peer.revokedAt)
+    const online = sync.networkOnline.value !== false && peers.some(peer => peer.online)
+    const peer: BoardFreshness = { phase: online ? "checking" : peers.length ? "unavailable" : "unknown" }
+    return { rusty: blindReplication.boardFreshness.value, peer }
   })
   configureAttachmentFetcher(descriptor => {
     const workspaceId = tincanban.activeWorkspace.id
-    return blindReplication.fetchAttachment(workspaceId, descriptor, current => sync.fetchBlob(workspaceId, current))
+    return blindReplication.fetchAttachment(workspaceId, descriptor, current => sync.readBlob(workspaceId, current))
   })
   const mesh = useAppMesh({ removeWorkspaceCopy: tincanban.removeWorkspaceCopyAsync, activeWorkspace: tincanban.activeWorkspace, chat, sync, blindReplication, ...policy })
   return { chat, sync, blindReplication, boardFreshness, profileRecovery, ...policy, ...mesh }
-}
-
-function subscribeWorkspaceAndChat(subscribeLocalChanges: ReturnType<typeof useTincanban>["subscribeLocalChanges"], listener: () => void) {
-  const stopWorkspace = subscribeLocalChanges(listener)
-  const stopChat = subscribeChat(listener)
-  return () => { stopWorkspace(); stopChat() }
 }
 
 async function timedWorkspaceStoreStage<T>(stage: string, workspaceId: string, operation: () => Promise<T>): Promise<T> {
@@ -206,13 +172,6 @@ async function timedWorkspaceStoreStage<T>(stage: string, workspaceId: string, o
       stage, workspaceId: workspaceId, elapsedMs,
     }, "warn")
   }
-}
-
-async function readPeerWorkspaceAuthorization(app: ReturnType<typeof useTincanban>, bytes: Uint8Array, id?: string) {
-  if (!id) return exportAuthorizationBundle(bytes)
-  const workspace = await app.readWorkspaceSummary(id)
-  if (workspace.id !== id) throw new Error("Workspace authorization scope changed")
-  return exportDocumentAuthorizationBundle(workspace)
 }
 
 function useWorkspacePolicy(tincanban: ReturnType<typeof useTincanban>, ui: ReturnType<typeof useAppUiState>, sync: ReturnType<typeof useDeviceSync>) {

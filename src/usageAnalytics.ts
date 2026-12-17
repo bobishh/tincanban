@@ -1,4 +1,4 @@
-import { telemetryConsent } from "./sync/telemetryConfig"
+import { telemetryConsent } from "./diagnostics/telemetryConfig"
 
 export type UsageAction = "item_open" | "item_create" | "item_move" | "chat_send" | "workspace_create"
 

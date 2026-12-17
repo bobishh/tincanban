@@ -9,7 +9,8 @@ const reflux = process.env.REFLUX_E2E_ORIGIN!
 const refluxRoot = process.env.REFLUX_E2E_SOURCE_ROOT!
 const identityOrigin = process.env.IDENTITY_E2E_ORIGIN!
 const directRelay = process.env.REFLUX_E2E_MESH === "1" ? process.env.TINCANBAN_E2E_IROH_RELAY_ORIGIN : undefined
-const membershipStorage = process.env.REFLUX_E2E_MEMBERSHIP_STORAGE === "1"
+// Pinned Rusty advertises workspace membership. Direct-only and older service fixtures opt out.
+const membershipStorage = (process.env.REFLUX_E2E_MEMBERSHIP_STORAGE ?? (directRelay ? "0" : "1")) === "1"
 if (process.env.REFLUX_E2E_MESH === "1" && !directRelay) throw new Error("Start the isolated Mesh relay for the direct activation proof")
 if (!refluxRoot) throw new Error("Set REFLUX_E2E_SOURCE_ROOT to the isolated Reflux checkout")
 if (!reflux || !identityOrigin) throw new Error("Start isolated Reflux and Identity services and set REFLUX_E2E_ORIGIN and IDENTITY_E2E_ORIGIN")
@@ -88,8 +89,8 @@ test("Given an expired Reflux participant, when the owner upgrades access, then 
       const { createAutomationConnection } = await import("/src/app/automationConnection.ts")
       const { createOwnerRequest } = await import("/src/app/automationClient.ts")
       const { prepareAutomationActivation, automationBoardDescription } = await import("/src/app/automation.ts")
-      const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
-      const { exportAuthorizationBundle } = await import("/src/sync/changeAuthorization.ts")
+      const { getReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
+      const { exportAuthorizationBundle } = await import("/src/runtime/changeAuthorization.ts")
       const { encodeBlindBytes } = await import("/vendor/meta-mesh/packages/mesh-replication/src/rustyReplica.ts")
       const app = useTincanban()
       const profile = app.getCurrentProfile()!
@@ -106,8 +107,9 @@ test("Given an expired Reflux participant, when the owner upgrades access, then 
         sign: input => createOwnerRequest(profile, input),
         async exportPacket(worker, workspaceId) {
           const bytes = await app.readWorkspaceBytes(workspaceId)
-          const authorization = await exportAuthorizationBundle(bytes, profile)
-          expiry = Date.now() + 15_000
+          const authorization = await exportAuthorizationBundle(bytes)
+          // Leave time for the initial admission. The test waits for the signed grant to expire before upgrading.
+          expiry = Date.now() + 45_000
           const packet = await prepareAutomationActivation({ profile, doc: app.getActiveDoc()!, bytes,
             authorization, blind: config, worker, configuration: resolved.configuration, expiresAt: expiry })
           await app.executeCommandAsync({ kind: "createAutomation", definition: packet.definition.payload,
@@ -118,7 +120,7 @@ test("Given an expired Reflux participant, when the owner upgrades access, then 
           grantId = packet.grant.payload.grantId
           // Expiring access still uses the board's current Rusty mirror protocol.
           return JSON.stringify({ ...packet, workspaceMirror: true, initial: { ...packet.initial, document: encodeBlindBytes(current),
-            authorization: await exportAuthorizationBundle(current, profile) } })
+            authorization: await exportAuthorizationBundle(current) } })
         },
       })
       const resolved = await connection.resolve()
@@ -246,9 +248,11 @@ test("Given an expired Reflux participant, when the owner upgrades access, then 
     expect(automation[0]).toMatchObject({ type: "job-intake", typeVersion: 2, parameters: { sources: ["website", "email"] } })
     if (holder) {
       const participantRoutes = await holder.evaluate(async personId => {
-        const { peerStore } = await import("/src/sync/peerStore.ts")
-        const peers = (await peerStore.listPeers()).filter(peer => peer.personId === personId)
-        return peers.flatMap(peer => peer.instances?.map(instance => instance.endpoint) ?? [peer.endpoint])
+        const { readWorkspacePeerRoutes } = await import("/src/runtime/workspaceEngineCheckpoint.ts")
+        const { useTincanban } = await import("/src/test/stateFixture.ts")
+        const peers = await readWorkspacePeerRoutes(useTincanban().activeWorkspace.id)
+        return peers.filter(peer => peer.advertisement.payload.personId === personId)
+          .map(peer => peer.advertisement.payload.endpoint)
       }, legacy.executor)
       expect(new Set(participantRoutes).size).toBe(1)
     }

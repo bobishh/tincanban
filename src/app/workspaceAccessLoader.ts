@@ -1,11 +1,11 @@
 import { bootstrapIdentity } from "../domain/identity"
 import type { WorkspaceDocumentV2 } from "../domain/model"
 import type { WorkspaceRole } from "../domain/permissions"
-import { effectiveWorkspaceOwner, workspaceRole, workspaceWritesBlocked } from "../sync/changeAuthorization"
+import { effectiveWorkspaceOwner, workspaceRole, workspaceWritesBlocked } from "../runtime/changeAuthorization"
 import type { useTincanban } from "../state"
-import type { useDeviceSync } from "../sync/useDeviceSync"
+import type { useDeviceSync } from "./peer/useDeviceSync"
 import type { WorkspaceAccessResult } from "./workspaceAccessState"
-import { diagnoseStartupStep } from "../sync/startupDiagnostics"
+import { diagnoseStartupStep } from "../diagnostics/startupDiagnostics"
 import { withWorkspaceAuthorityRaceRetry } from "./workspaceAuthorityRetry"
 
 type ActiveAccess = { role: WorkspaceRole; ownerId: string; access: Record<string, WorkspaceAccessResult> }
@@ -23,15 +23,9 @@ export async function loadWorkspaceAccess(tincanban: ReturnType<typeof useTincan
     try {
       let role: WorkspaceRole
       if (item.id === doc.id) {
-        const { waitForWorkspaceAdmission } = await import("../stateCausalAdmission")
-        await waitForWorkspaceAdmission(item.id)
         ensureCurrent()
         const admitted = tincanban.getActiveDoc() ?? doc
-        role = await withWorkspaceAuthorityRaceRetry(() => workspaceRole(admitted, profile), ensureCurrent).catch(async cause => {
-          const { repairOwnerRevocationBoundary } = await import("../sync/ownerRevocationBoundaryRepair")
-          await repairOwnerRevocationBoundary(cause, admitted, profile, personId => sync.revokePeer(personId))
-          return withWorkspaceAuthorityRaceRetry(() => workspaceRole(admitted, profile), ensureCurrent)
-        })
+        role = await withWorkspaceAuthorityRaceRetry(() => workspaceRole(admitted, profile), ensureCurrent)
       } else role = await withWorkspaceAuthorityRaceRetry(() => tincanban.getWorkspaceRole(item.id), ensureCurrent)
       if (sync.isWorkspaceAccessRevoked(item.id)) role = "visitor"
       return [item.id, { role, blocked: await workspaceWritesBlocked(item.id) }] as const
@@ -52,7 +46,6 @@ export async function loadWorkspaceAccess(tincanban: ReturnType<typeof useTincan
   const access = { [activeId]: active }
   if (options.includeOthers) for (const item of items) {
     if (options.cancelled()) break
-    // Permission checks hold the board's native document until they complete.
     if (item.id !== activeId) {
       const [id, result] = await resolve(item)
       access[id] = result

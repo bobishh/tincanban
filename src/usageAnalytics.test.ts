@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { recordUsageAction, startUsageAnalytics } from "./usageAnalytics"
 const config = vi.hoisted(() => ({ enabled: true }))
-vi.mock("./sync/telemetryConfig", () => ({ telemetryConsent: () => config.enabled }))
+vi.mock("./diagnostics/telemetryConfig", () => ({ telemetryConsent: () => config.enabled }))
 let events: unknown[]
 beforeEach(() => {
   events = []

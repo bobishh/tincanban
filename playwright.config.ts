@@ -14,16 +14,15 @@ const networkSpecs = [
   "**/replica-concurrency.spec.ts",
   "**/mobile-profile-sync.spec.ts",
   "**/member-access.spec.ts",
-  "**/browser-native.spec.ts",
+  "**/member-device-receipt.spec.ts",
   "**/keeper-join.spec.ts",
   "**/chat.spec.ts",
-  "**/durable-mesh.spec.ts",
+  "**/workspace-peer.spec.ts",
   "**/scoped-sync.spec.ts",
   "**/succession.spec.ts",
   "**/sync.spec.ts",
   "**/workspace-roles.spec.ts",
   "**/workspace-sync-data.spec.ts",
-  "**/workspace-schema-migration.spec.ts",
   "**/complete-device-state.spec.ts",
 ]
 

@@ -1,5 +1,5 @@
 import { WasmStateCore } from "../vendor/browser-policy/tincanban_browser_policy.js"
-import type { WorkspaceAuthority } from "../sync/meshRecords"
+import type { WorkspaceAuthority } from "../app/peer/meshRecords"
 import type { ChatAuthority, ChatRecord } from "./records"
 
 export function verifyAutomationChatAttestation(record: ChatRecord, grant: NonNullable<ChatAuthority["grant"]>, owner: WorkspaceAuthority) {

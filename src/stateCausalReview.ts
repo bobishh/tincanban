@@ -1,7 +1,8 @@
-import { workspaceAuthorityIsInvalid } from "./sync/changeAuthorization"
+import { workspaceAuthorityIsInvalid } from "./runtime/changeAuthorization"
 import { defaultStorage, type WorkspaceStorage } from "./storage"
+import { readWorkspaceAdmission } from "./storageJournal"
 import { stateRuntime } from "./stateContext"
-import { readCausalReviewInWorker } from "./sync/workspaceDocumentWorkerClient"
+import { readCausalReviewInWorker } from "./runtime/workspaceDocumentWorkerClient"
 
 let reviewRefresh = 0
 
@@ -21,20 +22,28 @@ export async function refreshCausalReview(storage = defaultStorage, workspaceId 
     return
   }
   try {
-    const review = await readCausalReview(storage, workspaceId)
+    const basis = await readWorkspaceAdmission(workspaceId)
+    const review = basis?.reviewEmpty ? [] : await readCausalReview(storage, workspaceId)
     if (!stillSelected()) return
     stateRuntime.causalReview.value = review
     stateRuntime.causalReviewError.value = ""
-  } catch {
+  } catch (error) {
     if (!stillSelected()) return
     stateRuntime.causalReview.value = []
-    stateRuntime.causalReviewError.value = "Workspace change review could not load. Reload to retry."
+    stateRuntime.causalReviewError.value = reviewErrorMessage(error)
   }
+}
+
+function reviewErrorMessage(error: unknown) {
+  const message = error instanceof Error ? error.message : error
+  return message === "Workspace review evidence requires recovery"
+      ? "This workspace needs recovery before its retained changes can be reviewed."
+      : "Workspace change review could not load. Reload to retry."
 }
 
 async function readCausalReview(storage: WorkspaceStorage, workspaceId: string) {
   if (typeof window === "undefined") {
-    const { projectCausalReview } = await import("./sync/workspaceReviewProjection")
+    const { projectCausalReview } = await import("./runtime/workspaceReviewProjection")
     return projectCausalReview(await storage.loadCausalEvidence(workspaceId))
   }
   return readCausalReviewInWorker(workspaceId)
@@ -44,10 +53,9 @@ export async function setCausalChangeDismissed(changeHash: string, dismissed: bo
   const workspaceId = stateRuntime.activeDoc?.id
   if (!workspaceId) throw new Error("Workspace not hydrated")
   if (typeof window === "undefined") {
-    const { persistReviewDismissal } = await import("./sync/workspaceReviewDismissal")
-    await persistReviewDismissal(storage, workspaceId, changeHash, dismissed)
+    await storage.withWorkspaceTransaction(workspaceId, tx => tx.setReviewDismissal(changeHash, dismissed))
   } else {
-    const { setCausalReviewDismissalInWorker } = await import("./sync/workspaceDocumentWorkerClient")
+    const { setCausalReviewDismissalInWorker } = await import("./runtime/workspaceDocumentWorkerClient")
     await setCausalReviewDismissalInWorker(workspaceId, changeHash, dismissed)
   }
   if (stateRuntime.activeDoc?.id === workspaceId) await refreshCausalReview(storage, workspaceId)

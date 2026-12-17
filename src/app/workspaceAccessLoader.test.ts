@@ -1,13 +1,12 @@
 import { expect, it, vi } from "vitest"
 import type { WorkspaceDocumentV2 } from "../domain/model"
 import type { useTincanban } from "../state"
-import type { useDeviceSync } from "../sync/useDeviceSync"
+import type { useDeviceSync } from "./peer/useDeviceSync"
 import { loadWorkspaceAccess } from "./workspaceAccessLoader"
 
 const profile = { identity: { personId: "person" }, device: { deviceId: "browser" } }
 vi.mock("../domain/identity", () => ({ bootstrapIdentity: async () => profile }))
-vi.mock("../stateCausalAdmission", () => ({ waitForWorkspaceAdmission: async () => {} }))
-vi.mock("../sync/changeAuthorization", () => ({
+vi.mock("../runtime/changeAuthorization", () => ({
   effectiveWorkspaceOwner: async () => "person",
   workspaceRole: async () => "owner",
   workspaceWritesBlocked: async () => false,

@@ -3,13 +3,12 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 import { initializeAutomerge } from "./crdt"
 import { createWorkspaceDoc } from "./test/boardFixture"
 import * as Automerge from "@automerge/automerge/slim"
-import type { WorkspaceStorage, WorkspaceTransactionContext } from "./storage"
+import type { WorkspaceStorage } from "./storage"
 import type { WorkspaceMeta } from "./storageCatalog"
 import { stateRuntime } from "./stateContext"
 import { createSyncActions } from "./stateSyncActions"
 import { bootstrapIdentity, resetIdentityStorageForTest } from "./domain/identity"
 import { createPersonalRoot } from "./domain/personalRoot"
-import { clearMeshTrace, meshTraceSnapshot } from "./sync/meshTrace"
 
 beforeAll(async () => {
   await Automerge.initializeWasm(new Uint8Array(await readFile("node_modules/@automerge/automerge/dist/automerge.wasm")))
@@ -88,34 +87,6 @@ describe("withWorkspaceDoc", () => {
       expect(Automerge.stats(doc)).toBeDefined()
     } finally { Automerge.free(doc) }
   })
-})
-
-it("Given a retained foreign workspace, when import permission is denied, then release the owned document read for that check without changing the import candidate", async () => {
-  const profile = await bootstrapIdentity("Importing visitor")
-  stateRuntime.currentProfile = profile
-  const candidate = Automerge.from(createWorkspaceDoc("denied-import", "Foreign board", "another-person", "blank"))
-  const retained = Automerge.clone(candidate)
-  const storage = { loadWorkspaceDoc: async () => ({ doc: retained }) } as unknown as WorkspaceStorage
-  try {
-    await expect(createSyncActions().importWorkspaceDocument(candidate, storage)).rejects.toThrow("Only the owner can import")
-    expect(() => Automerge.stats(retained)).toThrow()
-    expect(Automerge.stats(candidate)).toBeDefined()
-  } finally {
-    try { Automerge.free(retained) } catch { /* It may already have been released by the reader. */ }
-    Automerge.free(candidate)
-  }
-})
-
-it("Given failing history storage, When access reclassification runs, Then trace preserves the failure stage and cause", async () => {
-  clearMeshTrace()
-  const storage = {
-    withWorkspaceTransaction: async (_id: string, operation: (transaction: Pick<WorkspaceTransactionContext, "loadWorkspaceDoc">) => Promise<unknown>) =>
-      operation({ loadWorkspaceDoc: async () => { throw new Error("History read failed") } }),
-  } as unknown as WorkspaceStorage
-  await expect(createSyncActions().reclassifyWorkspace("trace-workspace", storage)).rejects.toThrow("History read failed")
-  expect(meshTraceSnapshot()).toEqual(expect.arrayContaining([expect.objectContaining({
-    event: "workspace.reclassify.failed", workspaceId: "trace-workspace", stage: "load-document", reason: "History read failed",
-  })]))
 })
 
 describe("recordVerifiedOwnerWorkspace", () => {

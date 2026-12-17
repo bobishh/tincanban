@@ -7,7 +7,7 @@ import { createDelegatedCertificate, createDeviceRevocation, createIdentityAutho
   verifyIdentityDeviceAuthority } from "@meta-uber/mesh-identity"
 import { certHashDefault } from "../domain/proofs"
 import { defaultStorage } from "../storage"
-import { mergeIdentityAuthorityView, requireIdentityAuthorityView } from "../sync/identityAuthorityStore"
+import { mergeIdentityAuthorityView, requireIdentityAuthorityView } from "./identity/identityAuthorityStore"
 
 const runtime = vi.hoisted(() => ({ host: vi.fn(), sync: vi.fn(), serve: vi.fn() }))
 vi.mock("@meta-uber/mesh-runtime", async original => ({ ...await original<typeof Runtime>(),

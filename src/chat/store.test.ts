@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest"
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest"
 import {
   ChatStore,
   chatStore,
@@ -189,6 +189,8 @@ describe("ChatStore", () => {
   })
 
   describe("IndexedDB availability & error handling", () => {
+    beforeEach(() => vi.stubGlobal("indexedDB", undefined))
+    afterEach(() => vi.unstubAllGlobals())
     it("exports a chatStore singleton instance of ChatStore", () => {
       expect(chatStore).toBeInstanceOf(ChatStore)
     })

@@ -6,9 +6,9 @@ test.use({ trace: "off" })
 for (const stale of [true, false]) {
   test(`Given ${stale ? 'authority changes during private backup creation' : 'private backup permission is revoked'}, when exporting, then ${stale ? 'retry a fresh capture and download' : 'stop without retrying the denied operation'}`, async ({ page }) => {
     const message = stale ? "Workspace signing authority is stale" : "Workspace signing permission is revoked or conflicting"
-    await page.route("**/src/app/workspaceHistoryRecovery.ts", async route => {
+    await page.route("**/src/app/workspacePrivateRecoveryExport.ts*", async route => {
       const response = await route.fetch(), source = await response.text()
-      const marker = "const profile = core.tincanban.getCurrentProfile();"
+      const marker = "const profile = tincanban.getCurrentProfile();"
       expect(source).toContain(marker)
       const gate = `globalThis.__privateBackupAttempts = (globalThis.__privateBackupAttempts ?? 0) + 1;
         if (${!stale} || globalThis.__privateBackupAttempts === 1) throw new Error(${JSON.stringify(message)});`

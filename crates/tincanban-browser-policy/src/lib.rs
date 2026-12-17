@@ -3,14 +3,19 @@
 #![cfg(target_family = "wasm")]
 
 use meta_mesh_policy::state::{
-    WasmVerifiedHistoryPreparation, causal_extension_to_value, causal_plan_to_value, js_error,
-    strict_causal_input, strict_protocol_value, to_value,
+    causal_extension_to_value, causal_plan_to_value, js_error, strict_causal_input,
+    strict_protocol_value,
 };
 pub use meta_mesh_policy::*;
 use tincanban_authority::{TincanbanAuthority, causal_policy};
 use wasm_bindgen::prelude::*;
 
 meta_mesh_workspace::export_workspace_policy!(TincanbanAuthority::default);
+
+#[wasm_bindgen]
+pub fn workspace_recovery_evidence_digest(checkpoint: &str) -> Result<String, JsValue> {
+    meta_mesh_workspace::wasm::recovery_evidence_digest(checkpoint).map_err(js_error)
+}
 
 #[wasm_bindgen]
 pub struct WasmTincanbanAdmission;
@@ -41,34 +46,6 @@ impl WasmTincanbanAdmission {
         causal_extension_to_value(extension)
     }
 
-    #[wasm_bindgen(js_name = validateAuthoredAutomationChange)]
-    pub fn validate_authored_automation_change(
-        base_document: &[u8],
-        raw: JsValue,
-    ) -> Result<JsValue, JsValue> {
-        let proof =
-            causal_policy::validate_authored_automation(base_document, strict_causal_input(raw)?)
-                .map_err(js_error)?;
-        to_value(&proof)
-    }
-
-    #[wasm_bindgen(js_name = prepareWorkspaceHistory)]
-    pub fn prepare_workspace_history(
-        source: JsValue,
-        signer: JsValue,
-    ) -> Result<WasmVerifiedHistoryPreparation, JsValue> {
-        prepare_workspace_history(source, signer, None)
-    }
-
-    #[wasm_bindgen(js_name = prepareWorkspaceHistoryFromBasis)]
-    pub fn prepare_workspace_history_from_basis(
-        source: JsValue,
-        signer: JsValue,
-        basis: &WasmVerifiedReceivedHistoryBaseline,
-    ) -> Result<WasmVerifiedHistoryPreparation, JsValue> {
-        prepare_workspace_history(source, signer, Some(basis))
-    }
-
     #[wasm_bindgen(js_name = admitTail)]
     pub fn admit_tail(
         basis: &WasmVerifiedReceivedHistoryBaseline,
@@ -78,18 +55,4 @@ impl WasmTincanbanAdmission {
             .map_err(js_error)?;
         causal_plan_to_value(plan)
     }
-}
-
-fn prepare_workspace_history(
-    source: JsValue,
-    signer: JsValue,
-    basis: Option<&WasmVerifiedReceivedHistoryBaseline>,
-) -> Result<WasmVerifiedHistoryPreparation, JsValue> {
-    let prepared = causal_policy::prepare_history(
-        strict_causal_input(source)?,
-        strict_protocol_value(signer)?,
-        basis.map(WasmVerifiedReceivedHistoryBaseline::verified_basis),
-    )
-    .map_err(js_error)?;
-    Ok(WasmVerifiedHistoryPreparation::from_verified(prepared))
 }

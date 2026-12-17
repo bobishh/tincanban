@@ -26,9 +26,9 @@ defineProps<{
   transferringOwnership: string
   leavingMesh: boolean
   peerAccessError: string
+  peerAccessStatus?: string
   devicePresence: Mesh["devicePresence"]["value"]
   meshPresence: Mesh["meshPresence"]["value"]
-  activeMeshRetryAt: Mesh["activeMeshRetryAt"]["value"]
   identityPortalOrigin: string
   addMyDevice: () => unknown
   generateWorkspaceInvite: () => unknown
@@ -61,7 +61,8 @@ const emit = defineEmits<{
     :copy-notice="sync.copyNotice.value"
     :owner-reconnect-review="sync.ownerReconnectReview.value" @start-owner-reconnect="sync.startOwnerReconnect"
     @approve-owner-reconnect="sync.approveOwnerReconnect" @cancel-owner-reconnect="sync.cancelOwnerReconnect"
-    :error="sync.error.value" :can-reset-workspace-connection="Boolean(sync.connectionConflictWorkspaceId.value)" :resetting-workspace-connection="sync.resettingWorkspaceConnection.value" @reset-workspace-connection="sync.resetWorkspaceConnection" :can-reconnect-device="sync.canReconnectDevice.value" @reconnect-device="sync.reconnectDevice"
+    :can-reset-workspace-connection="sync.canResetWorkspaceConnection.value"
+    :error="sync.error.value" :can-reconnect-device="sync.canReconnectDevice.value" @reconnect-device="sync.reconnectDevice"
     :auth-code="sync.authCode.value"
     :invitation-workspace-title="sync.invitationWorkspaceTitle.value"
     :invitation-workspaces="sync.invitationWorkspaces.value"
@@ -76,11 +77,10 @@ const emit = defineEmits<{
     :can-claim-succession="canClaimSuccession"
     :can-manage-mesh="canManageAccess"
     :transferring-ownership="transferringOwnership" :leaving-mesh="leavingMesh"
-    :mesh-action-error="peerAccessError"
+    :mesh-action-error="peerAccessError" :mesh-action-status="peerAccessStatus"
     :workspace-connected="devicePresence === 'connected'" :workspace-reconnecting="devicePresence === 'reconnecting'"
     :mesh-diagnostic="sync.meshDiagnostic.value"
     :mesh-presence="meshPresence"
-    :retry-at="activeMeshRetryAt"
     :network-online="sync.networkOnline.value"
     :live="sync.isEnabled.value"
     @update:selected-workspace-ids="emit('updateSelectedWorkspaceIds', $event)"

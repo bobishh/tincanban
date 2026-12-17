@@ -5,7 +5,7 @@ import { conversationRoot } from "../chat/context"
 import { getChatScope } from "../chat/service"
 import { parseMessageReference } from "../chat/messageReference"
 import { focusSpatialWindow } from "../ui/windowManager"
-import { workspaceWritesBlocked } from "../sync/changeAuthorization"
+import { workspaceWritesBlocked } from "../runtime/changeAuthorization"
 
 export type Discussion = { workspaceId: string; id: string; title: string; anchor?: Anchor; rootId?: string; context: MessageContext; targetId?: string }
 type App = ReturnType<typeof useAppController>

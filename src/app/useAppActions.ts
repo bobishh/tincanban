@@ -1,3 +1,4 @@
+import type { PrivateWorkspaceRecoveryInspection } from "./workspaceHistoryRecovery"
 import { workspaceEditorHeads } from "../workspaceEditorDocument"
 import { createPrivateRecoveryForSelectedWorkspace } from "./privateRecoveryCreation"
 import { useMyDeviceRemoval } from "./useMyDeviceRemoval"
@@ -364,7 +365,7 @@ function useWorkspaceActions(core: ReturnType<typeof useAppCore>) {
   const createPrivateRecovery = () => createPrivateRecoveryForSelectedWorkspace(core)
   const inspectPrivateRecovery = async (file: Blob, words: string) =>
     (await import("./workspaceHistoryRecovery")).inspectPrivateWorkspaceRecovery(file, words)
-  const restorePrivateRecovery = async (inspection: { workspaceId: string; personId: string; coverage: "complete" | "incomplete"; missingCount: number }, replace: boolean) =>
+  const restorePrivateRecovery = async (inspection: PrivateWorkspaceRecoveryInspection, replace: boolean) =>
     (await import("./workspaceHistoryRecovery")).restorePrivateWorkspaceRecovery(core, inspection, replace)
   const hasWorkspaceCopy = (workspaceId: string) => core.tincanban.availableWorkspaces.value.some(workspace => workspace.id === workspaceId)
   const workspaceTitle = (workspaceId: string) => core.tincanban.availableWorkspaces.value.find(workspace => workspace.id === workspaceId)?.title ?? "Recovered workspace"
@@ -377,18 +378,18 @@ function useWorkspaceActions(core: ReturnType<typeof useAppCore>) {
   const createAndSyncWorkspace = (title: string, preset: Preset) =>
     createWorkspaceWithOwnerCredential(core, title, preset)
   const handleCreateWorkspace = async (payload: { title: string; preset: Preset; config?: WorkspaceCreationDraft }) => {
-    const doc = await core.tincanban.createWorkspaceAsync(payload.title, payload.preset, undefined, payload.config)
+    await core.tincanban.createWorkspaceAsync(payload.title, payload.preset, undefined, payload.config)
     recordUsageAction("workspace_create")
     core.notice.value = `Workspace "${payload.title}" created`
     core.showWorkspaces.value = false
-    try { await core.sync.addOwnerWorkspace(doc.id) }
+    try { await core.sync.addOwnerWorkspace() }
     catch (error) { core.notice.value = `Workspace created; sync setup failed: ${messageFrom(error)}` }
   }
   const handleSwitchWorkspace = async (id: string) => { await core.tincanban.switchWorkspace(id); core.notice.value = "Switched workspace" }
   const handleRenameWorkspace = async (payload: { id: string; title: string }) => { await core.tincanban.renameWorkspaceAsync(payload.id, payload.title); core.notice.value = `Workspace renamed to "${payload.title}"` }
   const handleArchiveWorkspace = async (id: string) => {
     const fallback = await core.tincanban.archiveWorkspaceAsync(id)
-    if (fallback) await core.sync.addOwnerWorkspace(fallback.id)
+    if (fallback) await core.sync.addOwnerWorkspace()
     core.notice.value = "Workspace archived"
   }
   const handleRestoreWorkspace = async (id: string) => {
@@ -403,7 +404,7 @@ function useWorkspaceActions(core: ReturnType<typeof useAppCore>) {
 async function createWorkspaceWithOwnerCredential(core: ReturnType<typeof useAppCore>, title: string,
   preset: Preset) {
   const doc = await core.tincanban.createWorkspaceAsync(title, preset)
-  await core.sync.addOwnerWorkspace(doc.id)
+  await core.sync.addOwnerWorkspace()
   return doc
 }
 

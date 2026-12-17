@@ -1,3 +1,4 @@
+import { observeMirrorReceipts } from "./support/mirrorReceipts"
 import { expect, test, type Page } from "./support/coverage"
 import { approveRustyForFixture } from "./support/identityRustyFixture"
 import { createJobSearchWorkspace, ensureJobSearchWorkspace, addJobSearchLead as addLead } from "./support/workspaces"
@@ -142,7 +143,7 @@ async function localReconnectState(page: Page) {
   return page.evaluate(async () => {
     const { bootstrapIdentity } = await import("/src/domain/identity.ts")
     const { defaultStorage } = await import("/src/storage.ts")
-    const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
+    const { getReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
     const profile = await bootstrapIdentity()
     const [root, workspaces, replicas] = await Promise.all([
       defaultStorage.loadPersonalRoot(), defaultStorage.listWorkspaces(), getReplicaConfigurations(profile.identity.personId),
@@ -158,8 +159,8 @@ async function localReconnectState(page: Page) {
 async function participantReconnectSourceReady(page: Page, workspaceId: string): Promise<boolean> {
   return page.evaluate(async id => {
     const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-    const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
-    const { peerStore } = await import("/src/sync/peerStore.ts")
+    const { getReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
+    const { peerStore } = await import("/src/app/peer/peerStore.ts")
     const profile = await bootstrapIdentity()
     const [configurations, credential, authority, stored] = await Promise.all([
       getReplicaConfigurations(profile.identity.personId), peerStore.getWorkspaceCredential(id), peerStore.getWorkspaceAuthority(id),
@@ -182,8 +183,8 @@ async function participantReconnectSourceReady(page: Page, workspaceId: string):
 async function participantReconnectSourceReadyWithoutRusty(page: Page, workspaceId: string): Promise<boolean> {
   return page.evaluate(async id => {
     const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-    const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
-    const { peerStore } = await import("/src/sync/peerStore.ts")
+    const { getReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
+    const { peerStore } = await import("/src/app/peer/peerStore.ts")
     const profile = await bootstrapIdentity()
     const [credential, authority, stored, configurations] = await Promise.all([
       peerStore.getWorkspaceCredential(id), peerStore.getWorkspaceAuthority(id), (await import("/e2e/support/nativeDocument.ts")).readFixtureWorkspace(id),
@@ -194,40 +195,6 @@ async function participantReconnectSourceReadyWithoutRusty(page: Page, workspace
       credential.localGrant?.payload.workspaceId === id && credential.localGrant.payload.personId === profile.identity.personId &&
       !configurations.some(config => config.workspaceId === id))
   }, workspaceId)
-}
-
-async function observeParticipantMirrorReceipts(page: Page, scopeId: string) {
-  await page.evaluate(scope => {
-    type MirrorWrite = { type: string; id: string; changeHashes?: string[] }
-    const uploads = new Map<string, string[]>()
-    const confirmed = new Set<string>()
-    Object.defineProperty(window, "confirmedReconnectChanges", { value: confirmed })
-    const post = Worker.prototype.postMessage
-    Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
-      const { id, request } = message as { id?: number; request?: { kind?: string; config?: string; action?: string } }
-      if (request?.kind === "workspace-engine" && request.config && request.action && JSON.parse(request.config).mirror?.scopeId === scope) {
-        const event = JSON.parse(request.action).event as { type?: string; id?: string } | undefined
-        if (event?.type === "tickMirror" || event?.type === "mirrorStored") {
-          const receive = (reply: MessageEvent<{ id: number; result?: string }>) => {
-            if (reply.data.id !== id) return
-            this.removeEventListener("message", receive)
-            if (typeof reply.data.result !== "string") return
-            if (event.type === "mirrorStored" && event.id) {
-              for (const hash of uploads.get(event.id) ?? []) confirmed.add(hash)
-            } else {
-              const { effects } = JSON.parse(reply.data.result) as { effects: MirrorWrite[] }
-              for (const effect of effects) {
-                if (effect.type === "putObject" && effect.changeHashes) uploads.set(effect.id, effect.changeHashes)
-              }
-            }
-          }
-          this.addEventListener("message", receive)
-        }
-      }
-      return Reflect.apply(post, this, [message, ...args])
-    }
-  }, scopeId)
-  return () => page.evaluate(() => [...(window as Window & { confirmedReconnectChanges: Set<string> }).confirmedReconnectChanges])
 }
 
 for (const withRusty of [true, false]) {
@@ -324,7 +291,8 @@ test(`Given a participant copy and a current owner Identity device ${storageDesc
     const ownerBeforeChallenge = await localReconnectState(ownerDevice)
     await ownerDevice.goto(returnLink)
     const ownerSync = ownerDevice.getByRole("dialog", { name: "Device sync" })
-    await expect(ownerSync.getByText("Sync your existing board", { exact: true })).toBeVisible({ timeout: 30_000 })
+    await expect(ownerSync.getByRole("region", { name: "Owner confirmation" })
+      .getByRole("heading", { name: "Sync your existing board", exact: true })).toBeVisible({ timeout: 30_000 })
     await expect.poll(() => localReconnectState(ownerDevice)).toEqual(ownerBeforeChallenge)
     await expect.poll(() => ownerDevice.evaluate(async workspaceId => {
       const { defaultStorage } = await import("/src/storage.ts")
@@ -337,7 +305,7 @@ test(`Given a participant copy and a current owner Identity device ${storageDesc
     const restored = await ownerDevice.evaluate(async workspaceId => {
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
       const { defaultStorage } = await import("/src/storage.ts")
-      const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
+      const { getReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
       const profile = await bootstrapIdentity()
       const [root, workspaces] = await Promise.all([defaultStorage.loadPersonalRoot(), defaultStorage.listWorkspaces()])
       const stored = await (await import("/e2e/support/nativeDocument.ts")).readFixtureWorkspace(workspaceId)
@@ -379,14 +347,14 @@ test(`Given a participant copy and a current owner Identity device ${storageDesc
       const ownerWorkspaceUrl = ownerDevice.url()
       const participantWorkspaceUrl = participant.url()
       const scopeId = await participant.evaluate(async ({ workspaceId, personId }) => {
-        const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
+        const { getReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
         const scope = (await getReplicaConfigurations(personId)).find(config =>
           config.workspaceId === workspaceId && config.boardAccess?.mode === "write" && !config.removalPending)
         if (!scope) throw new Error("Participant has no writable Rusty scope for the restored board")
         return scope.scopeId
       }, { workspaceId: originalWorkspaceId, personId: participantProfile.identity.personId })
       await ownerDevice.goto("about:blank")
-      const confirmed = await observeParticipantMirrorReceipts(participant, scopeId)
+      const confirmed = await observeMirrorReceipts(participant, scopeId)
       await addLead(participant, "Ray sync after owner offline")
       const savedHeads = await participant.evaluate(async workspaceId => {
         const { readFixtureWorkspace } = await import("/e2e/support/nativeDocument.ts")
@@ -396,7 +364,7 @@ test(`Given a participant copy and a current owner Identity device ${storageDesc
       await participant.getByRole("button", { name: "Sync", exact: true }).click()
       await participant.getByRole("region", { name: "Rusty", exact: true })
         .getByRole("button", { name: "Sync now", exact: true }).click()
-      await expect.poll(confirmed, { timeout: 30_000 }).toEqual(expect.arrayContaining(savedHeads))
+      await expect.poll(async () => (await confirmed()).flatMap(receipt => receipt.changeHashes), { timeout: 30_000 }).toEqual(expect.arrayContaining(savedHeads))
       await participant.goto("about:blank")
 
       await ownerDevice.goto(ownerWorkspaceUrl)

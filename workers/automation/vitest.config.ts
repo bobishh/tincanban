@@ -18,5 +18,9 @@ export default defineConfig({
     },
     wrangler: { configPath: artifactConfig ?? "./wrangler.jsonc" },
   })],
-  test: { include: ["tests/**/*.runtime.test.ts"] },
+  test: { include: ["tests/**/*.runtime.test.ts"],
+    ...((process.env.TINCANBAN_AUTOMATION_REAL_RUSTY || process.env.TINCANBAN_AUTOMATION_ARCHIVE_PACKET) ? { globalSetup: [
+      ...(process.env.TINCANBAN_AUTOMATION_REAL_RUSTY ? ["./tests/realRusty.setup.ts"] : []),
+      ...(process.env.TINCANBAN_AUTOMATION_ARCHIVE_PACKET ? ["./tests/archivePacket.setup.ts"] : []),
+    ] } : {}) },
 });

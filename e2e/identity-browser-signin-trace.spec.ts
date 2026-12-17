@@ -57,7 +57,7 @@ test("Given an enabled local diagnostic collector, when Identity approves browse
   await expect.poll(() => page.evaluate(async () =>
     (await import("/src/domain/identity.ts")).bootstrapIdentity().then(profile => profile.identity.personId)),
   { timeout: 30_000 }).toBe(ownerId)
-  await page.evaluate(async () => (await import("/src/sync/telemetry.ts")).retryTelemetry())
+  await page.evaluate(async () => (await import("/src/diagnostics/telemetry.ts")).retryTelemetry())
   await expect.poll(() => logs.some(log => log.body?.stringValue === "identity.browser_signin" && attribute(log, "sync.phase") === "callback" && attribute(log, "identity.signin.outcome") === "verified"), { timeout: 15_000 }).toBe(true)
   await expect.poll(() => logs.some(log => log.body?.stringValue === "identity.browser_signin" && attribute(log, "sync.phase") === "adoption" && attribute(log, "identity.signin.outcome") === "completed"), { timeout: 15_000 }).toBe(true)
 
@@ -65,9 +65,9 @@ test("Given an enabled local diagnostic collector, when Identity approves browse
   const callbackLog = logs.find(log => log.body?.stringValue === "identity.browser_signin" && attribute(log, "sync.phase") === "callback" && attribute(log, "identity.signin.outcome") === "verified")
   const adoptionLog = logs.find(log => log.body?.stringValue === "identity.browser_signin" && attribute(log, "sync.phase") === "adoption" && attribute(log, "identity.signin.outcome") === "completed")
   const callbackDiagnosticState = await page.evaluate(async () => {
-    const contexts = await import("/src/sync/diagnosticTraceContext.ts")
+    const contexts = await import("/src/diagnostics/diagnosticTraceContext.ts")
     const traceparent = contexts.diagnosticTraceparent(contexts.diagnosticContinuation())
-    const { telemetryStatus } = await import("/src/sync/telemetry.ts")
+    const { telemetryStatus } = await import("/src/diagnostics/telemetry.ts")
     const status = telemetryStatus()
     return { continuationTraceId: traceparent?.split("-")[1] ?? "missing", state: status.state, queued: status.queued, dropped: status.dropped }
   })

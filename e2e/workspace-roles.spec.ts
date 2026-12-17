@@ -211,7 +211,20 @@ test("Given another browser uses the owner's identity, when it opens an editor i
   } finally { await context.close() }
 })
 
-test("Given snapshot preparation fails, when an editor is approved, then guest sees failure and host keeps the approved invitation retryable", async ({ page, browser }) => {
+function failNextEngineEvent({ type, error }: { type: string; error: string }) {
+  const post = Worker.prototype.postMessage
+  Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+    const request = (message as { request?: { kind?: string; action?: string } })?.request
+    if (request?.kind === "workspace-engine" && request.action && JSON.parse(request.action).event?.type === type) {
+      Worker.prototype.postMessage = post
+      sessionStorage.setItem("failed-engine-event", type)
+      throw new Error(error)
+    }
+    Reflect.apply(post, this, [message, ...args])
+  }
+}
+
+test("Given invitation recording fails, when an editor is approved, then guest sees failure and host keeps the approved invitation retryable", async ({ page, browser }) => {
   test.setTimeout(60_000)
   await page.goto("/")
   await ensureJobSearchWorkspace(page)
@@ -221,10 +234,8 @@ test("Given snapshot preparation fails, when an editor is approved, then guest s
   await host.getByRole("button", { name: "Generate link" }).click()
   const invite = await host.getByLabel("Pairing link").inputValue()
 
-  await page.evaluate(() => {
-    ;(window as Window & { __TINCANBAN_INJECT_SYNC_SNAPSHOT_FAILURE__?: string }).__TINCANBAN_INJECT_SYNC_SNAPSHOT_FAILURE__ =
-      "E2E snapshot preparation failure"
-  })
+  const failure = "E2E invitation recording failure"
+  await page.evaluate(failNextEngineEvent, { type: "recordInvitation", error: failure })
 
   const context = await browser.newContext()
   try {
@@ -236,8 +247,8 @@ test("Given snapshot preparation fails, when an editor is approved, then guest s
     await host.getByLabel("Participant role").selectOption("editor")
     await host.getByRole("button", { name: "Approve access" }).click()
 
-    const snapshotError = /E2E snapshot preparation failure/i
-    await expect(guestDialog.getByRole("alert")).toContainText(snapshotError, { timeout: 25_000 })
+    await expect(guestDialog.getByRole("alert")).toContainText(failure, { timeout: 25_000 })
+    expect(await page.evaluate(() => sessionStorage.getItem("failed-engine-event"))).toBe("recordInvitation")
     await expect(host.getByLabel("Pairing link")).toHaveValue(invite)
     await expect(host.getByRole("region", { name: "Access request" })).toHaveCount(0)
     await expect(guestDialog.getByText(/Connected to/)).toHaveCount(0)
@@ -248,26 +259,9 @@ test("Given snapshot preparation fails, when an editor is approved, then guest s
   } finally { await context.close() }
 })
 
-test("Given the first journal module request fails after approval, when the same guest retries, then the saved editor membership receives the workspace", async ({ page, browser }, testInfo) => {
+test("Given the first journal batch fails after approval, when the same guest retries, then the saved editor membership receives the workspace", async ({ page, browser }, testInfo) => {
   test.setTimeout(90_000)
-  let moduleRequests = 0
-  let failedModuleRequests = 0
-  let failNextModuleRequest = false
-  let firstModuleFailure!: () => void
-  const failedModule = new Promise<void>(resolve => { firstModuleFailure = resolve })
   const context = await browser.newContext()
-  await context.route(/\/src\/sync\/workspaceJoinReplica\.ts(?:\?.*)?$/, async route => {
-    moduleRequests++
-    if (failNextModuleRequest) {
-      failNextModuleRequest = false
-      failedModuleRequests++
-      firstModuleFailure()
-      await route.abort("failed")
-    } else {
-      await route.continue()
-    }
-  })
-
   await page.goto("/")
   await ensureJobSearchWorkspace(page)
   await page.getByRole("button", { name: /Add lead to/ }).first().click()
@@ -288,18 +282,19 @@ test("Given the first journal module request fails after approval, when the same
     const guestDialog = guest.getByRole("dialog", { name: "Device sync" })
     await guestDialog.getByRole("button", { name: "Accept and join" }).click()
     await expect(host.getByRole("region", { name: "Access request" })).toBeVisible({ timeout: 30_000 })
-    expect(moduleRequests).toBe(0)
     await host.getByLabel("Participant role").selectOption("editor")
-    failNextModuleRequest = true
+    await guest.evaluate(failNextEngineEvent, { type: "peerFrame", error: "E2E journal admission failure" })
     await host.getByRole("button", { name: "Approve access" }).click()
 
-    await failedModule
-    expect(failedModuleRequests).toBe(1)
-    await expect(guestDialog.getByRole("alert")).toContainText(/Failed to fetch dynamically imported module/i, { timeout: 25_000 })
+    await expect(guestDialog.getByRole("alert")).toContainText("E2E journal admission failure", { timeout: 25_000 })
+    expect(await guest.evaluate(() => sessionStorage.getItem("failed-engine-event"))).toBe("peerFrame")
     expect(await guest.evaluate(async () => {
-      const { peerStore } = await import("/src/sync/peerStore.ts")
-      return (await peerStore.listWorkspaceCredentials()).some(credential => credential.localGrant?.payload.role === "editor")
-    })).toBe(true)
+      const { peerStore } = await import("/src/app/peer/peerStore.ts")
+      const { defaultStorage } = await import("/src/storage.ts")
+      const credential = (await peerStore.listWorkspaceCredentials()).find(entry => entry.localGrant?.payload.role === "editor")
+      return credential && { role: credential.localGrant?.payload.role,
+        admitted: (await defaultStorage.readAdmittedEditorState(credential.workspaceId)).current }
+    })).toEqual({ role: "editor", admitted: false })
     await expect(host.getByLabel("Pairing link")).toHaveValue(invitation)
     const guestPersonId = JSON.parse(await guest.evaluate(async () => (await import("/src/localDb.ts")).readLocal("tincanban.local_profile.v1"))!).identity.personId
     await guest.reload()
@@ -307,13 +302,11 @@ test("Given the first journal module request fails after approval, when the same
     const reloadedPersonId = JSON.parse(await guest.evaluate(async () => (await import("/src/localDb.ts")).readLocal("tincanban.local_profile.v1"))!).identity.personId
     expect(reloadedPersonId).toBe(guestPersonId)
     await guestDialog.getByRole("button", { name: "Accept and join" }).click()
-    await expect.poll(() => moduleRequests, { timeout: 20_000 }).toBeGreaterThan(1)
     await expect(guestDialog.getByText(/Connected to/)).toBeVisible({ timeout: 20_000 })
     await expect(guest.getByLabel("Workspace role: editor")).toBeVisible()
     await expect(host.getByRole("region", { name: "Access request" })).toHaveCount(0)
     await guest.getByRole("button", { name: "Open Join recovery — Engineer" }).click()
     await expect(guest.getByRole("button", { name: "Discuss Join recovery — Engineer" })).toBeVisible()
-    expect(moduleRequests).toBeGreaterThanOrEqual(2)
   } catch (error) {
     if (diagnostics) await attachGuestDiagnostics(testInfo, diagnostics)
     throw error

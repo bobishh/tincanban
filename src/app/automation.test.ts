@@ -139,7 +139,7 @@ it("keeps the original signed scope order when upgrading standing Automation to 
 })
 
 it("Given an expired paused approval, when owner explicitly renews, then keep typed definition identity and requested expiry", async () => {
-  vi.useFakeTimers()
+  vi.useFakeTimers({ toFake: ["Date"] })
   vi.setSystemTime(new Date("2026-10-15T10:00:00.000Z"))
   const owner = await bootstrapIdentity("Owner")
   const doc = createWorkspaceDoc("automation-renewal", "Applications", owner.identity.personId, "job-search")
@@ -213,7 +213,7 @@ it("Given an expired paused approval, when owner explicitly renews, then keep ty
 })
 
 it("Given an expired email approval, when the owner renews website-only access, then validate old scope before narrowing the new grant", async () => {
-  vi.useFakeTimers()
+  vi.useFakeTimers({ toFake: ["Date"] })
   vi.setSystemTime(new Date("2026-10-15T10:00:00.000Z"))
   const owner = await bootstrapIdentity("Owner")
   const doc = createWorkspaceDoc("automation-narrow-renewal", "Applications", owner.identity.personId, "job-search")

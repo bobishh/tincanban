@@ -5,7 +5,7 @@ import type { WorkspaceDocumentV2 } from "../domain/model"
 import { hasEntityKind } from "../domain/model"
 import type { WorkspaceRole } from "../domain/permissions"
 import { subscribeChat, type ChatChange } from "../chat/service"
-import { workspaceRole } from "../sync/changeAuthorization"
+import { workspaceRole } from "../runtime/changeAuthorization"
 import { usePublicBoardAccess, type PublicBoardAccessInput } from "./usePublicBoardAccess"
 import { usePublicBoardDelivery, type PublicBoardDeliveryInput } from "./usePublicBoardDelivery"
 import { createPublicDeliveryQueue } from "./publicDeliveryQueue"
@@ -218,7 +218,7 @@ class PublicDeliveryCoordinator {
 
   private async handleWorkspaceError(workspaceId: string, error: unknown) {
     this.errors.value[workspaceId] = error instanceof Error ? error.message : "Could not check public board delivery"
-    void import("../sync/meshTrace").then(({ meshTrace }) => meshTrace("public.delivery.background.failed", { workspaceId }, "warn", error)).catch(() => {})
+    void import("../diagnostics/meshTrace").then(({ meshTrace }) => meshTrace("public.delivery.background.failed", { workspaceId }, "warn", error)).catch(() => {})
     this.scheduleRetry(workspaceId)
   }
 

@@ -7,14 +7,12 @@ import * as content from "./commandContentHandlers"
 import * as schema from "./commandSchemaHandlers"
 import * as profile from "./commandProfileHandlers"
 import * as automation from "./commandAutomationHandlers"
-import { planWorkspaceMigration } from "./workspaceMigration"
 import { createItemWithApplicationSource, recordApplicationSource } from "./commandApplicationSource"
 import { err } from "./commandTypes"
 
 type ImmediateCommand = Exclude<Command, { kind: "setCardLayout" }>
 
 const handlers = {
-  migrateWorkspaceFormat: (doc, _command, context) => planWorkspaceMigration(doc, context.nowIso),
   createWorkspace: basic.createWorkspace,
   setWorkspaceArchived: basic.setWorkspaceArchived,
   renameWorkspace: basic.renameWorkspace,

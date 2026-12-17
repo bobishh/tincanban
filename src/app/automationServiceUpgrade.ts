@@ -4,7 +4,7 @@ import { inspectKnownAutomation } from "./automationInstanceManagement"
 import { isLegacyAutomationGrant, parseAutomationApproval } from "../domain/automationApproval"
 import { automationEntityId, automationLifecycle } from "../domain/automationLifecycle"
 import { hasEntityKind } from "../domain/model"
-import { workspaceRole } from "../sync/changeAuthorization"
+import { workspaceRole } from "../runtime/changeAuthorization"
 import type { AutomationInstanceReadInput, AutomationInstanceRelay } from "./automationInstanceClient"
 
 type Workspace = ReturnType<typeof useTincanban>

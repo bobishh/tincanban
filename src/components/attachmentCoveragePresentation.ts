@@ -1,8 +1,8 @@
 import { blobDescriptor, isBlobReference } from "../domain/filePresentation"
 import type { FileReference } from "../domain/model"
-import type { AttachmentCoverageStatus } from "../sync/attachmentReplicationTypes"
+import type { AttachmentCoverageStatus } from "../app/rusty/attachmentReplicationTypes"
 
-export type { AttachmentCoverageStatus } from "../sync/attachmentReplicationTypes"
+export type { AttachmentCoverageStatus } from "../app/rusty/attachmentReplicationTypes"
 
 export type AttachmentCoveragePresentation = { label: string; error?: string }
 

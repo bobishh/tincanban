@@ -10,11 +10,11 @@ test.use({ trace: "retain-on-failure" })
 
 function keeper(...args: string[]) {
   const relayUrl = process.env.TINCANBAN_E2E_IROH_RELAY_ORIGIN
-  const target = process.env.CARGO_TARGET_DIR ?? "crates/tincanban-keeper/target"
-  const binary = process.env.TINCANBAN_KEEPER_BINARY ?? join(target, "debug", process.platform === "win32" ? "tincanban-keeper.exe" : "tincanban-keeper")
+  const target = process.env.CARGO_TARGET_DIR ?? "target"
+  const binary = process.env.MESH_KEEPER_BINARY ?? join(target, "debug", "examples", process.platform === "win32" ? "mesh_keeper.exe" : "mesh_keeper")
   return spawn(binary, args, {
     cwd: process.cwd(), stdio: "pipe",
-    env: { ...process.env, ...(relayUrl ? { TINCANBAN_KEEPER_RELAY_URL: relayUrl } : {}) },
+    env: { ...process.env, ...(relayUrl ? { MESH_KEEPER_RELAY_URL: relayUrl } : {}) },
   }) as ChildProcessWithoutNullStreams
 }
 
@@ -78,9 +78,45 @@ async function invite(page: Page) {
   return { dialog, url: await dialog.getByLabel("Pairing link").inputValue() }
 }
 
+test("Keeper proof export binds the admitted document and signatures to one owner", async ({ page }) => {
+  await page.goto("/")
+  await ensureJobSearchWorkspace(page)
+  await addLead(page, "Signed board")
+  const capture = () => page.evaluate(async () => {
+    const [{ useTincanban }, { exportWorkspaceProof, inspectDocument }, { fromBase64Url }, { defaultStorage }] = await Promise.all([
+      import("/src/test/stateFixture.ts"), import("/src/runtime/workspaceDocumentWorkerClient.ts"),
+      import("/src/domain/identityCrypto.ts"), import("/src/storage.ts"),
+    ])
+    const app = useTincanban()
+    const workspaceId = app.activeWorkspace.id
+    const { identity } = app.getCurrentProfile()!
+    const revision = await defaultStorage.readWorkspaceRevision(workspaceId)
+    const proof = await exportWorkspaceProof(workspaceId, identity)
+    const { id, heads } = await inspectDocument({ kind: "metadata", bytes: fromBase64Url(proof.document) })
+    const bundle = proof.authorizationBundle as { records: { signed: { payload: { hashes: string[] } } }[] }
+    return { workspaceId, id, heads, signed: bundle.records.flatMap(record => record.signed.payload.hashes),
+      unchanged: revision === await defaultStorage.readWorkspaceRevision(workspaceId) }
+  })
+  const first = await capture()
+  await addLead(page, "Next signed edit")
+  const second = await capture()
+  for (const result of [first, second]) {
+    expect(result.id).toBe(result.workspaceId)
+    expect(result.signed).toEqual(expect.arrayContaining(result.heads))
+    expect(result.unchanged).toBe(true)
+  }
+  expect(second.heads).not.toEqual(first.heads)
+  await expect(page.evaluate(async () => {
+    const { useTincanban } = await import("/src/test/stateFixture.ts")
+    const { exportWorkspaceProof } = await import("/src/runtime/workspaceDocumentWorkerClient.ts")
+    const app = useTincanban()
+    await exportWorkspaceProof(app.activeWorkspace.id, { ...app.getCurrentProfile()!.identity, personId: "previous-owner" })
+  })).rejects.toThrow("Workspace owner changed before authorization export")
+})
+
 test("An approved Keeper retains the board and catches up after restart", async ({ page }) => {
   test.setTimeout(180_000)
-  const temporary = await mkdtemp(join(tmpdir(), "tincanban-keeper-e2e-"))
+  const temporary = await mkdtemp(join(tmpdir(), "mesh-keeper-e2e-"))
   const directory = join(temporary, "node")
   let server: ChildProcessWithoutNullStreams | undefined
   let joining: ChildProcessWithoutNullStreams | undefined
@@ -112,6 +148,25 @@ test("An approved Keeper retains the board and catches up after restart", async 
     const recovered = JSON.stringify(await inspect(directory))
     expect(recovered).toContain("Before keeper")
     expect(recovered).toContain("While keeper offline")
+
+    // Revoke while the native Keeper is reconnecting; a later edit must not reach it.
+    await page.evaluate(async () => (await import("/src/diagnostics/meshTrace.ts")).clearMeshTrace())
+    server = keeper("run", directory)
+    await page.getByRole("button", { name: "Sync", exact: true }).click()
+    const settings = page.getByRole("dialog", { name: "Device sync" })
+    const keeperMember = settings.locator(".mesh-member").filter({ hasText: "visitor" })
+    await keeperMember.locator("summary").click()
+    await keeperMember.getByRole("button", { name: "Remove participant", exact: true }).click()
+    await settings.getByRole("region", { name: "Remove participant confirmation" })
+      .getByRole("button", { name: "Remove participant and all devices", exact: true }).click()
+    await expect(settings.getByRole("region", { name: "Remove participant confirmation" })).toHaveCount(0)
+    await settings.getByRole("button", { name: "Close", exact: true }).first().click()
+    await addLead(page, "After keeper revocation")
+    await expect.poll(() => page.evaluate(async () => (await import("/src/diagnostics/meshTrace.ts")).meshTraceSnapshot()
+      .some(event => event.event === "peer.ingress.failed" && /access is revoked/i.test(String(event.reason)))), { timeout: 45_000 }).toBe(true)
+    await stop(server)
+    server = undefined
+    expect(JSON.stringify(await inspect(directory))).not.toContain("After keeper revocation")
   } finally {
     await stop(joining)
     await stop(server)
@@ -121,7 +176,7 @@ test("An approved Keeper retains the board and catches up after restart", async 
 
 test("A Keeper accepts an admitted editor change while the owner is offline", async ({ browser, page }) => {
   test.setTimeout(180_000)
-  const temporary = await mkdtemp(join(tmpdir(), "tincanban-keeper-editor-e2e-"))
+  const temporary = await mkdtemp(join(tmpdir(), "mesh-keeper-editor-e2e-"))
   const directory = join(temporary, "node")
   const guestContext = await browser.newContext()
   await guestContext.route("**/api/sync-signal**", route => route.fulfill({ status: 404 }))

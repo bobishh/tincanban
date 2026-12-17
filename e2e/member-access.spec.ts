@@ -29,7 +29,7 @@ test("owner refreshes visitor access without promotion, then promotes and remove
   const visitor = host.locator(".mesh-member").filter({ hasText: "visitor" })
   const readGuestAccessEpoch = () => guest.evaluate(async () => {
     const { useTincanban } = await import("/src/state.ts")
-    const { peerStore } = await import("/src/sync/peerStore.ts")
+    const { peerStore } = await import("/src/app/peer/peerStore.ts")
     const credential = await peerStore.getWorkspaceCredential(useTincanban().activeWorkspace.id)
     return (credential?.localGrant as { payload: { accessEpoch?: number } } | undefined)?.payload.accessEpoch ?? 0
   })

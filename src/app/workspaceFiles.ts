@@ -9,7 +9,7 @@ export async function exportActiveWorkspace(core: ReturnType<typeof useAppCore>)
     core.notice.value = "Export unavailable: the current board is not ready"
     return
   }
-  const { exportWorkspaceBundleInWorker } = await import("../sync/workspaceDocumentWorkerClient")
+  const { exportWorkspaceBundleInWorker } = await import("../runtime/workspaceDocumentWorkerClient")
   const { bytes, title, missingAttachmentCount: missing } = await exportWorkspaceBundleInWorker(doc.id)
   downloadBundle(bytes, title)
   core.notice.value = `tincanban bundle exported; ${missing} attachment${missing === 1 ? "" : "s"} unavailable in the file`
@@ -17,10 +17,11 @@ export async function exportActiveWorkspace(core: ReturnType<typeof useAppCore>)
 
 export async function exportAllAvailableWorkspaces(core: ReturnType<typeof useAppCore>,
   onProgress?: (progress: WorkspaceExportProgress) => void): Promise<void> {
-  const { exportAllWorkspaceBundlesInWorker } = await import("../sync/workspaceDocumentWorkerClient")
-  const available = core.tincanban.availableWorkspaces.value.map(({ id, title }) => ({ id, title }))
-  const archived = core.tincanban.archivedWorkspaces.value.map(({ id, title }) => ({ id, title }))
-  const result = await exportAllWorkspaceBundlesInWorker(available, archived, onProgress)
+  const { exportAllWorkspaceBundlesInWorker } = await import("../runtime/workspaceDocumentWorkerClient")
+  const personId = core.tincanban.getCurrentProfile()?.identity.personId
+  if (!personId) throw new Error("Identity is unavailable for board export")
+  const result = await exportAllWorkspaceBundlesInWorker(personId, onProgress)
+  if (core.tincanban.getCurrentProfile()?.identity.personId !== personId) throw new Error("Identity changed during board export")
   downloadArchive(result.bytes, `tincanban-boards-${new Date().toISOString().slice(0, 10)}.zip`, "application/zip")
   core.notice.value = `Exported ${result.workspaceCount} local board${result.workspaceCount === 1 ? "" : "s"}; ${result.missingAttachmentCount} attachment${result.missingAttachmentCount === 1 ? " was" : "s were"} unavailable`
 }
@@ -49,11 +50,11 @@ export async function importWorkspaceFile(core: ReturnType<typeof useAppCore>, e
   state.busy = true
   state.error = ""
   try {
-    const { importWorkspaceBundleInWorker } = await import("../sync/workspaceDocumentWorkerClient")
+    const { importWorkspaceBundleInWorker } = await import("../runtime/workspaceDocumentWorkerClient")
     const result = await importWorkspaceBundleInWorker(file)
-    const doc = await core.tincanban.importWorkspaceAsNew(result.importedDocument)
+    await core.tincanban.importWorkspaceAsNew(result.importedDocument)
     let syncError: string | undefined
-    try { await core.sync.addOwnerWorkspace(doc.id) }
+    try { await core.sync.addOwnerWorkspace() }
     catch (error) { syncError = messageFrom(error) }
     const attachmentNotice = result.missingAttachments
       ? `${result.missingAttachments} attachment${result.missingAttachments === 1 ? "" : "s"} unavailable in the file`

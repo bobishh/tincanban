@@ -271,8 +271,8 @@ async function createApplicationFixture(page: Page, baseURL: string): Promise<Ap
     const workerIdentity = await workerIdentityResponse.json() as Record<string, unknown>
     const activation = await page.evaluate(async identity => {
       const { useTincanban } = await import("/src/test/stateFixture.ts")
-      const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
-      const { readRustyScopePolicyRevision } = await import("/src/sync/rustyEnrollment.ts")
+      const { getReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
+      const { readRustyScopePolicyRevision } = await import("/src/app/rusty/rustyEnrollment.ts")
       const { exportApprovedAutomation } = await import("/src/app/automationActivation.ts")
       const app = useTincanban()
       const profile = app.getCurrentProfile()!
@@ -442,8 +442,9 @@ async function expectApplicationInColumn(page: Page, column: string, cardId: str
 async function syncFromRusty(page: Page): Promise<void> {
   await page.evaluate(async () => {
     const { useTincanban } = await import("/src/test/stateFixture.ts")
-    const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
-    const { createWorkspaceMirrorReplica } = await import("/src/sync/workspaceMirrorReplica.ts")
+    const { getReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
+    const { syncWorkspace } = await import("/src/app/rusty/workspaceSync.ts")
+    const { assertWorkspaceMirrorSnapshotConfirmed } = await import("/src/runtime/browserWorkspaceEngine.ts")
     const workspace = useTincanban()
     const personId = workspace.getCurrentProfile()!.identity.personId
     const config = (await getReplicaConfigurations(personId)).find(value =>
@@ -454,11 +455,10 @@ async function syncFromRusty(page: Page): Promise<void> {
         throw new Error("Application workspace changed during synchronization")
       }
     }
-    const replica = await createWorkspaceMirrorReplica(workspace, config, guard)
-    if (!await replica.pull()) throw new Error("Application workspace still receiving Rusty changes")
+    if (!await syncWorkspace(workspace, config, guard, { send: true, changed: true })) throw new Error("Application workspace still receiving Rusty changes")
     // A completed sync pass can only confirm older pending bytes. Bind/retry needs
     // the current board snapshot confirmed by Rusty, including newer owner moves.
-    await replica.flushCurrentSnapshot()
+    await assertWorkspaceMirrorSnapshotConfirmed(config)
   })
 }
 

@@ -9,7 +9,7 @@ import { createWorkspaceDoc } from "../test/boardFixture"
 import { resolveSigningContext } from "../domain/signingContext"
 import { createWorkspaceDeviceRevocation, createWorkspaceOwnershipTransfer } from "@meta-uber/mesh-workspace"
 import { prepareAutomationActivation, type AutomationWorkerIdentity } from "./automation"
-import { authorizeHistoricalChanges as authorizeLocalChanges, recordHistoricalGenesis as recordGenesisAuthority } from "../sync/workspaceSigning.testSupport"
+import { prepareHistoricalAuthorizations as authorizeLocalChanges, recordHistoricalGenesis as recordGenesisAuthority } from "./peer/workspaceSigning.testSupport"
 import type { WorkspaceDocumentV2 } from "../domain/model"
 
 async function executeFixtureCommand(...args: Parameters<typeof executeCommandWithoutSigningContext>) {
@@ -27,6 +27,27 @@ beforeAll(async () => {
   const wasm = await readFile("node_modules/@automerge/automerge/dist/automerge.wasm")
   await Automerge.initializeWasm(new Uint8Array(wasm))
   await initializeAutomerge()
+})
+
+it("Given the renewal evidence is already admitted, when the owner renews, then reuse the checkpoint without replay", async () => {
+  const fixture = await ownershipFixture()
+  const policy = await import("../runtime/workspaceEnginePolicy")
+  const journal = await import("../storageJournal")
+  const { currentOwner, currentEpoch, ...controls } = fixture.authority
+  const configuration = JSON.stringify({ localPerson: fixture.successor.identity.personId,
+    localDevice: fixture.successor.device.deviceId, localAccessEpoch: currentEpoch })
+  const seeded = policy.evaluateWorkspaceCheckpoint(configuration, { snapshot: { ...controls, workspaceId: fixture.current.id,
+    expectedCurrentOwner: currentOwner, document: Array.from(fixture.renewedInput.bytes) }, proofs: fixture.records, baselines: [] },
+  undefined, { type: "recoverEditor" })
+  const read = vi.spyOn(journal, "readWorkspaceEngineCheckpoint").mockResolvedValue({ configuration, bytes: seeded.checkpoint,
+    authorityFingerprint: "test", reviewPending: false })
+  const evaluate = vi.spyOn(policy, "evaluateWorkspaceCheckpoint")
+  vi.stubGlobal("indexedDB", {})
+  try {
+    await prepareAutomationActivation(fixture.renewedInput)
+    expect(read).toHaveBeenCalled()
+    expect(evaluate.mock.calls.some(call => (call[3] as { type?: string }).type === "recoverEditor")).toBe(false)
+  } finally { read.mockRestore(); evaluate.mockRestore(); vi.unstubAllGlobals(); Automerge.free(fixture.current) }
 })
 
 async function ownershipFixture() {

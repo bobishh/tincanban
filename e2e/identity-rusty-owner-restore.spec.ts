@@ -10,7 +10,7 @@ const identityOrigin = process.env.IDENTITY_E2E_ORIGIN
 
 async function workspaceConnectionFingerprint(page: Page, workspaceId: string): Promise<string> {
   return page.evaluate(async id => {
-    const { peerStore } = await import("/src/sync/peerStore.ts")
+    const { peerStore } = await import("/src/app/peer/peerStore.ts")
     const { sha256Base64Url } = await import("/src/domain/identity.ts")
     const credential = await peerStore.getWorkspaceCredential(id)
     if (!credential) throw new Error("Workspace connection is unavailable")
@@ -227,11 +227,11 @@ test("Given the old owner device is closed, when a newly approved owner device r
     expect(restoredOwner.deviceId).not.toBe(oldOwnerDeviceId)
     expect(await workspaceConnectionFingerprint(newOwner, workspaceId)).toBe(originalConnection)
     await expect.poll(() => newOwner.evaluate(async id =>
-      (await import("/src/sync/workspaceParticipants.ts")).readWorkspaceParticipants(id), workspaceId), { timeout: 30_000 })
+      (await import("/src/app/peer/workspaceParticipants.ts")).readWorkspaceParticipants(id), workspaceId), { timeout: 30_000 })
       .toContainEqual({ personId: editorPersonId, role: "editor" })
     const scopeId = await newOwner.evaluate(async id => {
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-      const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
+      const { getReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
       const profile = await bootstrapIdentity()
       const config = (await getReplicaConfigurations(profile.identity.personId)).find(value => value.workspaceId === id)
       if (!config) throw new Error("Restored workspace has no Rusty scope")
@@ -266,7 +266,7 @@ test("Given the old owner device is closed, when a newly approved owner device r
     // Older releases copied the workspace secret into route records. A retained
     // route can outlive that copy; the signed handshake uses current board access.
     await newOwner.evaluate(async id => {
-      const { peerStore } = await import("/src/sync/peerStore.ts")
+      const { peerStore } = await import("/src/app/peer/peerStore.ts")
       const peers = await peerStore.listPeers(id)
       const editor = peers.find(peer => peer.role === "editor")
       if (!editor) throw new Error("Recovered editor route is unavailable")
@@ -305,7 +305,7 @@ test("Given the old owner device is closed, when a newly approved owner device r
       .toMatchObject({ version: 2, mode: "read" })
     const proof = await laterEditor.evaluate(async id => {
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-      const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
+      const { getReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
       const config = (await getReplicaConfigurations((await bootstrapIdentity()).identity.personId))
         .find(value => value.workspaceId === id)!
       const access = config.boardAccess!
@@ -349,8 +349,8 @@ test("Given the old owner device is closed, when a newly approved owner device r
     const forkEpoch = await newOwner.evaluate(async ({ id, personId }) => {
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
       const { defaultProofStore, createWorkspaceGrant } = await import("/src/domain/proofs.ts")
-      const { workspaceOwnerSigningContext } = await import("/src/sync/workspaceOwnerSigning.ts")
-      const { readWorkspaceParticipantGrant } = await import("/src/sync/workspaceParticipants.ts")
+      const { workspaceOwnerSigningContext } = await import("/src/app/peer/workspaceOwnerSigning.ts")
+      const { readWorkspaceParticipantGrant } = await import("/src/app/peer/workspaceParticipants.ts")
       const profile = await bootstrapIdentity()
       const prior = (await defaultProofStore.listGrants(id)).filter(grant => grant.payload.personId === personId)
         .sort((a, b) => (b.payload.accessEpoch ?? 1) - (a.payload.accessEpoch ?? 1))[0]!
@@ -369,7 +369,7 @@ test("Given the old owner device is closed, when a newly approved owner device r
     await expect(ray.getByLabel("Workspace role: editor")).toBeVisible()
     const renewedEpoch = await ray.evaluate(async id => {
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-      const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
+      const { getReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
       return (await getReplicaConfigurations((await bootstrapIdentity()).identity.personId))
         .find(config => config.workspaceId === id)?.boardAccess?.authorization.payload.policyEpoch
     }, workspaceId)

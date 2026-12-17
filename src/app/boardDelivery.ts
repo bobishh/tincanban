@@ -23,7 +23,9 @@ export function startSharedBoardDelivery(input: {
   subscribeLocalChanges: (listener: (workspaceId?: string) => void) => () => void
   activeWorkspaceId: WatchSource<string>
   deliver: (intent: BoardDeliveryIntent) => void
-  deliverPeer: (intent: BoardDeliveryIntent) => void
+  deliverChat: (workspaceId: string) => void | Promise<void>
+  onDeliveryError: (cause: unknown) => void
+  deliverChatContent: (workspaceId: string) => void | Promise<void>
   deliverUnknown: () => void
 }) {
   const stopWorkspace = input.subscribeLocalChanges(workspaceId => {
@@ -31,12 +33,10 @@ export function startSharedBoardDelivery(input: {
     else input.deliverUnknown()
   })
   const stopChat = subscribeChat((event: ChatChange) => {
-    if (event.contentChanged === false) {
-      if (!event.remote && event.workspaceId) input.deliverPeer({ workspaceId: event.workspaceId, changed: true })
-      return
+    if (event.workspaceId && (!event.remote || event.contentChanged !== false)) {
+      deliverIndependent([() => input.deliverChat(event.workspaceId)], input.onDeliveryError)
     }
-    if (event.workspaceId) input.deliver({ workspaceId: event.workspaceId, changed: true })
-    else input.deliverUnknown()
+    if (event.contentChanged !== false) deliverIndependent([() => input.deliverChatContent(event.workspaceId)], input.onDeliveryError)
   })
   const stopSelection = watch(input.activeWorkspaceId, workspaceId => {
     if (workspaceId) input.deliver({ workspaceId, changed: false })

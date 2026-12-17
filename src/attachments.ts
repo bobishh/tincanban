@@ -1,5 +1,5 @@
-import type { BlobDescriptor, BlobStorage } from "@meta-uber/mesh-blob"
-import { createBlobStreamVerifier, chunkBlobSource } from "@meta-uber/mesh-blob/stream"
+import { BLOB_CHUNK_BYTES, type BlobDescriptor, type BlobStorage } from "@meta-uber/mesh-blob"
+import { createBlobStreamDescriptor, createBlobStreamVerifier, chunkBlobSource } from "@meta-uber/mesh-blob/stream"
 import type { BlobByteSource } from "@meta-uber/mesh-blob/stream"
 import type { FileReference } from "./domain/model"
 import { blobDescriptor } from "./domain/filePresentation"
@@ -9,43 +9,35 @@ let storage: Promise<BlobStorage> | undefined
 const blobs = () => storage ??= import("./attachmentBlobStore").then(module => module.attachmentBlobStore)
   .catch(cause => { storage = undefined; throw cause })
 
-let fetchAttachment: ((descriptor: BlobDescriptor) => Promise<Uint8Array | undefined>) | undefined
+let fetchVerifiedAttachment: ((descriptor: BlobDescriptor) => Promise<Uint8Array | undefined>) | undefined
 
+/** Remote delivery verifies and caches the file before returning its bytes. */
 export function configureAttachmentFetcher(
   fetcher: ((descriptor: BlobDescriptor) => Promise<Uint8Array | undefined>) | undefined,
 ): void {
-  fetchAttachment = fetcher
+  fetchVerifiedAttachment = fetcher
 }
 
 export async function storeAttachment(file: File): Promise<FileReference> {
-  const descriptor = await (await import("./attachmentFileStream")).storeFileAttachment(await blobs(), file)
+  if (!file.size) throw new Error("File is empty")
+  const descriptor = await createBlobStreamDescriptor(fileSlices(file), file.size, file.name, file.type)
+  await writeStoredAttachmentStream(descriptor, fileSlices(file))
   const { blobId, size, name, mediaType } = descriptor
   return { blobId, size, name, mediaType }
+}
+
+async function* fileSlices(file: File) {
+  for (let offset = 0; offset < file.size; offset += BLOB_CHUNK_BYTES) {
+    yield new Uint8Array(await file.slice(offset, Math.min(offset + BLOB_CHUNK_BYTES, file.size)).arrayBuffer())
+  }
 }
 
 export async function readAttachment(
   reference: FileReference,
 ): Promise<Uint8Array | undefined> {
   const descriptor = blobDescriptor(reference)
-  if (!descriptor) return undefined
-  if (descriptor.blobId.startsWith("sha256:")) {
-    const { readLegacyAttachment } = await import("./legacyAttachmentStorage")
-    return readLegacyAttachment(descriptor)
-  }
-  const local = await readStoredAttachment(descriptor)
-  if (local || !fetchAttachment) return local
-  const received = await fetchAttachment(descriptor)
-  if (!received) return undefined
-  const cached = await readStoredAttachment(descriptor)
-  if (cached) return cached
-  const { cacheAttachmentStream, fitsAttachmentCache } = await import("./attachmentBlobStore")
-  if (fitsAttachmentCache(descriptor.size)) {
-    await cacheAttachmentStream(descriptor, attachmentBytes(received))
-  } else {
-    const { verifyBlobBytes } = await import("@meta-uber/mesh-blob")
-    await verifyBlobBytes(descriptor, received)
-  }
-  return received
+  if (!descriptor || !descriptor.blobId.startsWith("blake3:")) return undefined
+  return await readStoredAttachment(descriptor) ?? fetchVerifiedAttachment?.(descriptor)
 }
 
 export async function readStoredAttachment(

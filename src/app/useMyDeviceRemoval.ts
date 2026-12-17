@@ -2,9 +2,9 @@ import { computed, onScopeDispose, ref, watch } from "vue"
 import type { useAppCore } from "./useAppCore"
 import type * as DeviceRemovalActions from "./myDeviceRemovalActions"
 import { readLocal } from "../localDb"
-import { myDeviceRemovalsKey, type MyDeviceRemoval } from "../sync/myDeviceRemovalState"
-import { subscribeIdentityDevicePreferences } from "../sync/identityDevicePreferenceEvents"
-export { myDeviceRemovalComplete } from "../sync/myDeviceRemovalState"
+import { myDeviceRemovalsKey, type MyDeviceRemoval } from "./identity/myDeviceRemovalState"
+import { subscribeIdentityDevicePreferences } from "./identity/identityDevicePreferenceEvents"
+export { myDeviceRemovalComplete } from "./identity/myDeviceRemovalState"
 
 
 export type PreparedDeviceRemoval = { job: MyDeviceRemoval; certificateSignature: string }

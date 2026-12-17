@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({ enabled: true }))
-vi.mock("../sync/telemetryConfig", () => ({ telemetryConsent: () => mocks.enabled }))
+vi.mock("../diagnostics/telemetryConfig", () => ({ telemetryConsent: () => mocks.enabled }))
 
 let surfaces: unknown[]
 beforeEach(() => {

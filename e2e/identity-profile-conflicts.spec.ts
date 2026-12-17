@@ -12,7 +12,7 @@ async function seedProfileConflicts(page: import("@playwright/test").Page) {
     const { rootIdentityProfileState } = await import("/src/domain/identityProfileRoot.ts")
     const { observeLegacyIdentityProfile } = await import("/src/domain/identityProfileState.ts")
     const { identityProfileRevision } = await import("/src/domain/identityProfileRevision.ts")
-    const { identityDevicePreferencesChanged } = await import("/src/sync/identityDevicePreferenceEvents.ts")
+    const { identityDevicePreferencesChanged } = await import("/src/app/identity/identityDevicePreferenceEvents.ts")
     const app = useTincanban()
     await app.whenReady()
     const profile = await bootstrapIdentity()
@@ -139,7 +139,7 @@ test("Given edited profile choices and a notified signed revision, when save use
     const { observeLegacyIdentityProfile } = await import("/src/domain/identityProfileState.ts")
     const { identityProfileRevision } = await import("/src/domain/identityProfileRevision.ts")
     const { defaultStorage } = await import("/src/storage.ts")
-    const { identityDevicePreferencesChanged } = await import("/src/sync/identityDevicePreferenceEvents.ts")
+    const { identityDevicePreferencesChanged } = await import("/src/app/identity/identityDevicePreferenceEvents.ts")
     const profile = await bootstrapIdentity()
     await defaultStorage.updatePersonalRootForIdentity(personId, async root => {
       if (!root?.profileState) throw new Error("Personal profile state disappeared")
@@ -167,7 +167,7 @@ test("Given private profile revision loading, when Identity settings opens, then
   const personId = await page.evaluate(async () => {
     const { useTincanban } = await import("/src/test/stateFixture.ts")
     const { defaultStorage } = await import("/src/storage.ts")
-    const { identityDevicePreferencesChanged } = await import("/src/sync/identityDevicePreferenceEvents.ts")
+    const { identityDevicePreferencesChanged } = await import("/src/app/identity/identityDevicePreferenceEvents.ts")
     await useTincanban().whenReady()
     const root = await defaultStorage.loadPersonalRoot()
     if (!root) throw new Error("Expected startup to initialize a personal root")
@@ -183,7 +183,7 @@ test("Given private profile revision loading, when Identity settings opens, then
 
   await page.evaluate(async owner => {
     const { defaultStorage } = await import("/src/storage.ts")
-    const { identityDevicePreferencesChanged } = await import("/src/sync/identityDevicePreferenceEvents.ts")
+    const { identityDevicePreferencesChanged } = await import("/src/app/identity/identityDevicePreferenceEvents.ts")
     const windowState = window as Window & {
       __PROFILE_ROOT_ORIGINAL__?: typeof defaultStorage.loadPersonalRoot
       __PROFILE_ROOT_GATE__?: { started: () => void; release: () => void }

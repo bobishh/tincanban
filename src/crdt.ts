@@ -1,61 +1,17 @@
-import type { Item } from "./domain/model"
-import * as Automerge from "@automerge/automerge/slim"
+import { initializeWasm, isWasmInitialized } from "@automerge/automerge/slim"
 import automergeWasmUrl from "@automerge/automerge/automerge.wasm?url"
-import type { Artifact, Document, Template, Workspace } from "./types"
+import { compileWorkspaceModule, workspaceWasm } from "./runtime/workspaceWorkers"
 
 let automergeReady: Promise<void> | undefined
 
 export function initializeAutomerge(): Promise<void> {
-  return (automergeReady ??= Automerge.initializeWasm(automergeWasmUrl))
+  return (automergeReady ??= loadAutomerge())
 }
 
-type WorkspaceDocument = {
-  items: Item[]
-  documents: Document[]
-  templates: Template[]
-  artifacts: Artifact[]
-}
-
-export type WorkspaceDoc = Automerge.Doc<WorkspaceDocument>
-
-export function newWorkspaceDoc(workspace: Workspace): WorkspaceDoc {
-  let doc = Automerge.init<WorkspaceDocument>()
-  doc = Automerge.change(doc, { message: "Create tincanban workspace" }, (draft) => {
-    draft.items = clone(workspace.items)
-    draft.documents = clone(workspace.documents)
-    draft.templates = clone(workspace.templates)
-    draft.artifacts = clone(workspace.artifacts)
-  })
-  return doc
-}
-
-export function updateWorkspaceDoc(doc: WorkspaceDoc, workspace: Workspace, message: string): WorkspaceDoc {
-  return Automerge.change(doc, { message }, (draft) => {
-    draft.items = clone(workspace.items)
-    draft.documents = clone(workspace.documents)
-    draft.templates = clone(workspace.templates)
-    draft.artifacts = clone(workspace.artifacts)
-  })
-}
-
-export function loadWorkspaceDoc(bytes: Uint8Array): WorkspaceDoc {
-  return Automerge.load<WorkspaceDocument>(bytes)
-}
-
-export function saveWorkspaceDoc(doc: WorkspaceDoc): Uint8Array {
-  return Automerge.save(doc)
-}
-
-export function workspaceHeads(doc: WorkspaceDoc): string[] {
-  return Automerge.getHeads(doc).sort()
-}
-
-export function mergeWorkspaceDocs(local: WorkspaceDoc, remote: WorkspaceDoc): WorkspaceDoc {
-  // Automerge freezes both merge arguments. The current local document must stay
-  // writable when a no-op reconciliation keeps it instead of the merge result.
-  return Automerge.merge(Automerge.clone(local), remote)
-}
-
-function clone<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value)) as T
+async function loadAutomerge() {
+  if (isWasmInitialized()) return
+  workspaceWasm.automerge ??= await compileWorkspaceModule(automergeWasmUrl)
+  // The slim API forwards module_or_path to wasm-bindgen, but its declaration omits compiled modules.
+  const initialize = initializeWasm as (module: WebAssembly.Module) => Promise<void>
+  await initialize(workspaceWasm.automerge)
 }

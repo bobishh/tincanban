@@ -51,6 +51,7 @@
 .sync-health.is-warning { border-inline-start-color: var(--warning, #9a6018); }
 .mesh-connection-summary { display: grid; margin: 0; gap: var(--space-1); line-height: 1.35; overflow-wrap: anywhere; }
 .mesh-connection-summary span, .sync-health .board-freshness { color: var(--muted); font-size: .82rem; }
+.mesh-access-status { min-block-size: 2.7em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .sync-recovery-note { display: grid; gap: var(--space-1); }
 .sync-recovery-note p { margin: 0; }
 .sync-helper-text { color: var(--muted); font-size: .9rem; line-height: 1.4; }

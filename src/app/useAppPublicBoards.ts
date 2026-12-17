@@ -50,7 +50,10 @@ export function useAppPublicBoards(app: ReturnType<typeof useAppController>, uiR
     },
     connected: (workspaceId, server) => originsFor(workspaceId).includes(server),
     ready: () => uiReady.value,
-    workspaceIds: () => availableWorkspaces.value.map(workspace => workspace.id),
+    workspaceIds: () => {
+      const connectedIds = new Set(connections.value.filter(connection => !connection.removalPending).map(connection => connection.workspaceId))
+      return availableWorkspaces.value.map(workspace => workspace.id).filter(id => connectedIds.has(id))
+    },
     activeBoard: () => ({ workspaceId: activeWorkspace.id, boardId: activeBoard.value?.id ?? "" }),
     profile: app.workspace.getCurrentProfile,
     readWorkspaceDoc: app.workspace.readWorkspaceDoc,

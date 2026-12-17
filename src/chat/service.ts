@@ -1,7 +1,7 @@
 import { normalizeMessageContext, type MessageContext } from "./context"
 import { chatStore, type StoredChatMessage, type StoredChatProfile } from "./store"
 import { verifyChatRecord, type ChatRecord } from "./records"
-import { meshTrace } from "../sync/meshTrace"
+import { meshTrace } from "../diagnostics/meshTrace"
 import { requestWebLock } from "../webLock"
 
 export type ChatChange = { workspaceId: string; added: StoredChatMessage[]; remote: boolean; history: boolean;
@@ -172,6 +172,18 @@ export async function exportChat(workspaceId: string, known?: Set<string>, remot
     profiles: snapshot.profiles.map(p => p.record).filter(unseen), typing: activeTyping.filter(unseen) }
 }
 
+export async function exportPeerChat(workspaceId: string, known: Set<string>) {
+  const { version, capabilities, profiles, messages, typing } = await exportChat(workspaceId, known)
+  const records = { profiles, messages, typing }
+  const pages = []
+  for (const kind of ["profiles", "messages", "typing"] as const) {
+    for (let start = 0; start < records[kind].length; start += 64) {
+      pages.push({ version, capabilities, profiles: [], messages: [], typing: [], [kind]: records[kind].slice(start, start + 64) })
+    }
+  }
+  return pages
+}
+
 type ChatWire = { version: 1 | 2; capabilities?: string[]; messages: unknown[]; profiles: unknown[]; typing: unknown[] }
 
 function isChatWireObject(value: unknown): value is Record<string, unknown> {
@@ -237,7 +249,8 @@ async function verifiedRecords(
   return records
 }
 
-export async function receiveChat(workspaceId: string, value: unknown, history: boolean, remoteDeviceId?: string) {
+export async function receiveChat(workspaceId: string, value: unknown, history: boolean, remoteDeviceId?: string,
+  ensureCurrent?: () => Promise<void>) {
   const started = performance.now()
   const timestampMs = Date.now()
   const wire = parseChatWire(value)
@@ -251,6 +264,7 @@ export async function receiveChat(workspaceId: string, value: unknown, history: 
   const profileRecords = await verifiedRecords(wire.profiles, "chat-profile", scope, owner, workspaceId)
   const messageRecords = await verifiedRecords(wire.messages, "chat-message", scope, owner, workspaceId)
   const typingRecords = await verifiedRecords(wire.typing, "chat-typing", scope, owner, workspaceId)
+  await ensureCurrent?.()
   const profiles = profileRecords.map(member)
   const messages = messageRecords.map(message)
   const typing = typingRecords.filter(record => rememberTyping(workspaceId, record))

@@ -4,11 +4,11 @@ import { isLegacyAutomationGrant, parseAutomationApproval } from "../domain/auto
 import { automationLifecycle } from "../domain/automationLifecycle"
 import { defaultProofStore, validateCertificateChain } from "../domain/proofs"
 import { signWithContext, signingEvidence } from "../domain/signingContext"
-import { workspaceOwnerSigningContext } from "../sync/workspaceOwnerSigning"
-import { deviceRevocations, isDeviceRevoked, isGrantRevoked } from "../sync/durableMeshBase"
-import { peerStore, type WorkspaceAuthorityRecord } from "../sync/peerStore"
-import { authorityValidationFingerprint } from "../sync/authorityFingerprint"
-import { verifyWorkspaceGrant } from "../sync/meshRecords"
+import { workspaceOwnerSigningContext } from "../app/peer/workspaceOwnerSigning"
+import { deviceRevocations, isDeviceRevoked, isGrantRevoked } from "../app/peer/workspaceConnectionState"
+import { peerStore, type WorkspaceAuthorityRecord } from "../app/peer/peerStore"
+import { authorityValidationFingerprint } from "../runtime/authorityFingerprint"
+import { verifyWorkspaceGrant } from "../app/peer/meshRecords"
 
 type PublicBoardDeliveryPolicy = {
   kind: "rusty-public-board-delivery-policy"; version: 1; workspaceId: string; boardId: string

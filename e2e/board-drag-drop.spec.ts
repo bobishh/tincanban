@@ -88,9 +88,8 @@ async function touchDrag(context: BrowserContext, page: Page, sourceSelector: st
 test.describe("Trello-like board dragging", () => {
   test("Given a detailed card, when dragging then cancelling or dropping, then the full card follows the grab point and a quiet gap clears", async ({ page }, testInfo) => {
     await createBlankWorkspace(page, "Full card drag preview")
-    await createItem(page, "Drag this entire card", "To do")
+    await createItem(page, "Drag this entire card", "To do", "**Visible detail** with a second line.\n\n- [ ] Keep this task")
     await createItem(page, "Destination neighbor", "Doing")
-    await setItemBody(page, "Drag this entire card", "**Visible detail** with a second line.\n\n- [ ] Keep this task")
     await settleBoard(page)
     const source = page.locator('.lead-card[data-item-id]:has-text("Drag this entire card")')
     await expect(source.locator(".markdown-content strong")).toHaveText("Visible detail")
@@ -103,8 +102,15 @@ test.describe("Trello-like board dragging", () => {
       fill: getComputedStyle(card, "::before").backgroundImage,
     }))
     for (const outcome of ["cancel", "drop"]) {
+      // Hover can move an expanded card. Measure the grab point at pointerdown.
+      await source.evaluate(card => card.addEventListener("pointerdown", event => {
+        const { left, top, width, height } = card.getBoundingClientRect()
+        const pointer = event as PointerEvent
+        card.setAttribute("data-grab", JSON.stringify({ x: pointer.clientX - left, y: pointer.clientY - top, width, height }))
+      }, { once: true, capture: true }))
       await page.mouse.move(original.x + 4, original.y + 4)
       await page.mouse.down()
+      const grab = JSON.parse((await source.getAttribute("data-grab"))!) as { x: number; y: number; width: number; height: number }
       const point = { x: destination.x + destination.width / 2, y: destination.y + 5 }
       await page.mouse.move(point.x, point.y, { steps: 16 })
       const preview = page.locator(".board-drag-preview")
@@ -115,11 +121,11 @@ test.describe("Trello-like board dragging", () => {
       expect((await neighbor.boundingBox())!.y - destination.y).toBeCloseTo(32, 0)
       await expect.poll(async () => {
         const box = (await preview.boundingBox())!
-        return Math.abs(box.x - (point.x - 4)) + Math.abs(box.y - (point.y - 4))
+        return Math.abs(box.x - (point.x - grab.x)) + Math.abs(box.y - (point.y - grab.y))
       }).toBeLessThan(2)
       const box = (await preview.boundingBox())!
-      expect(box.width).toBeCloseTo(original.width, 0)
-      expect(box.height).toBeCloseTo(original.height, 0)
+      expect(box.width).toBeCloseTo(grab.width, 0)
+      expect(box.height).toBeCloseTo(grab.height, 0)
       expect(await preview.locator(".lead-card").evaluate(card => ({
         border: getComputedStyle(card).borderImageSource,
         fill: getComputedStyle(card, "::before").backgroundImage,

@@ -18,7 +18,7 @@ async function profileSyncDiagnostic(page: Page, expectedPhoto: string | null, o
   return page.evaluate(async ({ expectedPhoto, origin }) => {
     const { defaultStorage } = await import("/src/storage.ts")
     const { readLocal } = await import("/src/localDb.ts")
-    const { getIdentityReplicaConfigurations, getPrivateReplicaProgress } = await import("/src/sync/privateReplicaRepository.ts")
+    const { getIdentityReplicaConfigurations, getPrivateReplicaProgress } = await import("/src/app/rusty/privateReplicaRepository.ts")
     const { readIdentityStateRevision } = await import("/src/identityStateRevision.ts")
     const local = await readLocal("tincanban.local_profile.v1")
     const identity = local ? JSON.parse(local).identity : null
@@ -103,9 +103,9 @@ test("Given an enrolled device without Rusty, when its peer connects and synchro
     const hostPanel = await connectRusty(page, rusty.origin)
     const issuedCapability = await page.evaluate(async origin => {
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-      const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
-      const { updateRustyManagementPolicy } = await import("/src/sync/rustyManagementClient.ts")
-      const { RustyManagementRepository } = await import("/src/sync/rustyManagementRepository.ts")
+      const { getReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
+      const { updateRustyManagementPolicy } = await import("/src/app/rusty/rustyManagementClient.ts")
+      const { RustyManagementRepository } = await import("/src/app/rusty/rustyManagementRepository.ts")
       const profile = await bootstrapIdentity()
       const config = (await getReplicaConfigurations(profile.identity.personId)).find(value => value.origin === origin)
       if (!config) throw new Error("Rusty connection missing after successful enrollment")
@@ -116,12 +116,13 @@ test("Given an enrolled device without Rusty, when its peer connects and synchro
     expect(issuedCapability).toBeTruthy()
     const hostState = await page.evaluate(async origin => {
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-      const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
+      const { getReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
       const { inventoryRustyObjects } = await import("/@id/@meta-uber/mesh-replication")
-      const { workspaceRustyFetcher } = await import("/src/sync/workspaceRustyFetcher.ts")
+      const { workspaceSyncAccess } = await import("/src/app/rusty/workspaceSyncAccess.ts")
       const profile = await bootstrapIdentity()
       const config = (await getReplicaConfigurations(profile.identity.personId)).find(value => value.origin === origin)!
-      const inventory = await inventoryRustyObjects(config, 0, workspaceRustyFetcher(config, profile, () => {}))
+      const access = await workspaceSyncAccess({ getCurrentProfile: () => profile }, config, () => {})
+      const inventory = await access.run(() => inventoryRustyObjects(config, 0, access.rusty.fetch))
       return { cursor: inventory.cursor, scopeId: config.scopeId, servicePublicKey: config.servicePublicKey }
     }, rusty.origin)
     expect(hostState.cursor).toBeGreaterThan(0)
@@ -133,23 +134,22 @@ test("Given an enrolled device without Rusty, when its peer connects and synchro
     await expect(phone.getByRole("dialog").getByText("Devices connected", { exact: true })).toBeVisible({ timeout: 30_000 })
     await expect.poll(() => phone.evaluate(async origin => {
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-      const { getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
+      const { getReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
       const profile = await bootstrapIdentity()
       return (await getReplicaConfigurations(profile.identity.personId)).some(value => value.origin === origin)
     }, rusty.origin)).toBe(true)
     const received = await phone.evaluate(async ({ origin, scopeId, servicePublicKey }) => {
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-      const { getReplicaConfigurations, getPrivateReplicaProgress } = await import("/src/sync/privateReplicaRepository.ts")
-      const { RustyManagementRepository } = await import("/src/sync/rustyManagementRepository.ts")
+      const { getReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
+      const { RustyManagementRepository } = await import("/src/app/rusty/rustyManagementRepository.ts")
       const profile = await bootstrapIdentity()
       const configs = await getReplicaConfigurations(profile.identity.personId)
       const config = configs.find(value => value.origin === origin)
       if (!config) return { count: configs.length, hasConfig: false }
-      const progress = await getPrivateReplicaProgress(profile.identity.personId, config)
       const capability = await new RustyManagementRepository(profile.identity.personId).read({ origin, servicePublicKey,
         resourceKind: "scope", resourceId: scopeId })
       return { count: configs.length, hasConfig: true, hasPrivateCredentials: Boolean(config.readToken && config.writeToken && config.contentKey),
-        cursor: progress.cursor, lastUploaded: progress.lastUploaded, capability: capability?.capability }
+        cursor: config.cursor, lastUploaded: config.lastUploaded, capability: capability?.capability }
     }, { origin: rusty.origin, scopeId: hostState.scopeId, servicePublicKey: hostState.servicePublicKey })
     expect(received.count).toBe(1)
     expect(received).toMatchObject({ hasConfig: true, hasPrivateCredentials: true, cursor: 0, lastUploaded: "" })
@@ -201,14 +201,14 @@ test("Given an acknowledged profile photo update, when the source closes and the
     await phone.goto(baseURL!)
     await expect.poll(() => phone.evaluate(async origin => {
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-      const { getIdentityReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
+      const { getIdentityReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
       const current = await bootstrapIdentity()
       return (await getIdentityReplicaConfigurations(current.identity.personId))
         .some(config => config.origin === origin)
     }, rusty.origin), { timeout: 30_000 }).toBe(true)
     const identityScopeId = await phone.evaluate(async origin => {
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-      const { getIdentityReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
+      const { getIdentityReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
       const current = await bootstrapIdentity()
       const config = (await getIdentityReplicaConfigurations(current.identity.personId))
         .find(config => config.origin === origin)
@@ -290,7 +290,7 @@ test("Given an acknowledged profile photo update, when the source closes and the
   }
 })
 
-test("Given an older recipient receives an owner-signed approval with an unknown required component, when enrollment preflights and installs, then upgrade is required and saved identity stays intact", async ({ page, browser }) => {
+test("Given an older recipient receives an owner-signed approval with an unknown required component, when enrollment starts, then preflight requires an upgrade before installation and saved identity stays intact", async ({ page, browser }) => {
   test.setTimeout(120_000)
   await page.goto("/")
   await ensureJobSearchWorkspace(page)
@@ -304,13 +304,13 @@ test("Given an older recipient receives an owner-signed approval with an unknown
       const { bootstrapIdentity, signEnvelope, toBase64Url } = await import("/src/domain/identity.ts")
       const { createDeviceEnrollmentInvite } = await import("/vendor/meta-mesh/packages/mesh-pairing/src/index.ts")
       const { createIdentityAuthorityView } = await import("/vendor/meta-mesh/packages/mesh-identity/src/index.ts")
-      const { InvitationService } = await import("/src/sync/invitations.ts")
-      const { enrollmentPayload } = await import("/src/sync/enrollment.ts")
+      const { InvitationService } = await import("/src/app/peer/invitations.ts")
+      const { enrollmentPayload } = await import("/src/app/identity/enrollment.ts")
       const { defaultStorage } = await import("/src/storage.ts")
       const { certHashDefault, defaultProofStore } = await import("/src/domain/proofs.ts")
       const { registerDeviceInRoot } = await import("/src/domain/personalRoot.ts")
       const { rootIdentityProfileState } = await import("/src/domain/identityProfileRoot.ts")
-      const { mergeIdentityAuthorityView, requireIdentityAuthorityView } = await import("/src/sync/identityAuthorityStore.ts")
+      const { mergeIdentityAuthorityView, requireIdentityAuthorityView } = await import("/src/app/identity/identityAuthorityStore.ts")
       const { useTincanban } = await import("/src/test/stateFixture.ts")
       const owner = await bootstrapIdentity()
       const invite = createDeviceEnrollmentInvite("fixture-enrollment-endpoint", "fixture-enrollment-secret", owner)
@@ -339,7 +339,7 @@ test("Given an older recipient receives an owner-signed approval with an unknown
         ownerPublicKey: owner.identity.publicKey, ownerCertificates: [owner.certificate],
         transportSecret: "A".repeat(43), epoch: 1, peers: [] }]
       const signed = await enrollmentPayload(invite, owner, approved.certificate, root, workspaces, workspaceId,
-        meshWorkspaces, [], new TextEncoder().encode("[]"))
+        meshWorkspaces, [])
       const raw = JSON.parse(new TextDecoder().decode(signed))
       raw.payload.deviceState.components.futureRequired = { schema: "future-required@2", required: true,
         value: { personId: owner.identity.personId } }
@@ -356,21 +356,22 @@ test("Given an older recipient receives an owner-signed approval with an unknown
     })
     const outcome = await recipient.evaluate(async ({ invite, bytes }) => {
       const { fromBase64Url } = await import("/src/domain/identity.ts")
-      const { preflightEnrollment, installEnrollment } = await import("/src/sync/enrollment.ts")
+      const { preflightEnrollment, installEnrollment } = await import("/src/app/identity/enrollment.ts")
       const { bootstrapIdentity } = await import("/src/domain/identity.ts")
       const profile = await bootstrapIdentity()
       const encoded = fromBase64Url(bytes)
-      const errors: string[] = []
-      for (const enroll of [preflightEnrollment, installEnrollment]) {
-        try { await enroll(encoded, invite, profile, profile.identity.personId) }
-        catch (error) { errors.push(error instanceof Error ? error.message : String(error)) }
-      }
+      let attemptedInstall = false, failure = ""
+      try {
+        const prepared = await preflightEnrollment(encoded, invite, profile)
+        attemptedInstall = true
+        await installEnrollment(prepared, profile, profile.identity.personId)
+      } catch (error) { failure = error instanceof Error ? error.message : String(error) }
       const { useTincanban } = await import("/src/test/stateFixture.ts")
-      return { errors, profile: await (await import("/src/localDb.ts")).readLocal("tincanban.local_profile.v1"),
+      return { attemptedInstall, failure, profile: await (await import("/src/localDb.ts")).readLocal("tincanban.local_profile.v1"),
         workspaceId: useTincanban().activeWorkspace.id }
     }, approval)
-    expect(outcome.errors).toHaveLength(2)
-    expect(outcome.errors.every(message => /required component future-required@2/i.test(message))).toBe(true)
+    expect(outcome.attemptedInstall).toBe(false)
+    expect(outcome.failure).toMatch(/required component future-required@2/i)
     expect(outcome.profile).toBe(before.profile)
     expect(outcome.workspaceId).toBe(before.workspaceId)
     expect(before.personId).toBe(recipientProfile.identity.personId)
@@ -403,12 +404,12 @@ test("Given another person is invited to the owner's board, when workspace state
     await host.getByRole("button", { name: "Approve access", exact: true }).click()
     await expect(invitation.getByText(/Connected to/)).toBeVisible({ timeout: 30_000 })
     const configCount = await guest.evaluate(async personId =>
-      (await import("/src/sync/privateReplicaRepository.ts")).getReplicaConfigurations(personId).then(configs => configs.length),
+      (await import("/src/app/rusty/privateReplicaRepository.ts")).getReplicaConfigurations(personId).then(configs => configs.length),
     guestBefore.identity.personId)
     expect(configCount).toBe(0)
     expect((await profile(guest)).identity.personId).toBe(guestBefore.identity.personId)
     const ownerConfigs = await page.evaluate(async personId =>
-      (await import("/src/sync/privateReplicaRepository.ts")).getReplicaConfigurations(personId), owner.identity.personId)
+      (await import("/src/app/rusty/privateReplicaRepository.ts")).getReplicaConfigurations(personId), owner.identity.personId)
     expect(ownerConfigs.some(config => config.origin === rusty.origin)).toBe(true)
   } finally { await guestContext.close(); await rusty.close() }
 })

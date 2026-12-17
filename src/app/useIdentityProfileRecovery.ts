@@ -1,8 +1,8 @@
 import { onBeforeUnmount, ref, watch } from "vue"
 import type { useTincanban } from "../state"
-import { recoverPendingIdentityDeviceActivation } from "../sync/identityDeviceActivationLoader"
-import { subscribeIdentityDevicePreferences } from "../sync/identityDevicePreferenceEvents"
-import type { ProfileProjectionResult } from "../sync/identityProfileProjection"
+import { recoverPendingIdentityDeviceActivation } from "./identity/identityDeviceActivationLoader"
+import { subscribeIdentityDevicePreferences } from "./identity/identityDevicePreferenceEvents"
+import type { ProfileProjectionResult } from "./identity/identityProfileProjection"
 
 /** Projection recovery follows actual local availability, independently of a live device or Rusty connection. */
 export function useIdentityProfileRecovery(app: ReturnType<typeof useTincanban>) {

@@ -5,8 +5,12 @@ test("Given a private workspace recovery file, when created then inspected and r
   await page.addInitScript(() => {
     const send = Worker.prototype.postMessage
     Worker.prototype.postMessage = function (message, options?: Transferable[] | StructuredSerializeOptions) {
-      if (message?.request?.kind === "stored-attachments") sessionStorage.setItem("recovery-attachments-worker", "used")
-      if (message?.kind === "export-workspace-recovery" && sessionStorage.getItem("fail-recovery-export-worker")) {
+      if (message?.request?.kind === "history-recovery-export") {
+        const transferred = Array.isArray(options) ? options : options?.transfer ?? []
+        sessionStorage.setItem("recovery-export-port", String(transferred.some(value => value instanceof MessagePort)))
+      }
+      if (message?.request?.kind === "workspace-engine" && message.request.action &&
+          JSON.parse(message.request.action).type === "inspectEditorEvidence" && sessionStorage.getItem("fail-recovery-export-worker")) {
         sessionStorage.removeItem("fail-recovery-export-worker")
         this.dispatchEvent(new ErrorEvent("error", { message: "Recovery export worker stopped" }))
         return
@@ -35,7 +39,7 @@ test("Given a private workspace recovery file, when created then inspected and r
   const downloadEvent = page.waitForEvent("download")
   await backups.getByRole("button", { name: "Retry private backup", exact: true }).click()
   const file = await (await downloadEvent).path()
-  expect(await page.evaluate(() => sessionStorage.getItem("recovery-attachments-worker"))).toBe("used")
+  expect(await page.evaluate(() => sessionStorage.getItem("recovery-export-port"))).toBe("true")
   const words = await backups.getByLabel("Recovery words", { exact: true }).inputValue()
   expect(words.trim().length).toBeGreaterThan(0)
   await backups.locator('input[type="file"]').setInputFiles(file!)
@@ -64,7 +68,7 @@ test("Given a private workspace recovery file, when created then inspected and r
   const restored = await page.evaluate(async () => {
     const { useTincanban } = await import("/src/test/stateFixture.ts")
     const { openWorkspaceJournal, requestResult, transactionDone } = await import("/src/storageJournal.ts")
-    const { readWorkspaceEngineDocument } = await import("/src/sync/workspaceEngineCheckpoint.ts")
+    const { readWorkspaceEngineDocument } = await import("/src/runtime/workspaceEnginePolicy.ts")
     const A = await import("/@id/@automerge/automerge/slim")
     const app = useTincanban()
     await app.whenReady()
@@ -78,10 +82,11 @@ test("Given a private workspace recovery file, when created then inspected and r
     await done
     if (!revision?.recoveryId || !revision.workspaceEngine) throw new Error("Restored revision has no workspace engine checkpoint")
     const doc = A.load(readWorkspaceEngineDocument(revision.workspaceEngine))
-    try { return { title: doc.title, matchesSnapshot: A.getHeads(doc).sort().join() === [...snapshot.heads].sort().join() } }
+    try { return { title: doc.title, matchesSnapshot: A.getHeads(doc).sort().join() === [...snapshot.heads].sort().join(),
+      duplicateReviewEvidence: "causalEvidence" in snapshot } }
     finally { A.free(doc) }
   })
-  expect(restored).toEqual({ title: "Private recovery board", matchesSnapshot: true })
+  expect(restored).toEqual({ title: "Private recovery board", matchesSnapshot: true, duplicateReviewEvidence: false })
 })
 
 test("Given a real private backup from another identity, when inspected on this device, then show its file scope and keep restore disabled without adopting identity", async ({ page, browser }) => {

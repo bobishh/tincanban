@@ -5,20 +5,19 @@ import type { WorkspaceDocumentV2 } from "../domain/model"
 import { beforeAll, beforeEach, expect, it, vi } from "vitest"
 const f = vi.hoisted(() => ({ identityPull: vi.fn(), workspacePull: vi.fn(), roots: vi.fn(),
   identityConfigs: vi.fn(), workspaceConfigs: vi.fn(), refreshCatalog: vi.fn(), signIn: vi.fn(), credential: vi.fn() }))
-vi.mock("../sync/identityReplicaStore", () => ({ createIdentityReplica: () => ({ pull: f.identityPull }) }))
-vi.mock("../sync/workspaceMirrorReplica", () => ({ createWorkspaceMirrorReplica: vi.fn(() => ({ pull: f.workspacePull })) }))
-vi.mock("../sync/privateReplicaRepository", () => ({ getIdentityReplicaConfigurations: f.identityConfigs, getReplicaConfigurations: f.workspaceConfigs }))
-vi.mock("../sync/peerStore", () => ({ peerStore: { getWorkspaceCredential: f.credential } }))
+vi.mock("./rusty/workspaceSync", () => ({ syncWorkspace: f.workspacePull }))
+vi.mock("./identity/identityReplicaStore", () => ({ createIdentityReplica: () => ({ pull: f.identityPull }) }))
+vi.mock("./rusty/privateReplicaRepository", () => ({ getIdentityReplicaConfigurations: f.identityConfigs, getReplicaConfigurations: f.workspaceConfigs }))
+vi.mock("./peer/peerStore", () => ({ peerStore: { getWorkspaceCredential: f.credential } }))
 vi.mock("../storage", () => ({ defaultStorage: { loadPersonalRoot: f.roots } }))
 vi.mock("../statePersistence", () => ({ refreshAvailableWorkspaces: f.refreshCatalog }))
 vi.mock("./connectAdoptedIdentityBoards", () => ({ connectAdoptedIdentityBoards: vi.fn() }))
 vi.mock("../domain/identity", () => ({ isCurrentIdentityProfile: () => true }))
 vi.mock("./identityBrowserSignIn", () => ({ recordIdentityBrowserSignIn: f.signIn }))
 import { loadIdentityBoards, type IdentityWorkspaceRecovery } from "./loadIdentityBoards"
-import { createWorkspaceMirrorReplica } from "../sync/workspaceMirrorReplica"
 import { createSyncActions } from "../stateSyncActions"
 import type { WorkspaceStorage } from "../storage"
-import { summarizeWorkspaceDocument, type WorkspaceDocumentSummary } from "../sync/workspaceDocumentSummary"
+import { summarizeWorkspaceDocument, type WorkspaceDocumentSummary } from "../runtime/workspaceDocumentSummary"
 import { isEmptyDefaultBoard } from "../domain/localBoardOwnership"
 
 beforeEach(() => {
@@ -169,7 +168,7 @@ it("Given Rusty knows one shared editor board and its peers are absent, when a c
     expect(state.switchWorkspace).not.toHaveBeenCalled()
     expect(f.workspacePull).not.toHaveBeenCalled()
     await loadIdentityBoards(state as never, "/", recoverOfflinePeers)
-    expect(createWorkspaceMirrorReplica).toHaveBeenCalledExactlyOnceWith(state, scope, expect.any(Function))
+    expect(f.workspacePull).toHaveBeenCalledExactlyOnceWith(state, scope, expect.any(Function), { send: false })
     expect(state.switchWorkspace).toHaveBeenCalledWith("shared")
     expect(state.createWorkspaceAsync).not.toHaveBeenCalled()
     expect(recoverOfflinePeers).toHaveBeenLastCalledWith(["shared"], expect.any(Object))

@@ -10,12 +10,12 @@ import { checkStorageFailureHook, WorkspaceRevisionConflict, type WorkspaceStora
 import type { StorageReadTrace } from "./storageReadTrace"
 import { stateRuntime } from "./stateContext"
 import { assertClientReleaseWritable } from "./release/releaseCompatibility"
-import { diagnoseStartupStep } from "./sync/startupDiagnostics"
-import type { WorkspaceGenesisSource } from "./sync/workspaceGenesis"
+import { diagnoseStartupStep } from "./diagnostics/startupDiagnostics"
+import type { WorkspaceGenesisSource } from "./runtime/workspaceGenesis"
 import { requestWebLock } from "./webLock"
 import { trackEditorDocument } from "./workspaceEditorDocument"
 
-type OpenedWorkspaceEditor = { doc: Automerge.Doc<WorkspaceDocumentV2>; view?: WorkspaceView; valid: boolean; operationCount: number }
+type OpenedWorkspaceEditor = { doc: Automerge.Doc<WorkspaceDocumentV2>; view?: WorkspaceView; valid: boolean }
 
 export async function loadInitialWorkspace(
   storage: WorkspaceStorage,
@@ -38,35 +38,59 @@ async function activeWorkspaceId(): Promise<string> {
 }
 
 export async function openWorkspaceEditor(workspaceId: string, storage: WorkspaceStorage, diagnosticContext?: Context): Promise<OpenedWorkspaceEditor | null> {
+  await prepareEditorProjection(workspaceId, diagnosticContext)
   const trace: StorageReadTrace = (stage, read, detail) =>
     diagnoseStartupStep(`initial-workspace-${stage}`, read, { ...detail, workspaceId }, diagnosticContext)
   if (typeof window === "undefined") {
-    const saved = await storage.loadWorkspaceDoc(workspaceId, undefined, trace)
+    const saved = await trace("engine-document", () => storage.loadWorkspaceDoc(workspaceId))
     return saved ? nativeEditor(saved.doc) : null
   }
-  const { readWorkspaceEditorSnapshotInWorker } = await import("./sync/workspaceDocumentWorkerClient")
+  const { readWorkspaceEditorSnapshotInWorker } = await import("./runtime/workspaceDocumentWorkerClient")
   for (let attempt = 0; attempt < 3; attempt++) {
     const saved = await trace("editor-projection-worker", () => readWorkspaceEditorSnapshotInWorker(workspaceId), { workspaceId })
     if (!saved) return null
     if (saved.document.id !== workspaceId) throw new Error("Saved board does not match the selected workspace")
     if (!await storage.matchesEditorProjection(workspaceId, saved.revision, saved.heads)) continue
-    return { doc: trackEditorDocument(saved.document, saved.heads, saved.operationCount), view: saved.view,
-      valid: saved.valid, operationCount: saved.operationCount }
+    return { doc: trackEditorDocument(saved.document, saved.heads, saved.historyPressure), view: saved.view,
+      valid: saved.valid }
   }
   throw new WorkspaceRevisionConflict()
 }
 
+async function prepareEditorProjection(workspaceId: string, diagnosticContext?: Context) {
+  const profile = stateRuntime.currentProfile
+  if (!profile) throw new Error("Identity is unavailable for workspace recovery")
+  const { readUnprojectedRevision, assertRecoveryComplete } = await import("./recovery/pendingWorkspaceRecovery")
+  let pending = await readUnprojectedRevision(workspaceId)
+  if (pending?.recoveryPending && pending.authorityIntent) {
+    const ensureCurrent = () => { if (stateRuntime.currentProfile !== profile) throw new Error("Identity changed during authority recovery") }
+    await (await import("./app/peer/workspaceOwnerRevocation")).resumePendingWorkspaceAuthority(workspaceId, profile, ensureCurrent)
+    pending = await readUnprojectedRevision(workspaceId)
+  }
+  assertRecoveryComplete(pending)
+  if (pending?.workspaceEngine && !pending.editorHeads) {
+    if (!pending.projectionOwner) throw new Error("Workspace access is pending. Reconnect and retry.")
+    const ensureCurrent = () => { if (stateRuntime.currentProfile !== profile) throw new Error("Identity changed during workspace opening") }
+    const { openBrowserWorkspaceEngine } = await import("./runtime/browserWorkspaceEngine")
+    const genesisOwner = pending.projectionOwner
+    const engine = await diagnoseStartupStep("refresh-workspace-authority", () => openBrowserWorkspaceEngine({ workspace: workspaceId, profile, genesisOwner,
+      assertActive: ensureCurrent, notify: () => {}, handshake: () => undefined,
+      connect: async () => { throw new Error("Workspace opening does not use peer transport") } }), { workspaceId }, diagnosticContext)
+    if (!engine) throw new Error("Workspace checkpoint is unavailable")
+  }
+}
+
 function nativeEditor(doc: Automerge.Doc<WorkspaceDocumentV2>): OpenedWorkspaceEditor {
-  return { doc, valid: validateWorkspaceDoc(doc).ok, operationCount: Automerge.stats(doc).numOps }
+  return { doc, valid: validateWorkspaceDoc(doc).ok }
 }
 
 export async function createWorkspaceEditor(workspaceId: string, source: WorkspaceGenesisSource, profile: LocalProfile,
   storage: WorkspaceStorage): Promise<OpenedWorkspaceEditor> {
   if (typeof window === "undefined") {
-    const { persistWorkspaceGenesis } = await import("./sync/workspaceGenesis")
+    const { persistWorkspaceGenesis } = await import("./runtime/workspaceGenesis")
     return nativeEditor(await persistWorkspaceGenesis(workspaceId, source, profile, storage))
   }
-  const { createWorkspaceInWorker } = await import("./sync/workspaceDocumentWorkerClient")
+  const { createWorkspaceInWorker } = await import("./runtime/workspaceDocumentWorkerClient")
   const ensureCurrent = (writing: boolean) => {
     if (stateRuntime.currentProfile !== profile) throw new Error("Identity changed during board creation")
     assertClientReleaseWritable("scope-genesis")
@@ -86,8 +110,8 @@ export async function createWorkspaceEditor(workspaceId: string, source: Workspa
   if (workspaceId !== saved.document.id || !await storage.matchesEditorProjection(workspaceId, saved.revision, saved.heads)) {
     throw new WorkspaceRevisionConflict()
   }
-  return { doc: trackEditorDocument(saved.document, saved.heads, saved.operationCount), view: saved.view,
-    valid: saved.valid, operationCount: saved.operationCount }
+  return { doc: trackEditorDocument(saved.document, saved.heads, saved.historyPressure), view: saved.view,
+    valid: saved.valid }
 }
 
 async function loadPreferredWorkspace(
@@ -119,8 +143,10 @@ async function initializeFirstWorkspace(
       ? new Set(Object.values(catalogRoot.workspaces ?? {}).filter(reference => !reference.forgotten).map(reference => reference.workspaceId))
       : undefined;
     const existing = (await storage.listWorkspaces()).filter(workspace => !entitledIds || entitledIds.has(workspace.id));
-    const first = existing[0];
-    if (first) return openWorkspaceEditor(first.id, storage, diagnosticContext);
+    for (const workspace of existing) {
+      const opened = await openWorkspaceEditor(workspace.id, storage, diagnosticContext);
+      if (opened) return opened;
+    }
     const workspaceId = crypto.randomUUID();
     const opened = await createWorkspaceEditor(workspaceId, {
       kind: "new", document: createWorkspaceDoc(workspaceId, "Untitled", profile.identity.personId, "blank"),

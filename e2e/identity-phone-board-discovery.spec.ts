@@ -80,7 +80,7 @@ async function approveApplicationDevice(page: Page, appOrigin: string, personId:
       (location.pathname !== "/identity/return" || Boolean(document.querySelector('[role="alert"]'))), appOrigin, { timeout: 30_000 })
   } catch {
     const snapshot = await page.evaluate(async () => {
-      const telemetry = await import("/src/sync/telemetry.ts")
+      const telemetry = await import("/src/diagnostics/telemetry.ts")
       await telemetry.retryTelemetry()
       const app = (await import("/src/state.ts")).useTincanban()
       return { callbackPending: location.pathname === "/identity/return", title: app.activeWorkspace.title,
@@ -210,13 +210,13 @@ async function connectRusty(page: Page, rustyOrigin: string): Promise<void> {
       return import("/src/state.ts").then(async ({ useTincanban }) => {
         const app = useTincanban()
         const profile = app.getCurrentProfile()
-        const { getIdentityReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
+        const { getIdentityReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
         const identityConfigs = profile ? await getIdentityReplicaConfigurations(profile.identity.personId) : []
         return { identityConfigCount: identityConfigs.length, sourceDeviceIdPresent: Boolean(profile?.device.deviceId),
           configuredOriginCount: new Set(identityConfigs.map(config => config.origin)).size }
       })
     })
-    await page.evaluate(async () => (await import("/src/sync/telemetry.ts")).retryTelemetry())
+    await page.evaluate(async () => (await import("/src/diagnostics/telemetry.ts")).retryTelemetry())
     throw new Error(`Rusty profile delivery did not sync: ${JSON.stringify({ delivery, configKeyCounts: configs, recentRequests: traffic.slice(-16) })}`)
   }
 }
@@ -483,11 +483,11 @@ test("Given an enrolled phone and untouched local Untitled, when the first profi
     try {
       await expect(phone.getByRole("region", { name: "Bo Job search", exact: true })).toBeVisible({ timeout: 60_000 })
     } catch {
-      await phone.evaluate(async () => (await import("/src/sync/telemetry.ts")).retryTelemetry())
+      await phone.evaluate(async () => (await import("/src/diagnostics/telemetry.ts")).retryTelemetry())
       const state = await phone.evaluate(async ({ expectedPersonId }) => {
         const app = (await import("/src/state.ts")).useTincanban()
         const profile = app.getCurrentProfile()
-        const telemetry = await import("/src/sync/telemetry.ts")
+        const telemetry = await import("/src/diagnostics/telemetry.ts")
         return { identityMatches: profile?.identity.personId === expectedPersonId,
           activeTitle: app.activeWorkspace?.title ?? null,
           visibleMessages: [...document.querySelectorAll('[role="alert"], [role="status"]')]
@@ -532,7 +532,7 @@ test("Given an enrolled phone and untouched local Untitled, when the first profi
       .toMatch(/^data:image\/(?:webp|jpeg);base64,/u)
 
     await phone.evaluate(async () => {
-      await (await import("/src/sync/telemetry.ts")).retryTelemetry()
+      await (await import("/src/diagnostics/telemetry.ts")).retryTelemetry()
     })
     const expectedPhases = [
       ["request", "completed"], ["callback", "verified"], ["adoption", "completed"],
@@ -641,7 +641,7 @@ function attribute(record: LogRecord, key: string): unknown {
 async function retainedBoardAccess(page: Page, workspaceId: string) {
   return page.evaluate(async id => {
     const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-    const { readStoredWorkspaceAccess } = await import("/src/sync/workspaceDocumentWorkerClient.ts")
+    const { readStoredWorkspaceAccess } = await import("/src/runtime/workspaceDocumentWorkerClient.ts")
     const { readFixtureWorkspace } = await import("/e2e/support/nativeDocument.ts")
     const saved = await readFixtureWorkspace(id)
     if (!saved) return null
@@ -698,13 +698,13 @@ for (const role of ["owner", "editor"] as const) test(`Given an approved phone a
     }
     await expect.poll(() => desktop.evaluate(async id => {
       const profile = (await import("/src/domain/identity.ts")).bootstrapIdentity()
-      const configs = await (await import("/src/sync/privateReplicaRepository.ts")).getReplicaConfigurations((await profile).identity.personId)
-      const sources = await (await import("/src/sync/identityPeerRecoveryCatalog.ts")).readIdentityPeerRecovery((await profile).identity.personId)
+      const configs = await (await import("/src/app/rusty/privateReplicaRepository.ts")).getReplicaConfigurations((await profile).identity.personId)
+      const sources = await (await import("/src/app/identity/identityPeerRecoveryCatalog.ts")).readIdentityPeerRecovery((await profile).identity.personId)
       return { copies: configs.filter(config => config.workspaceId === id).length, source: sources.some(source => source.workspaceId === id) }
     }, workspaceId), { timeout: 30_000 }).toEqual({ copies: 0, source: true })
       const invite = await desktop.evaluate(async id => {
         const profile = await (await import("/src/domain/identity.ts")).bootstrapIdentity()
-        return (await (await import("/src/sync/identityPeerRecoveryCatalog.ts")).readIdentityPeerRecovery(profile.identity.personId))
+        return (await (await import("/src/app/identity/identityPeerRecoveryCatalog.ts")).readIdentityPeerRecovery(profile.identity.personId))
           .find(source => source.workspaceId === id)!.invite
       }, workspaceId)
       const strangerContext = await browser.newContext()
@@ -714,10 +714,10 @@ for (const role of ["owner", "editor"] as const) test(`Given an approved phone a
         await expect(stranger.getByRole("button", { name: "Open workspaces", exact: true })).toBeEnabled({ timeout: 30_000 })
         const denied = await stranger.evaluate(async invitation => {
           const { bootstrapIdentity } = await import("/src/domain/identity.ts")
-          const { irohTransport } = await import("/src/sync/irohTransport.ts")
+          const { irohTransport } = await import("/src/app/peer/irohTransport.ts")
           const { meshNetworkConnection } = await import("/vendor/meta-mesh/packages/mesh-transport/src/index.ts")
           const { encodePairingFrame } = await import("/vendor/meta-mesh/packages/mesh-pairing/src/index.ts")
-          const { createEnrollmentRequest } = await import("/src/sync/enrollment.ts")
+          const { createEnrollmentRequest } = await import("/src/app/identity/enrollment.ts")
           const node = await irohTransport.start(crypto.getRandomValues(new Uint8Array(32)))
           try {
             const { meshIngressBudgetProfile } = await import("/src/iroh.ts")
@@ -729,7 +729,7 @@ for (const role of ["owner", "editor"] as const) test(`Given an approved phone a
           } finally { await node.close("Foreign recovery check complete") }
         }, invite)
         expect(denied).toBe(true)
-        expect(await desktop.evaluate(async () => (await import("/src/sync/meshTrace.ts")).meshTraceSnapshot().some(event =>
+        expect(await desktop.evaluate(async () => (await import("/src/diagnostics/meshTrace.ts")).meshTraceSnapshot().some(event =>
           event.event === "identity.peer-recovery.failed" && event.reason === "Recovery requires an already approved Identity device"))).toBe(true)
       } finally { await strangerContext.close() }
     await phone.goto(baseURL!)
@@ -741,7 +741,7 @@ for (const role of ["owner", "editor"] as const) test(`Given an approved phone a
     expect(await retainedBoardAccess(phone, workspaceId)).toEqual({ workspaceId, ownerPersonId: boardOwnerPersonId, role })
     expect(await phone.evaluate(async id => {
       const profile = await (await import("/src/domain/identity.ts")).bootstrapIdentity()
-      return (await (await import("/src/sync/privateReplicaRepository.ts")).getReplicaConfigurations(profile.identity.personId))
+      return (await (await import("/src/app/rusty/privateReplicaRepository.ts")).getReplicaConfigurations(profile.identity.personId))
         .filter(config => config.workspaceId === id).length
     }, workspaceId)).toBe(0)
     // Board admission finishes before the two devices open their live workspace session.
@@ -811,7 +811,7 @@ test("Given an Identity with only an editor board and an approved Rusty service,
     }, workspaceId)
     await expect.poll(() => editor.evaluate(async () => {
       const profile = await (await import("/src/domain/identity.ts")).bootstrapIdentity()
-      const { getIdentityReplicaConfigurations, getReplicaConfigurations } = await import("/src/sync/privateReplicaRepository.ts")
+      const { getIdentityReplicaConfigurations, getReplicaConfigurations } = await import("/src/app/rusty/privateReplicaRepository.ts")
       return { catalogs: (await getIdentityReplicaConfigurations(profile.identity.personId)).length,
         shared: (await getReplicaConfigurations(profile.identity.personId)).filter(config => config.boardAccess).length }
     }), { timeout: 30_000 }).toEqual({ catalogs: 1, shared: 1 })

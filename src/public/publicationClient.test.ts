@@ -1,11 +1,11 @@
-import { bootstrapConfirmedIdentityFixture as bootstrapIdentity } from "../sync/identityAuthority.testSupport"
+import { bootstrapConfirmedIdentityFixture as bootstrapIdentity } from "../app/identity/identityAuthority.testSupport"
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { canonicalizeJson, resetIdentityStorageForTest, sha256Base64Url, signEnvelope, verifyEnvelope, type LocalProfile, type SignedEnvelope } from "../domain/identity"
 import type { WorkspaceDocumentV2 } from "../domain/model"
 import type { snapshotPublicBoardSource } from "./publicProjection"
 import { hasLocalPublicBoardChanges, publishBoardSnapshot, readPublicBoardManagementState, withdrawPublicBoard } from "./publicationClient"
-import { RustyManagementRepository, type ManagementBinding } from "../sync/rustyManagementRepository"
-import type { RustyManagementCapability } from "../sync/rustyManagementCapability"
+import { RustyManagementRepository, type ManagementBinding } from "../app/rusty/rustyManagementRepository"
+import type { RustyManagementCapability } from "../app/rusty/rustyManagementCapability"
 
 const mocks = vi.hoisted(() => ({ projection: { kind: "tincanban-public-board", version: 1, board: { id: "public-fixture", title: "Published" }, columns: [], fields: [], cards: [], discussions: [], files: [] }, includeAsset: false, capturedSource: undefined as unknown }))
 vi.mock("../domain/proofs", () => ({ defaultProofStore: { listCertificates: async () => [] }, certHashDefault: async () => "unused" }))

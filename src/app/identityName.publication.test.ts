@@ -6,7 +6,7 @@ import { createDelegatedCertificate, createDeviceAuthorizationApproval, createDe
 import { createPersonalRoot } from "../domain/personalRoot"
 import { certHashDefault } from "../domain/proofs"
 import { defaultStorage } from "../storage"
-import { subscribeIdentityDevicePreferences } from "../sync/identityDevicePreferenceEvents"
+import { subscribeIdentityDevicePreferences } from "./identity/identityDevicePreferenceEvents"
 import { configureChat, ensureChatProfile, exportChat, loadChat } from "../chat/service"
 import { verifyChatRecord } from "../chat/records"
 import { saveIdentityName } from "./identityName"

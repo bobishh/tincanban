@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue"
 import { bootstrapIdentity, canonicalizeJson, type LocalProfile } from "../domain/identity"
-import { readWorkspaceCatalogRecords } from "../storageCatalog"
-import { peerStore } from "../sync/peerStore"
+import { listCommittedWorkspaces } from "../storageJournal"
+import { peerStore } from "./peer/peerStore"
 import { assertServiceLoginSession, createServiceLoginApproval } from "./serviceLoginApproval"
 import { parseServiceLoginRequest, snapshotServiceLoginRequest, type ServiceLoginRequest } from "./serviceLogin"
 
@@ -60,7 +60,7 @@ async function approve() {
 
 async function readWorkspaceEvidence() {
   const authorities = await peerStore.listWorkspaceAuthorities()
-  const metadata = (await readWorkspaceCatalogRecords()).filter(board => !board.archivedAt)
+  const metadata = (await listCommittedWorkspaces()).filter(board => !board.archivedAt)
   return authorities.filter(authority => authority.scopeAuthoritySnapshot).map(authority => {
     const catalog = authority.catalog as { revocations?: unknown[]; deviceRevocations?: Array<{ record: unknown; authority: unknown }>; departures?: unknown[] } | undefined
     return { workspace: authority.workspaceId, name: metadata.find(board => board.id === authority.workspaceId)?.title ?? "", grant: authority.localGrant ?? null,

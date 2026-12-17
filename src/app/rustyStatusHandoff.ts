@@ -1,6 +1,6 @@
 import type { BlindReplicaConfig } from "../product-replica"
-import type { PrivateReplicaConflictSummary } from "../sync/privateReplicaRepository"
-import { replicaKey, replicaStatus, type ReplicaHealth } from "../sync/replicationHealth"
+import type { PrivateReplicaConflictSummary } from "./rusty/privateReplicaRepository"
+import { replicaKey, replicaStatus, type ReplicaHealth } from "./rusty/replicationHealth"
 
 export type RustyStatusRequest = { origin: string; requestId: string; expiresAt: number }
 

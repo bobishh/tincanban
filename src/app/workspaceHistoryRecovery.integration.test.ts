@@ -1,15 +1,26 @@
-import { bootstrapConfirmedIdentityFixture as bootstrapIdentity } from "../sync/identityAuthority.testSupport"
+import type * as WorkspaceDocumentWorkerClientModule from "../runtime/workspaceDocumentWorkerClient"
+import { bootstrapConfirmedIdentityFixture as bootstrapIdentity } from "./identity/identityAuthority.testSupport"
 import { readFile } from "node:fs/promises"
+import { IDBFactory, IDBKeyRange } from "fake-indexeddb"
 import { beforeAll, beforeEach, expect, it, vi } from "vitest"
 import * as Automerge from "@automerge/automerge/slim"
 import { identitySeedFromPrivateKey } from "@meta-uber/mesh-identity"
 import { initializeAutomerge } from "../crdt"
 import { canonicalizeJson, resetIdentityStorageForTest, sha256Base64Url, signEnvelope, toBase64Url } from "../domain/identity"
 import { createWorkspaceDoc } from "../test/boardFixture"
-import { createIdentityDeviceRecovery } from "../sync/identityDeviceRecovery"
-import { exportHistoryRecoveryArchive, type HistoryRecoveryRecord } from "../sync/historyRecoveryArchive"
-import { createHistoryRecoveryFileWriter } from "../sync/historyRecoveryFile"
-import { inspectPrivateWorkspaceRecovery } from "./workspaceHistoryRecovery"
+import { createIdentityDeviceRecovery } from "./identity/identityDeviceRecovery"
+import { exportHistoryRecoveryArchive, type HistoryRecoveryRecord } from "../recovery/historyRecoveryArchive"
+import { createHistoryRecoveryFileWriter } from "../recovery/historyRecoveryFile"
+import type { WorkspaceRecoveryRequest } from "../recovery/workspaceRecoveryWorkerOperations"
+import { inspectPrivateWorkspaceRecovery, restorePrivateWorkspaceRecovery } from "./workspaceHistoryRecovery"
+
+vi.mock("../runtime/workspaceDocumentWorkerClient", async importOriginal => ({
+  ...await importOriginal<typeof WorkspaceDocumentWorkerClientModule>(),
+  async verifyWorkspaceRecoveryInWorker(request: WorkspaceRecoveryRequest) {
+    const { inspectWorkspaceRecoveryFile } = await import("../recovery/workspaceRecoveryWorkerOperations")
+    return inspectWorkspaceRecoveryFile(request)
+  },
+}))
 
 const encoder = new TextEncoder()
 beforeAll(async () => {
@@ -28,7 +39,11 @@ async function* parts(category: string, id: string, bytes: Uint8Array) {
   }
 }
 
-it("Given valid original signed workspace data, when inspecting an encrypted private backup, then return an authenticated Native-admitted preview", async () => {
+// Each inspection and restore derives the real recovery key, including retries.
+it("Given a verified private backup, when activation is interrupted, then retry the same checkpoint and reject replay after a newer edit", async () => {
+  vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange)
+  vi.stubGlobal("navigator", { locks: { request: async (_name: string, options: unknown, callback?: () => Promise<unknown>) =>
+    (callback ?? options as () => Promise<unknown>)() } })
   const profile = await bootstrapIdentity("Recovery integration owner")
   const workspaceId = crypto.randomUUID()
   const doc = Automerge.from(createWorkspaceDoc(workspaceId, "Original board", profile.identity.personId, "blank"))
@@ -59,10 +74,59 @@ it("Given valid original signed workspace data, when inspecting an encrypted pri
   try {
     const writer = await createHistoryRecoveryFileWriter({ workspaceId, identityRecovery: identity.file, seed })
     for (const record of records) await writer.write(record)
-    const preview = await inspectPrivateWorkspaceRecovery(await writer.finish(), identity.recoveryKey)
+    const backup = await writer.finish()
+    const preview = await inspectPrivateWorkspaceRecovery(backup, identity.recoveryKey)
     expect(preview).toEqual({ workspaceId, personId: profile.identity.personId, coverage: "complete", missingCount: 0 })
+    const core = { tincanban: { getCurrentProfile: () => profile, activeWorkspace: { id: "other" } } }
+    await expect(restorePrivateWorkspaceRecovery(core as never, preview, false)).rejects.toThrow(/personal-root reference/)
+    const { readWorkspaceRevisionRecord } = await import("../storageJournal")
+    const revision = await readWorkspaceRevisionRecord(workspaceId)
+    expect(revision).toBeUndefined()
+
+    const { defaultStorage } = await import("../storage")
+    const { createPersonalRoot, registerWorkspaceInRoot } = await import("../domain/personalRoot")
+    const { certificateHash } = await import("@meta-uber/mesh-identity")
+    const root = createPersonalRoot(profile, await certificateHash(profile.certificate))
+    registerWorkspaceInRoot(root, workspaceId, workspaceId, "genesis")
+    await defaultStorage.updatePersonalRootForIdentity(profile.identity.personId, () => root)
+    const { peerStore } = await import("./peer/peerStore")
+    const projectionWrite = vi.spyOn(peerStore, "compareAndSetVerifiedWorkspaceAuthority").mockRejectedValueOnce(new Error("Interrupted after checkpoint"))
+    const retriedPreview = await inspectPrivateWorkspaceRecovery(backup, identity.recoveryKey)
+    await expect(restorePrivateWorkspaceRecovery(core as never, retriedPreview, false)).rejects.toThrow("Interrupted after checkpoint")
+    const restored = await readWorkspaceRevisionRecord(workspaceId)
+    expect(restored?.workspaceEngine).toBeDefined()
+    expect(restored?.recoveryId).toBeTruthy()
+    await expect(defaultStorage.loadWorkspaceDoc(workspaceId)).rejects.toThrow(/pending/i)
+    const { readWorkspaceEngineCheckpoint } = await import("../storageJournal")
+    await expect(readWorkspaceEngineCheckpoint(workspaceId)).rejects.toThrow(/pending/i)
+    expect(await defaultStorage.matchesEditorProjection(workspaceId, restored?.revision)).toBe(false)
+    const { persistRuntimeCheckpoint } = await import("../runtime/workspaceCommit")
+    const { openWorkspaceJournal } = await import("../storageJournal")
+    await expect(persistRuntimeCheckpoint(await openWorkspaceJournal(), workspaceId, restored!.revision,
+      { kind: "advance", bytes: restored!.workspaceEngine!.bytes, checkWrite: () => {} }, () => {})).rejects.toThrow(/pending/i)
+    await restorePrivateWorkspaceRecovery(core as never, preview, false)
+    expect((await readWorkspaceRevisionRecord(workspaceId))?.revision).toBe(restored?.revision)
+    expect((await readWorkspaceRevisionRecord(workspaceId))?.recoveryPending).toBe(false)
+    const advanced = await persistRuntimeCheckpoint(await openWorkspaceJournal(), workspaceId, restored!.revision,
+      { kind: "advance", bytes: restored!.workspaceEngine!.bytes,
+        configuration: JSON.stringify(JSON.parse(restored!.workspaceEngine!.configuration), null, 2), checkWrite: () => {} }, () => {})
+    expect(advanced.updated?.recoveryId).toBe(restored?.recoveryId)
+    expect(advanced.updated?.recoveryPending).toBe(false)
+    const stale = await persistRuntimeCheckpoint(await openWorkspaceJournal(), workspaceId, restored!.revision,
+      { kind: "advance", bytes: restored!.workspaceEngine!.bytes, checkWrite: () => {} }, () => {})
+    expect(stale.matched).toBe(false)
+    await expect(restorePrivateWorkspaceRecovery(core as never, preview, true)).rejects.toThrow(/changed|conflict/i)
+    expect((await readWorkspaceRevisionRecord(workspaceId))?.revision).toBe(advanced.updated?.revision)
+    const { stateRuntime } = await import("../stateContext")
+    const { openWorkspaceEditor } = await import("../stateEditorOpening")
+    stateRuntime.currentProfile = profile
+    const opened = await openWorkspaceEditor(workspaceId, defaultStorage)
+    expect(opened?.doc.title).toBe("Original board")
+    if (opened) Automerge.free(opened.doc)
+    projectionWrite.mockRestore()
+
   } finally {
     seed.fill(0)
     Automerge.free(doc)
   }
-})
+}, 60_000)

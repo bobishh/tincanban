@@ -7,8 +7,7 @@ test("Given an older tab below the workspace snapshot reader floor, when a basel
   await createJobSearchWorkspace(page, "Older reader")
   const workspaceId = await page.evaluate(async () => (await import("/src/test/stateFixture.ts")).useTincanban().activeWorkspace.id)
   const before = await page.evaluate(async id => {
-    const storage = (await import("/src/storage.ts")).defaultStorage
-    return (await storage.ensureHistoryProgress(id)).baselineId
+    return (await import("/e2e/support/nativeDocument.ts")).readFixtureBaseline(id)
   }, workspaceId)
 
   await page.evaluate(async workspaceSnapshot => {
@@ -41,8 +40,7 @@ test("Given an older tab below the workspace snapshot reader floor, when a basel
   })
   expect(baselineAttempt).toMatch(/Update required/i)
   const after = await page.evaluate(async id => {
-    const storage = (await import("/src/storage.ts")).defaultStorage
-    return (await storage.ensureHistoryProgress(id)).baselineId
+    return (await import("/e2e/support/nativeDocument.ts")).readFixtureBaseline(id)
   }, workspaceId)
   expect(after).toBe(before)
   await expect(page.locator(".release-upgrade")).toContainText("local data stays available")

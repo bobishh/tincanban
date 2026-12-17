@@ -3,7 +3,6 @@ import { archivedItemsForBoard, effectiveColumnStatus, isArchiveColumn, isArchiv
 import { createWorkspaceDoc } from "../test/boardFixture"
 import { validateWorkspaceDoc } from "./validation"
 import { hasEntityKind, type Item, type WorkspaceDocumentV2, type WorkspaceEntity } from "./model"
-import { planWorkspaceMigration } from "./workspaceMigration"
 
 const changedAt = "2026-02-01T00:00:00.000Z"
 
@@ -137,27 +136,5 @@ describe("item lifecycle and workflow records", () => {
     const cycleParent = item({ id: "cycle-parent", placement: { parentId: cyclic.id, rank: "0/1" }, lifecycle: baseLifecycle })
     expect(validateWorkspaceDoc({ ...doc, entities: { ...doc.entities, [cyclic.id]: cyclic, [cycleParent.id]: cycleParent } } as WorkspaceDocumentV2))
       .toMatchObject({ ok: false, error: { field: `entities.${cyclic.id}.workflow` } })
-  })
-
-  it("migration preserves explicit null archive selection while clearing legacy marker", () => {
-    const doc = createWorkspaceDoc("null-archive-migration", "Board", "owner", "job-search")
-    const board = Object.values(doc.entities).find(entity => hasEntityKind(entity, "board"))!
-    const archive = Object.values(doc.entities).find(entity => hasEntityKind(entity, "column") && entity.title === "Archive")!
-    const source = { ...doc, formatVersion: 3 as const, entities: {
-      ...doc.entities,
-      [board.id]: { ...board, archiveColumnId: null },
-      [archive.id]: { ...archive, archive: true as const },
-    } }
-    const plan = planWorkspaceMigration(source, changedAt)
-    expect(plan.ok).toBe(true)
-    if (!plan.ok) return
-    const migrated = { ...source, entities: { ...source.entities } }
-    plan.value.apply(migrated as WorkspaceDocumentV2)
-    const migratedBoard = migrated.entities[board.id]
-    const migratedArchive = migrated.entities[archive.id]
-    if (!hasEntityKind(migratedBoard, "board") || !hasEntityKind(migratedArchive, "column")) throw new Error("Expected migrated board and archive column")
-    expect(migratedBoard.archiveColumnId).toBeNull()
-    expect(migratedArchive).not.toHaveProperty("archive")
-    expect(validateWorkspaceDoc(migrated as WorkspaceDocumentV2).ok).toBe(true)
   })
 })

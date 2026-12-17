@@ -154,17 +154,12 @@ test("Given two signed participants share a name, when one profile disappears of
   expect(authors.every(name => name.includes(" · "))).toBe(true)
   const drawing = await peerRow.locator(".participant-avatar").innerHTML()
   await page.evaluate(async ({ scope, personId }) => {
-    await new Promise<void>((resolve, reject) => {
-      const request = indexedDB.open("tincanban-chat-v1")
-      request.onerror = () => reject(request.error)
-      request.onsuccess = () => {
-        const db = request.result
-        const transaction = db.transaction("profiles", "readwrite")
-        transaction.objectStore("profiles").delete([scope, personId])
-        transaction.oncomplete = () => { db.close(); resolve() }
-        transaction.onerror = () => { db.close(); reject(transaction.error) }
-      }
-    })
+    const { openWorkspaceJournal, transactionDone } = await import("/src/storageJournal.ts")
+    const { STORE_PROFILES } = await import("/src/chat/storeSchema.ts")
+    const transaction = (await openWorkspaceJournal()).transaction(STORE_PROFILES, "readwrite")
+    const done = transactionDone(transaction)
+    transaction.objectStore(STORE_PROFILES).delete([scope, personId])
+    await done
   }, peer)
   await page.reload()
   chat = await openChat(page)

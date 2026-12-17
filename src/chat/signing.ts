@@ -1,4 +1,4 @@
-import { assertWorkspaceNotDeparting } from "../storageWorkspaceDeparture"
+import { assertNoPendingWorkspaceRecovery } from "../recovery/pendingWorkspaceRecovery"
 import { bootstrapIdentity, canonicalizeJson, type LocalProfile } from "../domain/identity"
 import { resolveLocalSigningContext } from "../domain/localSigningContext"
 import { signingEvidence, signWithContext, type VerifiedSigningContext } from "../domain/signingContext"
@@ -7,7 +7,7 @@ import { defaultProofStore } from "../domain/proofs"
 import type { MessageContext } from "./context"
 import { chatStore } from "./store"
 import { verifyChatRecord, type ChatAuthority, type ChatRecord } from "./records"
-import { peerStore } from "../sync/peerStore"
+import { peerStore } from "../app/peer/peerStore"
 import type { DeviceCertificate, WorkspaceGrant } from "../domain/model"
 
 export type ChatSigningAccess = {
@@ -56,7 +56,7 @@ async function credentials(workspaceId: string, profile: LocalProfile, access: C
 
 async function chatSigningAuthority(workspaceId: string, profile: LocalProfile, kind: ChatRecord["signed"]["payload"]["kind"],
   access: ChatSigningAccess): Promise<{ authority: ChatAuthority; scope: string; revision: string }> {
-  await assertWorkspaceNotDeparting(workspaceId, profile.identity.personId)
+  await assertNoPendingWorkspaceRecovery(profile.identity.personId, workspaceId)
   const [scope, ownerPersonId, authority, credential, peers] = await Promise.all([
     access.readScope(workspaceId), access.readOwner(workspaceId),
     typeof indexedDB === "undefined" ? Promise.resolve(null) : peerStore.getWorkspaceAuthority(workspaceId),

@@ -3,7 +3,7 @@ import { renderToString } from "@vue/server-renderer"
 import { expect, it } from "vitest"
 import WorkspaceHistoryMaintenance from "../components/WorkspaceHistoryMaintenance.vue"
 import type { BlindReplicationController } from "./blindReplication"
-import { clearReplicationSessionState, createReplicationState } from "../sync/privateReplicationState"
+import { clearReplicationSessionState, createReplicationState } from "./rusty/privateReplicationState"
 
 it("Given completed history for one workspace, when another workspace opens, then hide the unrelated completion", async () => {
   const state = createReplicationState()

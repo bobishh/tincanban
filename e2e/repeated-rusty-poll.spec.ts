@@ -7,15 +7,9 @@ import { startRustyService } from "./support/rustyService"
 function readEditorProjection(page: Page) {
   return page.evaluate(async () => {
     const { useTincanban } = await import("/src/test/stateFixture.ts")
-    const { openWorkspaceJournal, requestResult, transactionDone } = await import("/src/storageJournal.ts")
-    const id = useTincanban().activeWorkspace.id
-    const tx = (await openWorkspaceJournal()).transaction(["revisions", "snapshots"])
-    const done = transactionDone(tx)
-    const [row, snapshot] = await Promise.all([
-      requestResult(tx.objectStore("revisions").get(id)), requestResult(tx.objectStore("snapshots").get(id)),
-    ])
-    await done
-    return { current: Boolean(row && row.editorRevision === row.revision), heads: snapshot?.heads }
+    const { defaultStorage } = await import("/src/storage.ts")
+    const { current, heads } = await defaultStorage.readAdmittedEditorState(useTincanban().activeWorkspace.id)
+    return { current, heads }
   })
 }
 
@@ -67,16 +61,11 @@ test("Given a board on Rusty, when unchanged polls repeat around an archived car
 
     await page.evaluate(async () => {
       const { useTincanban } = await import("/src/test/stateFixture.ts")
-      const { openWorkspaceJournal, requestResult, transactionDone } = await import("/src/storageJournal.ts")
-      const id = useTincanban().activeWorkspace.id
-      const tx = (await openWorkspaceJournal()).transaction("revisions", "readwrite")
-      const done = transactionDone(tx)
-      const store = tx.objectStore("revisions")
-      const row = await requestResult(store.get(id))
-      store.put({ ...row, revision: crypto.randomUUID() })
-      await done
+      const { defaultStorage } = await import("/src/storage.ts")
+      await defaultStorage.withWorkspaceAuthorityMutation(useTincanban().activeWorkspace.id, transaction =>
+        transaction.write(async () => {}))
     })
-    expect(await readEditorProjection(page)).toEqual({ ...archived, current: false })
+    expect(await readEditorProjection(page)).toEqual({ current: false, heads: undefined })
     await page.reload()
     await page.getByRole("region", { name: "Archive", exact: true })
       .getByRole("button", { name: "Open Archive with 1 cards", exact: true }).click()

@@ -17,9 +17,13 @@ export async function exportWorkspaceBundleV2(doc: WorkspaceDocumentV2, readBlob
 export async function buildWorkspaceBundle(doc: WorkspaceDocumentV2, readBlob?: ReadBundleBlob) {
   const validation = validateWorkspaceDoc(doc)
   if (!validation.ok) throw new Error(validation.error.message)
+  return packWorkspace(doc, Automerge.save(doc as Automerge.Doc<WorkspaceDocumentV2>), readBlob)
+}
+
+async function packWorkspace(doc: WorkspaceDocumentV2, bytes: Uint8Array, readBlob?: ReadBundleBlob) {
   const blobs = await bundleBlobs(doc, readBlob)
   const manifest: BundleManifest = { format: "tincanban", version: 2, workspaceId: doc.id, heads: Automerge.getHeads(doc as Automerge.Doc<WorkspaceDocumentV2>).sort(), includedBlobHashes: blobs.included.map(blob => blob.blobId), missingBlobHashes: blobs.missing, exportedAt: new Date().toISOString() }
-  const files: Record<string, Uint8Array> = { "manifest.json": strToU8(JSON.stringify(manifest, null, 2)), "workspace.automerge": Automerge.save(doc as Automerge.Doc<WorkspaceDocumentV2>), "workspace.json": strToU8(canonicalizeJson(doc)) }
+  const files: Record<string, Uint8Array> = { "manifest.json": strToU8(JSON.stringify(manifest, null, 2)), "workspace.automerge": bytes, "workspace.json": strToU8(canonicalizeJson(doc)) }
   for (const blob of blobs.included) files[blobArchivePath(blob.blobId)] = blob.bytes
   return { bytes: zipSync(files), manifest }
 }
@@ -108,6 +112,7 @@ export async function createAllWorkspaceArchive(options: {
   available: readonly WorkspaceExportSummary[]
   archived: readonly WorkspaceExportSummary[]
   readWorkspaceDoc(id: string): Promise<WorkspaceDocumentV2>
+  readOriginal?(id: string): Promise<{ bytes: Uint8Array; ownerPersonId: string; heads: string[] } | undefined>
   releaseWorkspaceDoc?(doc: WorkspaceDocumentV2): void
   readAttachment(reference: FileReference): Promise<Uint8Array | undefined>
   onProgress?(progress: WorkspaceExportProgress): void
@@ -123,20 +128,34 @@ export async function createAllWorkspaceArchive(options: {
   for (let index = 0; index < workspaces.length; index++) {
     const summary = workspaces[index]!
     try {
-      const doc = await options.readWorkspaceDoc(summary.id)
-      try {
-        if (doc.id !== summary.id) throw new Error("stored document ID does not match its local catalog entry")
-        const bundle = await buildWorkspaceBundle(doc, options.readAttachment)
-        files[workspaceBundleFilename(doc)] = bundle.bytes
-        missingAttachmentCount += bundle.manifest.missingBlobHashes.length
-        options.onProgress?.({ completed: index + 1, total: workspaces.length })
-      } finally { options.releaseWorkspaceDoc?.(doc) }
+      const { name, bytes, manifest } = await exportBoard(options, summary.id)
+      files[name] = bytes
+      missingAttachmentCount += manifest.missingBlobHashes.length
+      options.onProgress?.({ completed: index + 1, total: workspaces.length })
     } catch (cause) {
       const reason = cause instanceof Error ? cause.message : "unknown export error"
       throw new Error(`Could not export “${summary.title}”: ${reason}`, { cause })
     }
   }
   return { bytes: zipSync(files), workspaceCount: workspaces.length, missingAttachmentCount }
+}
+
+async function exportBoard(options: Parameters<typeof createAllWorkspaceArchive>[0], id: string) {
+  const original = await options.readOriginal?.(id)
+  const doc = original ? Automerge.load<WorkspaceDocumentV2>(original.bytes) : await options.readWorkspaceDoc(id)
+  try {
+    if (doc.id !== id) throw new Error("stored document ID does not match its local catalog entry")
+    if (original && (doc.ownerPersonId !== original.ownerPersonId ||
+        Automerge.getHeads(doc as Automerge.Doc<WorkspaceDocumentV2>).sort().join() !== [...original.heads].sort().join())) {
+      throw new Error("Stored original does not match its owner or frontier")
+    }
+    const bundle = original ? await packWorkspace(doc, original.bytes, options.readAttachment)
+      : await buildWorkspaceBundle(doc, options.readAttachment)
+    return { name: workspaceBundleFilename(doc), ...bundle }
+  } finally {
+    if (original) Automerge.free(doc as Automerge.Doc<WorkspaceDocumentV2>)
+    else options.releaseWorkspaceDoc?.(doc)
+  }
 }
 
 function workspaceBundleFilename(doc: WorkspaceDocumentV2): string {

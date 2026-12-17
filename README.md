@@ -72,7 +72,6 @@ commit after deployment. See the [release and recovery guide](docs/development.m
 | [`src/`](src/) | Browser app, board rules, and local replication |
 | [`e2e/`](e2e/) | Browser acceptance scenarios |
 | [`vendor/meta-mesh/`](vendor/meta-mesh/) | Pinned identity, transport, and replication SDK |
-| [`crates/tincanban-keeper/`](crates/tincanban-keeper/) | Native board replica. See [Run a Keeper](docs/development.md#run-a-keeper) |
 | [`workers/frontend/`](workers/frontend/) | Static frontend delivery and release checks |
 | [`workers/automation/`](workers/automation/) | Automation Worker and runtime tests |
 | [`services/reaction-runtime/`](services/reaction-runtime/) | Reflux reaction engine and proxy |

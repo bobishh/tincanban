@@ -74,7 +74,7 @@ test("Given three distinct identities and owner-configured Rusty, when owner clo
     return doc.id
   })
   await expect.poll(() => page.evaluate(async id => {
-    const { peerStore } = await import("/src/sync/peerStore.ts")
+    const { peerStore } = await import("/src/app/peer/peerStore.ts")
     return Boolean((await peerStore.getWorkspaceAuthority(id))?.scopeAuthoritySnapshot)
   }, workspaceId)).toBe(true)
   const rusty = await startIdentityRustyService(`${baseURL},${identityOrigin}`)

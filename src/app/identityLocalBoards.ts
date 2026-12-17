@@ -1,6 +1,6 @@
 import type { LocalProfile } from "../domain/identity"
 import type { IdentityLocalBoardChoicePlan } from "../domain/localBoardOwnership"
-import { readPendingLocalWorkspaceOwnershipIntent } from "../sync/localWorkspaceOwnership"
+import { readPendingLocalWorkspaceOwnershipIntent } from "./peer/localWorkspaceOwnership"
 
 export { isEmptyDefaultBoard } from "../domain/localBoardOwnership"
 
@@ -14,10 +14,10 @@ export async function readIdentityLocalBoardPlan(profile: LocalProfile, targetPe
   const { identity, device, certificate } = profile
   const access = { identity, device, certificate }
   if (typeof window === "undefined") {
-    const { readIdentityBoardOwnership } = await import("../sync/workspaceIdentityBoardPlan")
+    const { readIdentityBoardOwnership } = await import("./peer/workspaceIdentityBoardPlan")
     return readIdentityBoardOwnership(access, excludedIds)
   }
-  const { readIdentityBoardPlanInWorker } = await import("../sync/workspaceDocumentWorkerClient")
+  const { readIdentityBoardPlanInWorker } = await import("../runtime/workspaceDocumentWorkerClient")
   return readIdentityBoardPlanInWorker(access, excludedIds)
 }
 

@@ -3,13 +3,11 @@ import vue from "@vitejs/plugin-vue"
 import { execFileSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { deploymentBrowserClient } from "./scripts/deployment-browser-client.mjs"
-import { browserPolicyAlias } from "./scripts/browser-policy-alias.mjs"
+import { browserPolicyAlias, browserPolicyPlugin } from "./scripts/browser-policy-alias.mjs"
 
 // Co-locate the existing eager workspace graph without pulling in lazy dependencies.
 const workspaceCoreModules = new Set([
-  "sync/workspaceAdmissionCheckpoint.ts",
-  "sync/changeAuthorization.ts",
-  "domain/workspaceMigration.ts",
+  "runtime/changeAuthorization.ts",
   "domain/commandTypes.ts",
   "domain/commandSupport.ts",
   "domain/commandBasicHandlers.ts",
@@ -21,39 +19,25 @@ const workspaceCoreModules = new Set([
   "domain/commandApplicationSource.ts",
   "domain/commandHandlers.ts",
   "domain/commands.ts",
-  "sync/identityDeviceActivationLoader.ts",
+  "app/identity/identityDeviceActivationLoader.ts",
   "crdt.ts",
-  "stateWorkspaceMigration.ts",
   "stateProjection.ts",
   "stateCausalReviewLoader.ts",
   "stateInjectedFixture.ts",
   "pendingItemMoves.ts",
   "statePendingWrites.ts",
-  "stateCausalReviewMetadata.ts",
-  "sync/localAdmissionReuse.ts",
-  "stateLocalChangePersistence.ts",
-  "stateCausalAdmission.ts",
   "stateWorkspaceWriteGuard.ts",
-  "stateDeltaAdmission.ts",
   "statePersistence.ts",
-  "sync/workspaceChangeProofStore.ts",
-  "causalEvidence.ts",
   "storagePersonalRoot.ts",
-  "storageDeltaRepository.ts",
   "storageJournal.ts",
   "storageJournalRecords.ts",
-  "workspaceDeltaJournal.ts",
-  "workspaceDeltaTail.ts",
   "statePersonalRoot.ts",
   "stateContext.ts",
   "storageReadTrace.ts",
   "workspaceMutation.ts",
-  "sync/workspaceOwnerSigning.ts",
-  "storageDeltaAccess.ts",
-  "storageHistoryAccess.ts",
+  "app/peer/workspaceOwnerSigning.ts",
   "storageTransactionAccess.ts",
   "storageTransactionClaims.ts",
-  "storageCommitSupport.ts",
   "storage.ts",
 ])
 
@@ -87,7 +71,7 @@ export default defineConfig(({ command }) => ({
       },
     },
   },
-  worker: { format: "es" },
+  worker: { format: "es", plugins: () => [browserPolicyPlugin()] },
   resolve: {
     alias: [browserPolicyAlias, {
       find: /^@automerge\/automerge$/,
@@ -100,6 +84,7 @@ export default defineConfig(({ command }) => ({
     __TINCANBAN_BUILD_COMMIT__: JSON.stringify(command === "build" ? buildCommit() : "dev"),
   },
   plugins: [
+    browserPolicyPlugin(),
     { name: "deployment-browser-client", transformIndexHtml() { return deploymentBrowserClient(process.env) } },
     vue({ template: { compilerOptions: { isCustomElement: (tag) => tag === "berlin-tower" } } }),
     {

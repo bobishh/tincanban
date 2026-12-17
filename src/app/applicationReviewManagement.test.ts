@@ -25,7 +25,7 @@ vi.mock("./applicationReviewClient", () => ({
 vi.mock("../domain/localSigningContext", () => ({ resolveLocalSigningContext: mockFns.resolveContext }))
 vi.mock("../domain/applicationBinding", () => ({ createApplicationBinding: mockFns.createBinding }))
 vi.mock("./applicationReviewSelection", () => ({ validateApplicationReviewSelection: mockFns.validate }))
-vi.mock("../sync/changeAuthorization", () => ({
+vi.mock("../runtime/changeAuthorization", () => ({
   workspaceRole: mockFns.workspaceRole,
   localWorkspaceAdmissionAuthority: mockFns.admissionAuthority,
 }))

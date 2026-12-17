@@ -18,7 +18,7 @@ it("Given a signed mutation, when Reflux processes it, then allow its bounded re
 })
 
 it("Given response headers arrive while the body waits, when management is pending, then trace headers and body separately without exporting request content", async () => {
-  const telemetry = await import("../sync/telemetry")
+  const telemetry = await import("../diagnostics/telemetry")
   const observed = vi.spyOn(telemetry, "record")
   let close!: () => void
   const response = new Response(new ReadableStream<Uint8Array>({ start(controller) {

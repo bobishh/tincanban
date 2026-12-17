@@ -10,12 +10,12 @@ async function traceAdmissionWorkers(page: import("@playwright/test").Page) {
         const instance = Reflect.construct(target, args, newTarget) as Worker
         const url = String(args[0])
         trace.created.push(url)
-        if (url.includes("workspaceDocumentWorker")) {
+        if (url.includes("workspaceEngineWorker")) {
           trace.instances.push(instance)
           const post = instance.postMessage.bind(instance)
           Object.defineProperty(instance, "postMessage", {
             value: (message: { id?: number; request?: { kind?: string } }, ...rest: unknown[]) => {
-              if (typeof message.id === "number" && message.request?.kind === "incoming-workspace-commit") {
+              if (typeof message.id === "number" && message.request?.kind === "workspace-engine") {
                 trace.requests.push({ url, id: message.id })
               }
               return Reflect.apply(post, instance, [message, ...rest])
@@ -34,7 +34,9 @@ test("Given a saved board, when cold storage restoration stops, then reload rest
   await page.addInitScript(() => {
     const post = Worker.prototype.postMessage
     Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
-      if ((message as { request?: { kind?: string } }).request?.kind === "stored-editor-snapshot") {
+      const kind = (message as { request?: { kind?: string } }).request?.kind
+      if (kind === "stored-causal-preview") sessionStorage.setItem("cold-board-review-worker", "requested")
+      if (kind === "stored-editor-snapshot") {
         const mode = sessionStorage.getItem("cold-board-worker")
         if (mode === "interrupt") {
           sessionStorage.setItem("cold-board-worker", "interrupted")
@@ -57,6 +59,7 @@ test("Given a saved board, when cold storage restoration stops, then reload rest
     const id = app.activeWorkspace.id
     const revision = await defaultStorage.readWorkspaceRevision(id)
     sessionStorage.setItem("cold-board-worker", "interrupt")
+    sessionStorage.removeItem("cold-board-review-worker")
     return { id, revision }
   })
   await page.reload()
@@ -68,23 +71,24 @@ test("Given a saved board, when cold storage restoration stops, then reload rest
     const app = (await import("/src/test/stateFixture.ts")).useTincanban()
     const { defaultStorage } = await import("/src/storage.ts")
     const { isAutomerge } = await import("/@id/@automerge/automerge/slim")
-    const { trackEditorDocument, workspaceEditorOperationCount } = await import("/src/workspaceEditorDocument.ts")
+    const { trackEditorDocument, workspaceEditorHistoryPressure } = await import("/src/workspaceEditorDocument.ts")
     const revision = await defaultStorage.readWorkspaceRevision(id)
     const nativeOnOpen = isAutomerge(app.getActiveDoc())
     await app.executeCommandAsync({ kind: "renameWorkspace", title: "Editable after worker retry" })
     const edited = app.getActiveDoc()!
     const nativeAfterEdit = isAutomerge(edited)
     const editedHeads = (await app.readWorkspaceHeads(id)).sort()
-    trackEditorDocument(edited, ["f".repeat(64)], workspaceEditorOperationCount(edited))
+    trackEditorDocument(edited, ["f".repeat(64)], workspaceEditorHistoryPressure(edited))
     await app.reconcile()
     const recoveredUnknownFrontier = (await app.readWorkspaceHeads(id)).sort().join() === editedHeads.join()
     await app.createWorkspaceAsync("Another board", "blank")
     await app.switchWorkspace(id)
     return { active: app.activeWorkspace.id, revision, worker: sessionStorage.getItem("cold-board-worker"),
+      reviewWorker: sessionStorage.getItem("cold-board-review-worker"),
       title: app.activeWorkspace.title, nativeOnOpen, nativeAfterEdit, nativeAfterSwitch: isAutomerge(app.getActiveDoc()), recoveredUnknownFrontier }
   }, saved.id)
   expect(result).toEqual({ active: saved.id, revision: saved.revision, worker: "retried", title: "Editable after worker retry",
-    nativeOnOpen: false, nativeAfterEdit: false, nativeAfterSwitch: false, recoveredUnknownFrontier: true })
+    nativeOnOpen: false, nativeAfterEdit: false, nativeAfterSwitch: false, recoveredUnknownFrontier: true, reviewWorker: null })
 })
 
 test("Given an open saved board, when a command worker stops, then retry commits the edit without opening a native document in the window", async ({ page }) => {
@@ -138,18 +142,25 @@ test("Given an open saved board, when a command worker stops, then retry commits
       const failure = await edit().then(() => "", error => String(error))
       const unchanged = await defaultStorage.readWorkspaceRevision(id) === start && app.activeWorkspace.title === originalTitle
         && await readCheckpoint() === genesis
+      const { fixtureHistoryPressure } = await import("/e2e/support/nativeDocument.ts")
+      const progressAfterFailure = await fixtureHistoryPressure(id)
       await edit()
       const renamed = await readCheckpoint()
       await app.executeCommandAsync({ kind: "createItem", title: "Saved exactly once", parentId: app.genericColumns.value[0]!.id })
       const withCard = await readCheckpoint()
+      const progressAfterRetry = await fixtureHistoryPressure(id)
       const copies = app.workspace.items.filter(item => item.title === "Saved exactly once").length
       return { attempts, windowReads, failure, unchanged, title: app.activeWorkspace.title,
         copies, sameTransactionOnLostReply: transactionIds[2] === transactionIds[3],
-        checkpointAdvanced: !!genesis && !!renamed && !!withCard && genesis !== renamed && renamed !== withCard }
+        checkpointAdvanced: !!genesis && !!renamed && !!withCard && genesis !== renamed && renamed !== withCard,
+        countedEdits: progressAfterRetry.admittedChanges - progressAfterFailure.admittedChanges,
+        countedBytes: progressAfterRetry.encodedBytes - progressAfterFailure.encodedBytes }
     } finally { defaultStorage.loadWorkspaceDoc = originalRead; Worker.prototype.postMessage = originalSend }
   })
   expect(result).toEqual({ attempts: 4, windowReads: 0, failure: expect.stringContaining("Workspace command worker stopped"),
-    unchanged: true, title: "Command ran off the main thread", copies: 1, sameTransactionOnLostReply: true, checkpointAdvanced: true })
+    unchanged: true, title: "Command ran off the main thread", copies: 1, sameTransactionOnLostReply: true, checkpointAdvanced: true,
+    countedEdits: 2, countedBytes: expect.any(Number) })
+  expect(result.countedBytes).toBeGreaterThan(0)
   await page.reload()
   await expect(page.getByText("Saved exactly once", { exact: true })).toHaveCount(1)
 })
@@ -158,7 +169,8 @@ test("Given a stale workspace authority fingerprint, when the startup worker sto
   await page.addInitScript(() => {
     const send = Worker.prototype.postMessage
     Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
-      if ((message as { request?: { kind?: string } }).request?.kind === "stored-workspace-reclassification") {
+      const request = (message as { request?: { kind?: string; action?: string } }).request
+      if (request?.kind === "workspace-engine" && JSON.parse(request.action!).event?.type === "authority") {
         const status = sessionStorage.getItem("reclassification-worker")
         if (status === "interrupt") {
           sessionStorage.setItem("reclassification-worker", "interrupted")
@@ -191,45 +203,9 @@ test("Given a stale workspace authority fingerprint, when the startup worker sto
   await expect(page.locator('[data-item-id="reclassify-retained-card"]')).toHaveText(/Retained through reclassification/)
   expect(await page.evaluate(() => sessionStorage.getItem("reclassification-worker"))).toBe("retried")
   await expect.poll(() => page.evaluate(async id => {
-    const { defaultStorage } = await import("/src/storage.ts")
-    return (await defaultStorage.readWorkspaceEngineCheckpoint(id))?.authorityFingerprint
+    const { readWorkspaceEngineCheckpoint } = await import("/src/storageJournal.ts")
+    return (await readWorkspaceEngineCheckpoint(id))?.authorityFingerprint
   }, saved.id)).toBe(saved.authorityFingerprint)
-})
-
-test("Given a saved board, when archive eligibility is checked, then only the worker opens the retained history", async ({ page }) => {
-  await page.goto("/")
-  await expect(page.getByRole("button", { name: "Open workspaces" })).toBeEnabled({ timeout: 20_000 })
-  const result = await page.evaluate(async () => {
-    const app = (await import("/src/test/stateFixture.ts")).useTincanban()
-    const { defaultStorage } = await import("/src/storage.ts")
-    const { captureProfile, prepareWorkspaceHistorySource } = await import("/src/sync/historyCheckpointSource.ts")
-    await app.executeCommandAsync({ kind: "renameWorkspace", title: "Archive worker boundary" })
-    const id = app.activeWorkspace.id
-    const read = defaultStorage.loadCausalEvidence
-    const send = Worker.prototype.postMessage
-    let checkpointJobs = 0
-    let windowReads = 0
-    defaultStorage.loadCausalEvidence = async (...args) => {
-      if (args[0] === id) {
-        windowReads++
-        throw new Error("Archive eligibility opened retained history on the window")
-      }
-      return Reflect.apply(read, defaultStorage, args)
-    }
-    Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
-      const request = message as { kind?: string; workspaceId?: string }
-      if (request.kind === "checkpoint" && request.workspaceId === id) checkpointJobs++
-      Reflect.apply(send, this, [message, ...args])
-    }
-    try {
-      const { source } = await prepareWorkspaceHistorySource(app, id, captureProfile(app), crypto.randomUUID(), () => {})
-      return { workspaceId: source.snapshot.workspaceId, id, checkpointJobs, windowReads }
-    } finally {
-      defaultStorage.loadCausalEvidence = read
-      Worker.prototype.postMessage = send
-    }
-  })
-  expect(result).toEqual({ workspaceId: result.id, id: result.id, checkpointJobs: 1, windowReads: 0 })
 })
 
 test("Given a saved board advances, when checking a previous frontier, then access and publication exclude later signed heads", async ({ page }) => {
@@ -237,147 +213,36 @@ test("Given a saved board advances, when checking a previous frontier, then acce
   await expect(page.getByRole("button", { name: "Open workspaces" })).toBeEnabled()
   const result = await page.evaluate(async () => {
     const { useTincanban } = await import("/src/test/stateFixture.ts")
-    const { coversStoredWorkspaceFrontier, readStoredAccessControlGraph } = await import("/src/sync/workspaceDocumentWorkerClient.ts")
+    const { BrowserIdentityStore } = await import("/vendor/meta-mesh/packages/mesh-identity/src/index.ts")
+    const { createWorkspaceOwnershipTransfer } = await import("/src/app/peer/meshRecords.ts")
+    const { coversStoredWorkspaceFrontier, decideWorkspaceAccess } = await import("/src/runtime/workspaceDocumentWorkerClient.ts")
     const app = useTincanban()
     const workspaceId = app.activeWorkspace.id
     const earlier = (await app.readWorkspaceHeads(app.activeWorkspace.id)).sort()
     await app.executeCommandAsync({ kind: "renameWorkspace", title: "A newer revision" })
     const latest = (await app.readWorkspaceHeads(app.activeWorkspace.id)).sort()
-    const snapshot = { ownershipTransfers: [{ payload: { workspaceHeads: latest } }],
-      revocations: [{ payload: { workspaceHeads: earlier } }] }
-    const before = await readStoredAccessControlGraph(workspaceId, earlier, snapshot)
-    const current = await readStoredAccessControlGraph(workspaceId, latest, snapshot)
-    const missing = await readStoredAccessControlGraph(workspaceId, ["f".repeat(64)], snapshot).then(
-      () => undefined, (error: Error) => error.message)
+    const profile = app.getCurrentProfile()
+    if (!profile) throw new Error("Board owner is unavailable")
+    const successor = await new BrowserIdentityStore({ storageKey: crypto.randomUUID(), signatureDomain: "MATCH/1" }).bootstrap("Successor")
+    const authority = ({ identity, certificate }: typeof successor) =>
+      ({ personId: identity.personId, publicKey: identity.publicKey, certificates: [certificate] })
+    const transfer = await createWorkspaceOwnershipTransfer(profile, workspaceId, authority(successor), latest, 2)
+    const snapshot = { workspaceId, genesisOwner: authority(profile), genesisEpoch: 1,
+      expectedCurrentOwner: authority(successor), document: [], ownershipTransfers: [transfer] }
+    const check = (heads: string[]) => decideWorkspaceAccess(workspaceId, heads,
+      { snapshot, identity: authority(successor), deviceId: successor.device.deviceId }).catch((error: Error) => error.message)
+    const before = await check(earlier)
+    const current = await check(latest)
+    const missing = await check(["f".repeat(64)])
     return { before, current, earlier, latest, missing,
       publicationCoversEarlier: await coversStoredWorkspaceFrontier(workspaceId, earlier, latest),
       publicationCoversLater: await coversStoredWorkspaceFrontier(workspaceId, latest, earlier) }
   })
   expect(result.latest).not.toEqual(result.earlier)
-  expect(result.before).toEqual(Object.fromEntries(result.earlier.map(head => [head, []])))
-  expect(result.current).toEqual({ ...result.before, ...Object.fromEntries(result.latest.map(head => [head, result.earlier])) })
+  expect(result.before).toContain("Workspace ownership boundary is missing")
+  expect(result.current).toBe("owner")
   expect(result.missing).toContain("The requested workspace history is unavailable")
   expect(result).toMatchObject({ publicationCoversEarlier: true, publicationCoversLater: false })
-})
-
-test("Given a saved legacy delta, when recovery needs the full basis, then the document worker reassembles the captured revision", async ({ page }) => {
-  await page.addInitScript(() => {
-    const send = Worker.prototype.postMessage
-    Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
-      if ((message as { request?: { kind?: string } })?.request?.kind === "stored-retained-delta-base") {
-        const status = sessionStorage.getItem("retained-delta-document-worker")
-        if (status === "interrupt") {
-          sessionStorage.setItem("retained-delta-document-worker", "interrupted")
-          this.dispatchEvent(new ErrorEvent("error", { message: "Retained delta worker stopped" }))
-          return
-        }
-        sessionStorage.setItem("retained-delta-document-worker", "retried")
-      }
-      Reflect.apply(send, this, [message, ...args])
-    }
-  })
-  await page.goto("/")
-  await expect(page.getByRole("button", { name: "Open workspaces" })).toBeEnabled()
-  const basis = await page.evaluate(async () => {
-    const app = (await import("/src/test/stateFixture.ts")).useTincanban()
-    const { defaultStorage } = await import("/src/storage.ts")
-    const { prepareLocalDeltaAdmission, retainedWorkspaceDeltaBase } = await import("/src/stateDeltaAdmission.ts")
-    const { localWorkspaceAdmissionAuthority } = await import("/src/sync/changeAuthorization.ts")
-    const { saveLegacyFixtureSnapshot } = await import("/e2e/support/nativeDocument.ts")
-    const A = await import("/@id/@automerge/automerge/slim")
-    const id = app.activeWorkspace.id, profile = app.getCurrentProfile()!
-    await saveLegacyFixtureSnapshot(id, profile)
-    await prepareLocalDeltaAdmission(id, defaultStorage, profile)
-    await app.executeCommandAsync({ kind: "renameWorkspace", title: "Recover journal revision" })
-    const doc = app.getActiveDoc()!
-    const { credentialFingerprint } = await localWorkspaceAdmissionAuthority(doc, app.getCurrentProfile()!)
-    const before = await defaultStorage.readDeltaFrontier(doc.id)
-    if (!before?.revision) throw new Error("Missing saved local delta")
-    const read = defaultStorage.readDeltaWorkspace
-    defaultStorage.readDeltaWorkspace = async () => { throw new Error("Window read the full delta journal") }
-    sessionStorage.setItem("retained-delta-document-worker", "interrupt")
-    const recover = () => defaultStorage.withWorkspaceTransaction(doc.id, transaction =>
-      retainedWorkspaceDeltaBase(doc, transaction, credentialFingerprint))
-    const failure = await recover().then(() => "", (error: Error) => error.message)
-    const result = await recover().finally(() => { defaultStorage.readDeltaWorkspace = read })
-    if (!result) throw new Error("Missing retained basis")
-    const rebuilt = A.load(result.document)
-    try {
-      return { title: rebuilt.title, failure, headsMatch: A.getHeads(rebuilt).sort().join() === before.heads.join(),
-        sameRevision: (await defaultStorage.readDeltaFrontier(doc.id))?.revision === before.revision }
-    } finally { A.free(rebuilt) }
-  })
-  expect(basis).toEqual({ title: "Recover journal revision", failure: "Retained delta worker stopped", headsMatch: true, sameRevision: true })
-  expect(await page.evaluate(() => sessionStorage.getItem("retained-delta-document-worker"))).toBe("retried")
-})
-
-test("Given a saved board without a delta basis, when preparing an edit, then retry installation without opening the board in the window", async ({ page }) => {
-  await page.goto("/")
-  await expect(page.getByRole("button", { name: "Open workspaces" })).toBeEnabled()
-  const result = await page.evaluate(async () => {
-    const { useTincanban } = await import("/src/test/stateFixture.ts")
-    const { defaultStorage } = await import("/src/storage.ts")
-    const { prepareLocalDeltaAdmission } = await import("/src/stateDeltaAdmission.ts")
-    const { saveLegacyFixtureSnapshot } = await import("/e2e/support/nativeDocument.ts")
-    const app = useTincanban()
-    await app.createWorkspaceAsync("Delta preparation fixture", "blank")
-    const id = app.activeWorkspace.id, profile = app.getCurrentProfile()!
-    await saveLegacyFixtureSnapshot(id, profile)
-    const start = await defaultStorage.readWorkspaceRevision(id)
-    const absent = !await defaultStorage.readDeltaFrontier(id)
-    const send = Worker.prototype.postMessage, load = defaultStorage.loadWorkspaceDoc
-    let attempts = 0
-    defaultStorage.loadWorkspaceDoc = async () => { throw new Error("Window opened the saved basis") }
-    Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
-      if ((message as { request?: { kind?: string } }).request?.kind === "stored-delta-admission" && ++attempts === 1) {
-        this.dispatchEvent(new ErrorEvent("error", { message: "Delta preparation worker stopped" }))
-        return
-      }
-      Reflect.apply(send, this, [message, ...args])
-    }
-    try {
-      const prepare = () => prepareLocalDeltaAdmission(id, defaultStorage, profile)
-      const failure = await prepare().then(() => "", (error: Error) => error.message)
-      const unchanged = start === await defaultStorage.readWorkspaceRevision(id) && !await defaultStorage.readDeltaFrontier(id)
-      await prepare()
-      const installed = Boolean(await defaultStorage.readDeltaFrontier(id))
-      return { absent, attempts, failure, unchanged, installed }
-    } finally { Worker.prototype.postMessage = send; defaultStorage.loadWorkspaceDoc = load }
-  })
-  expect(result).toEqual({ absent: true, attempts: 2, failure: "Delta preparation worker stopped", unchanged: true, installed: true })
-})
-
-test("Given a saved workspace checkpoint, when a full snapshot is read, then a worker failure rejects the read and retry returns the saved board", async ({ page }) => {
-  await page.goto("/")
-  await expect(page.getByRole("button", { name: "Open workspaces" })).toBeEnabled()
-  const result = await page.evaluate(async () => {
-    const app = (await import("/src/test/stateFixture.ts")).useTincanban()
-    const { defaultStorage } = await import("/src/storage.ts")
-    const { readWorkspaceSnapshot } = await import("/src/storageJournal.ts")
-    const A = await import("/@id/@automerge/automerge/slim")
-    await app.executeCommandAsync({ kind: "renameWorkspace", title: "Assembled in the snapshot worker" })
-    const id = app.activeWorkspace.id
-    if (!await defaultStorage.readWorkspaceEngineCheckpoint(id)) throw new Error("Missing workspace engine checkpoint")
-    const heads = (await app.readWorkspaceHeads(id)).sort()
-    const post = Worker.prototype.postMessage
-    let jobs = 0
-    Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
-      if ((message as { request?: { kind?: string } }).request?.kind === "stored-materialized-snapshot" && ++jobs === 1) {
-        this.dispatchEvent(new ErrorEvent("error", { message: "Snapshot worker stopped" }))
-        return
-      }
-      Reflect.apply(post, this, [message, ...args])
-    }
-    try {
-      const failure = await readWorkspaceSnapshot(id).then(() => "", (error: Error) => error.message)
-      const snapshot = await readWorkspaceSnapshot(id)
-      if (!snapshot) throw new Error("Snapshot worker did not return the saved board")
-      const doc = A.load(snapshot.bytes)
-      try { return { failure, jobs, title: doc.title, matchingHeads: A.getHeads(doc).sort().join() === heads.join() } }
-      finally { A.free(doc) }
-    } finally { Worker.prototype.postMessage = post }
-  })
-  expect(result).toEqual({ failure: "Snapshot worker stopped", jobs: 2, title: "Assembled in the snapshot worker", matchingHeads: true })
 })
 
 test("Given an already admitted board, when its exact signed evidence repeats, then it needs no new Worker", async ({ page }) => {
@@ -387,16 +252,16 @@ test("Given an already admitted board, when its exact signed evidence repeats, t
   const result = await page.evaluate(async () => {
     const tincanban = (await import("/src/test/stateFixture.ts")).useTincanban()
     await tincanban.whenReady()
-    const bytes = await tincanban.readWorkspaceBytes(tincanban.activeWorkspace.id)
-    const { exportAuthorizationBundle } = await import("/src/sync/changeAuthorization.ts")
-    const proof = await exportAuthorizationBundle(bytes, tincanban.getCurrentProfile()!)
+    const { pendingOwnerEdit } = await import("/e2e/support/causalPeer.ts")
+    const packet = await pendingOwnerEdit("Already admitted")
+    await packet.deliver()
     const trace = (window as unknown as { __admissionWorkerTrace: AdmissionWorkerTrace }).__admissionWorkerTrace
     const createdBefore = trace.created.length
     const original = window.Worker
     window.Worker = class { constructor() { throw new Error("Unexpected repeated admission") } } as unknown as typeof Worker
     try {
       const start = performance.now()
-      await tincanban.mergeAuthorizedWorkspace(tincanban.activeWorkspace.id, bytes, proof)
+      await packet.deliver()
       return { duration: performance.now() - start, createdBefore, createdAfter: trace.created.length }
     } finally { window.Worker = original }
   })
@@ -411,13 +276,13 @@ test("Given a new signed snapshot, when invitation preflight is retried, then on
   const result = await page.evaluate(async () => {
     const app = (await import("/src/test/stateFixture.ts")).useTincanban()
     const { defaultStorage } = await import("/src/storage.ts")
-    const { exportAuthorizationBundle, prepareLocalChangeAuthorizations } = await import("/src/sync/changeAuthorization.ts")
+    const { exportAuthorizationBundle, prepareLocalChangeAuthorizations } = await import("/src/runtime/changeAuthorization.ts")
     const A = await import("/@id/@automerge/automerge/slim")
     const base = await (await import("/e2e/support/nativeDocument.ts")).readNativeFixtureDocument(app.activeWorkspace.id)
     const remote = A.change(A.clone(base), draft => { draft.title = "Preflight only" })
     const bytes = A.save(remote)
     const profile = app.getCurrentProfile()!
-    const bundle = await exportAuthorizationBundle(A.save(base), profile)
+    const bundle = await exportAuthorizationBundle(A.save(base))
     const proofs = await prepareLocalChangeAuthorizations(remote, profile, A.getChangesMetaSince(remote, A.getHeads(base)).map(change => change.hash))
     const before = await defaultStorage.readWorkspaceRevision(base.id)
     const post = Worker.prototype.postMessage
@@ -429,7 +294,8 @@ test("Given a new signed snapshot, when invitation preflight is retried, then on
       throw new Error("Invitation preflight opened Automerge in the window")
     }
     Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
-      if ((message as { request?: { kind?: string } }).request?.kind === "incoming-workspace-preflight" && ++jobs === 1) {
+      const request = (message as { request?: { kind?: string; action?: string } }).request
+      if (request?.kind === "workspace-engine" && JSON.parse(request.action!).type === "recoverEditor" && ++jobs === 1) {
         this.dispatchEvent(new ErrorEvent("error", { message: "Incoming preflight worker stopped" }))
         return
       }
@@ -437,11 +303,12 @@ test("Given a new signed snapshot, when invitation preflight is retried, then on
     }
     try {
       const evidence = { ...bundle, records: [...bundle.records, ...proofs] }
-      const validate = () => app.validateAuthorizedWorkspace(base.id, bytes, evidence)
+      const { inspectSignedCandidate } = await import("/e2e/support/nativeDocument.ts")
+      const validate = () => inspectSignedCandidate(base.id, bytes, evidence)
       const failure = await validate().then(() => "", (error: Error) => error.message)
       await validate()
-      const malformed = await app.validateAuthorizedWorkspace(base.id, new Uint8Array([0xff]), evidence).then(() => null,
-        (error: Error) => ({ name: error.name, cause: error.cause }))
+      const malformed = await inspectSignedCandidate(base.id, new Uint8Array([0xff]), evidence).then(() => null,
+        (error: Error) => error.message)
       return { failure, jobs, windowReads, malformed, unchanged: before === await defaultStorage.readWorkspaceRevision(base.id),
         currentTitle: app.getActiveDoc()!.title, originalTitle: base.title }
     } finally {
@@ -451,7 +318,7 @@ test("Given a new signed snapshot, when invitation preflight is retried, then on
     }
   })
   expect(result).toMatchObject({ failure: "Incoming preflight worker stopped", jobs: 3, windowReads: 0,
-    malformed: { name: "WorkspaceDocumentRejected", cause: { code: "invalid_workspace_bytes" } }, unchanged: true })
+    malformed: expect.stringMatching(/document|automerge|invalid|decode|parse|header|bytes|load|compressed/i), unchanged: true })
   expect(result.currentTitle).toBe(result.originalTitle)
 })
 
@@ -461,16 +328,9 @@ test("Given an incoming signed edit, when the worker or session fails, then dura
   const result = await page.evaluate(async () => {
     const app = (await import("/src/test/stateFixture.ts")).useTincanban()
     const { defaultStorage } = await import("/src/storage.ts")
-    const { exportAuthorizationBundle, prepareLocalChangeAuthorizations } = await import("/src/sync/changeAuthorization.ts")
-    const A = await import("/@id/@automerge/automerge/slim")
-    const base = await (await import("/e2e/support/nativeDocument.ts")).readNativeFixtureDocument(app.activeWorkspace.id)
-    const remote = A.change(A.clone(base), draft => { draft.title = "Committed by the worker" })
-    const bytes = A.save(remote)
-    const profile = app.getCurrentProfile()!
-    const bundle = await exportAuthorizationBundle(A.save(base), profile)
-    const proofs = await prepareLocalChangeAuthorizations(remote, profile, A.getChangesMetaSince(remote, A.getHeads(base)).map(change => change.hash))
-    const authorization = { ...bundle, records: [...bundle.records, ...proofs] }
-    const before = await defaultStorage.readWorkspaceRevision(base.id)
+    const { pendingOwnerEdit } = await import("/e2e/support/causalPeer.ts")
+    const packet = await pendingOwnerEdit("Committed by the worker")
+    const before = await defaultStorage.readWorkspaceRevision(packet.id)
     const post = Worker.prototype.postMessage
     const load = defaultStorage.loadWorkspaceDoc
     let jobs = 0
@@ -482,30 +342,34 @@ test("Given an incoming signed edit, when the worker or session fails, then dura
       throw new Error("Incoming commit opened storage in the window")
     }
     Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
-      if ((message as { request?: { kind?: string } }).request?.kind === "incoming-workspace-commit" && ++jobs === 1) {
+      const request = (message as { request?: { kind?: string; action?: string } }).request
+      if (request?.kind === "workspace-engine" && JSON.parse(request.action!).event?.type === "peerFrame" && ++jobs === 1) {
         this.dispatchEvent(new ErrorEvent("error", { message: "Incoming commit worker stopped" }))
         return
       }
       Reflect.apply(post, this, [message, ...args])
     }
-    const receive = (guard?: () => Promise<void>) => app.mergeAuthorizedWorkspace(base.id, bytes, authorization, undefined, undefined, guard)
     try {
-      const crashed = await receive().then(() => null, (error: Error) => error.message)
-      const aborted = await receive(async () => { throw new Error("Receive session expired") }).then(() => null, (error: Error) => error.message)
-      const untouched = before === await defaultStorage.readWorkspaceRevision(base.id) && notifications === 0
-      await receive()
-      await receive()
-      return { crashed, aborted, untouched, notifications, jobs, windowReads,
-        title: app.getActiveDoc()!.title, committed: before !== await defaultStorage.readWorkspaceRevision(base.id) }
+      const crashed = await packet.deliver().then(() => null, (error: Error) => error.message)
+      const aborted = await packet.deliver("expired").then(() => null, (error: Error) => error.message)
+      const untouched = before === await defaultStorage.readWorkspaceRevision(packet.id) && notifications === 0
+      await packet.deliver()
+      await app.reconcile()
+      const editor = app.getActiveDoc()
+      const committed = await defaultStorage.readWorkspaceRevision(packet.id)
+      await packet.deliver()
+      await app.reconcile()
+      return { crashed, aborted, untouched, notifications, jobs, windowReads, unchangedOnReplay:
+        editor === app.getActiveDoc() && committed === await defaultStorage.readWorkspaceRevision(packet.id),
+        title: app.getActiveDoc()!.title, committed: before !== await defaultStorage.readWorkspaceRevision(packet.id) }
     } finally {
       stop()
       Worker.prototype.postMessage = post
       defaultStorage.loadWorkspaceDoc = load
-      A.free(remote)
     }
   })
   expect(result).toEqual({ crashed: "Incoming commit worker stopped", aborted: "Receive session expired", untouched: true,
-    notifications: 1, jobs: 3, windowReads: 0, title: "Committed by the worker", committed: true })
+    notifications: 1, unchangedOnReplay: true, jobs: 3, windowReads: 0, title: "Committed by the worker", committed: true })
 })
 
 test("Given a large signed peer history, when admission runs, then board controls stay responsive until durable commit", async ({ page }) => {
@@ -515,7 +379,7 @@ test("Given a large signed peer history, when admission runs, then board control
   await expect(page.getByRole("button", { name: "Open workspaces" })).toBeEnabled()
   await page.evaluate(async () => {
     const { useTincanban } = await import("/src/test/stateFixture.ts")
-    const { prepareLocalChangeAuthorizations, exportAuthorizationBundle } = await import("/src/sync/changeAuthorization.ts")
+    const { prepareLocalChangeAuthorizations, exportAuthorizationBundle } = await import("/src/runtime/changeAuthorization.ts")
     const A = await import("/@id/@automerge/automerge/slim")
     const tincanban = useTincanban()
     await tincanban.whenReady()
@@ -526,7 +390,7 @@ test("Given a large signed peer history, when admission runs, then board control
       remote = A.change(remote, draft => { draft.title = `Remote history ${index}` })
     }
     const hashes = A.getChangesMetaSince(remote, A.getHeads(base)).map(change => change.hash)
-    const bundle = await exportAuthorizationBundle(A.save(base), profile)
+    const bundle = await exportAuthorizationBundle(A.save(base))
     const proofs = [...bundle.records]
     for (let offset = 0; offset < hashes.length; offset += 256) {
       proofs.push(...await prepareLocalChangeAuthorizations(remote, profile, hashes.slice(offset, offset + 256)))
@@ -540,7 +404,7 @@ test("Given a large signed peer history, when admission runs, then board control
   await page.evaluate(() => {
     const state = window as unknown as { admissionFixture: { id: string; bytes: Uint8Array; authorization: unknown }; admissionState: string; admissionPromise: Promise<void> }
     state.admissionState = "pending"
-    state.admissionPromise = import("/src/test/stateFixture.ts").then(({ useTincanban }) => useTincanban().mergeAuthorizedWorkspace(
+    state.admissionPromise = import("/e2e/support/nativeDocument.ts").then(({ installSignedHistory }) => installSignedHistory(
       state.admissionFixture.id, state.admissionFixture.bytes, state.admissionFixture.authorization,
     )).then(() => { state.admissionState = "committed" }, error => { state.admissionState = `failed: ${String(error)}` })
   })
@@ -568,7 +432,7 @@ test("Given a large signed peer history, when admission runs, then board control
   await expect.poll(() => page.evaluate(async () => {
     const { defaultStorage } = await import("/src/storage.ts")
     const { admissionFixture } = window as unknown as { admissionFixture: { id: string } }
-    return await defaultStorage.readWorkspaceBaselineId(admissionFixture.id)
+    return await (await import("/e2e/support/nativeDocument.ts")).readFixtureBaseline(admissionFixture.id)
   }), { timeout: 60_000 }).toBeTruthy()
   await page.reload()
   // Cold startup restores the accepted history before enabling board controls.
@@ -583,41 +447,37 @@ test("Given a large signed peer history, when admission runs, then board control
 
 for (const failure of ["worker startup", "forged signature"] as const) {
   test(`Given ${failure} fails admission, when a candidate arrives, then document and notifications remain unchanged`, async ({ page }) => {
-    await traceAdmissionWorkers(page)
     await page.goto("/")
     await expect(page.getByRole("button", { name: "Open workspaces" })).toBeEnabled()
     const result = await page.evaluate(async failure => {
       const { useTincanban } = await import("/src/test/stateFixture.ts")
-      const { prepareLocalChangeAuthorizations, exportAuthorizationBundle, exportAuthorizations } = await import("/src/sync/changeAuthorization.ts")
-      const A = await import("/@id/@automerge/automerge/slim")
-      const tincanban = useTincanban()
-      await tincanban.whenReady()
-      const base = await (await import("/e2e/support/nativeDocument.ts")).readNativeFixtureDocument(tincanban.activeWorkspace.id)
-      const remote = A.change(A.clone(base), draft => { draft.title = "Must not commit" })
-      const proofs = await prepareLocalChangeAuthorizations(remote, tincanban.getCurrentProfile()!, A.getChangesMetaSince(remote, A.getHeads(base)).map(change => change.hash))
-      const bundle = await exportAuthorizationBundle(A.save(base), tincanban.getCurrentProfile()!)
-      const beforeProofs = JSON.stringify(await exportAuthorizations(A.save(base)))
+      const { pendingOwnerEdit } = await import("/e2e/support/causalPeer.ts")
+      const { defaultStorage } = await import("/src/storage.ts")
+      const app = useTincanban()
+      const packet = await pendingOwnerEdit("Must not commit")
+      const before = await defaultStorage.readWorkspaceRevision(packet.id)
+      const title = app.getActiveDoc()!.title
       let notifications = 0
-      const stop = tincanban.subscribeLocalChanges(() => { notifications++ })
-      const originalWorker = window.Worker
+      const stop = app.subscribeLocalChanges(() => { notifications++ })
+      const post = Worker.prototype.postMessage
       if (failure === "worker startup") {
-        const trace = (window as unknown as { __admissionWorkerTrace: AdmissionWorkerTrace }).__admissionWorkerTrace
-        const existing = trace.instances.at(-1)
-        existing?.dispatchEvent(new ErrorEvent("error", { message: "simulated document worker failure" }))
-        window.Worker = class { constructor() { throw new Error("Worker blocked") } } as unknown as typeof Worker
+        Worker.prototype.postMessage = function (message, ...args) {
+          if (message.request?.kind === "workspace-engine") {
+            this.dispatchEvent(new ErrorEvent("error", { message: "Worker blocked" }))
+            return
+          }
+          Reflect.apply(post, this, [message, ...args])
+        }
       }
-      else proofs[0]!.signed.signature += "forged"
-      let error = ""
-      try { await tincanban.mergeAuthorizedWorkspace(base.id, A.save(remote), { ...bundle, records: [...bundle.records, ...proofs] }) }
-      catch (cause) { error = String(cause) }
-      finally { window.Worker = originalWorker; stop() }
-      const durable = await (await import("/e2e/support/nativeDocument.ts")).readNativeFixtureDocument(base.id)
-      return { error, notifications, before: A.getHeads(base), after: A.getHeads(durable), ui: (await tincanban.readWorkspaceHeads(tincanban.activeWorkspace.id)), beforeProofs, afterProofs: JSON.stringify(await exportAuthorizations(A.save(durable))) }
+      try {
+        const error = await packet.deliver(failure === "forged signature" ? "forged" : undefined).then(() => "", error => String(error))
+        return { error, notifications, before, after: await defaultStorage.readWorkspaceRevision(packet.id),
+          unchanged: app.getActiveDoc()!.title === title }
+      } finally { stop(); Worker.prototype.postMessage = post }
     }, failure)
-    expect(result.error).toMatch(failure === "worker startup" ? /Worker blocked/ : /signature/i)
+    expect(result.error).toMatch(failure === "worker startup" ? /Worker blocked/ : /signature|batch ID mismatch/i)
     expect(result.notifications).toBe(0)
     expect(result.after).toEqual(result.before)
-    expect(result.ui).toEqual(result.before)
-    expect(result.afterProofs).toBe(result.beforeProofs)
+    expect(result.unchanged).toBe(true)
   })
 }

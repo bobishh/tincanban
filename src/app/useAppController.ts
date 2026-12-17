@@ -1,5 +1,6 @@
 import { onBeforeUnmount, onMounted, watch } from "vue"
-import { hydratePreparedState, prepareLocalState } from "../statePersistence"
+import { hydratePreparedState, prepareLocalState, refreshAvailableWorkspaces } from "../statePersistence"
+import { initializeAutomerge } from "../crdt"
 import { sendChatMessage } from "../chat/service"
 import { runAppStartup, startupFailureDetail, startupFailureMessage } from "./startup"
 import { useAppActions } from "./useAppActions"
@@ -7,7 +8,7 @@ import { useAppBoard, type AppBoardContext } from "./useAppBoard"
 import { useAppCore } from "./useAppCore"
 import { useMeshFavicon } from "../ui/useMeshFavicon"
 import { useWorkspaceWindowSelection } from "./useWorkspaceWindowSelection"
-import { diagnoseStartupStep } from "../sync/startupDiagnostics"
+import { diagnoseStartupStep } from "../diagnostics/startupDiagnostics"
 
 export function useAppController() {
   const core = useAppCore()
@@ -27,13 +28,14 @@ export function useAppController() {
 
 function boardContext(core: ReturnType<typeof useAppCore>): AppBoardContext {
   const {
-    tincanban, sync, search, filters, isEditingBoard, itemFormParentId,
+    tincanban, search, filters, isEditingBoard, itemFormParentId,
     boardRef, movedItemId, movedColumnId, onlineWorkspaceDevices, canEditItems, canEditBoard,
     notice, archiveUndo, boardRenderKey, selectedItemId, editingItemId, itemToMove,
     detailDialog, quickNoteDraft, quickNoteError,
   } = core
   return {
-    tincanban, sync, search, filters, isEditingBoard, itemFormParentId,
+    readArchiveObject: core.sync.readArchiveObject,
+    tincanban, search, filters, isEditingBoard, itemFormParentId,
     boardRef, movedItemId, movedColumnId, onlineWorkspaceDevices, canEditItems, canEditBoard,
     notice, archiveUndo, boardRenderKey, selectedItemId, editingItemId, itemToMove,
     detailDialog, quickNoteDraft, quickNoteError,
@@ -66,9 +68,9 @@ function appUi(core: ReturnType<typeof useAppCore>) {
 function appCollaboration(core: ReturnType<typeof useAppCore>) {
   const {
     sync, chat, confirmedRole, currentRole, workspaceAccessErrors, workspaceRoleStatus, keeperOwnedWorkspaces, currentWorkspaceOwnerId, canEditItems, canEditBoard, canManageAccess,
-    canImportWorkspace, canRenameWorkspace, devicePresence, meshPresence, meshPresenceLabel, activeMeshRetryAt,
+    canImportWorkspace, canRenameWorkspace, devicePresence, meshPresence, meshPresenceLabel,
     meshMembers, activeSuccession, canClaimSuccession,
-    transferringOwnership, leavingMesh, revokingPeer, peerAccessError,
+    transferringOwnership, leavingMesh, revokingPeer, peerAccessError, peerAccessStatus,
     transferWorkspaceOwnership, leaveWorkspaceMesh,
     setWorkspaceSuccessor, voteForWorkspaceSuccessor, claimWorkspaceSuccession,
     revokeWorkspacePeer, promoteWorkspacePeer, renewWorkspacePeerAccess,
@@ -77,9 +79,9 @@ function appCollaboration(core: ReturnType<typeof useAppCore>) {
     device: { sync, chat, blindReplication: core.blindReplication, boardFreshness: core.boardFreshness, profileRecovery: core.profileRecovery },
     permissions: { confirmedRole, currentRole, workspaceAccessErrors, workspaceRoleStatus, keeperOwnedWorkspaces, currentWorkspaceOwnerId, canEditItems, canEditBoard, canManageAccess, canImportWorkspace, canRenameWorkspace },
     mesh: {
-      devicePresence, meshPresence, meshPresenceLabel, activeMeshRetryAt, meshMembers,
+      devicePresence, meshPresence, meshPresenceLabel, meshMembers,
       activeSuccession, canClaimSuccession, transferringOwnership, leavingMesh,
-      revokingPeer, peerAccessError, transferWorkspaceOwnership,
+      revokingPeer, peerAccessError, peerAccessStatus, transferWorkspaceOwnership,
       leaveWorkspaceMesh, setWorkspaceSuccessor, voteForWorkspaceSuccessor,
       claimWorkspaceSuccession, revokeWorkspacePeer, promoteWorkspacePeer, renewWorkspacePeerAccess,
     },
@@ -88,39 +90,40 @@ function appCollaboration(core: ReturnType<typeof useAppCore>) {
 
 function useAppLifecycle(core: ReturnType<typeof useAppCore>, board: ReturnType<typeof useAppBoard>, actions: ReturnType<typeof useAppActions>) {
   let unmounted = false
-  let stopAdmissionPriority: (() => void) | undefined
   let releaseDocumentWorker: (() => void) | undefined
   async function prepareAdmission() {
-    const [{ prioritizeWorkspaceAdmission, warmWorkspaceAdmissionWorker }, { keepWorkspaceDocumentWorkerReady }] = await Promise.all([
-      import("../sync/workspaceAdmissionClient"), import("../sync/workspaceDocumentWorkerClient"),
-    ])
+    const { keepWorkspaceDocumentWorkerReady, warmWorkspaceDocumentWorker } = await import("../runtime/workspaceDocumentWorkerClient")
     if (unmounted) return
-    const selected = () => core.tincanban.activeWorkspace.id
-    stopAdmissionPriority = prioritizeWorkspaceAdmission(selected)
-    releaseDocumentWorker = keepWorkspaceDocumentWorkerReady(selected)
-    if (navigator.onLine) await warmWorkspaceAdmissionWorker()
+    releaseDocumentWorker = keepWorkspaceDocumentWorkerReady(() => core.tincanban.activeWorkspace.id)
+    await warmWorkspaceDocumentWorker()
   }
   onMounted(async () => {
     const startup = await runAppStartup({
       loadRuntime: async diagnosticContext => {
-        const { initializePolicyBrowserRuntime } = await import("../iroh")
-        await diagnoseStartupStep("policy-wasm", initializePolicyBrowserRuntime, {}, diagnosticContext)
-        if (navigator.onLine) void import("../sync/identityWorkspaceRouteWorkerClient")
+        await Promise.all([
+          diagnoseStartupStep("automerge-wasm", initializeAutomerge, {}, diagnosticContext),
+          diagnoseStartupStep("policy-wasm", async () => (await import("../iroh")).initializePolicyBrowserRuntime(), {}, diagnosticContext),
+        ])
+        if (navigator.onLine) void import("./identity/identityWorkspaceRouteRecovery")
           .then(({ warmIdentityWorkspaceRoutes }) => warmIdentityWorkspaceRoutes()).catch(() => {})
         // Permission requests await the worker themselves. Saved content can
         // paint while its runtime starts.
         if (navigator.onLine) void diagnoseStartupStep("admission-worker-init", prepareAdmission, {}, diagnosticContext).catch(() => {})
         else void prepareAdmission().catch(() => {})
       },
-      prepareLocalState: diagnosticContext => prepareLocalState(undefined, diagnosticContext),
-      openPairing: () => core.sync.joinFromLocation(window.location.href),
+      prepareLocalState,
+      openPairing: async () => {
+        // Only a pairing fragment can reopen a saved invitation before hydration.
+        if (window.location.hash) await refreshAvailableWorkspaces()
+        return core.sync.joinFromLocation(window.location.href)
+      },
       hydrate: diagnosticContext => hydratePreparedState(undefined, diagnosticContext),
       setupLocalBoard: async () => {
         await board.setupBoardDrag()
         void registerWebMcpForApp(core, actions)
       },
       startSync: async () => {
-        await core.sync.startDurableMesh()
+        await core.sync.startWorkspaceConnection()
       },
     })
     if (startup.status === "fatal") {
@@ -139,7 +142,6 @@ function useAppLifecycle(core: ReturnType<typeof useAppCore>, board: ReturnType<
   watchVisibleColumns(core, board)
   onBeforeUnmount(() => {
     unmounted = true
-    stopAdmissionPriority?.()
     releaseDocumentWorker?.()
     void core.sync.shutdown()
     board.destroyBoardDrag()

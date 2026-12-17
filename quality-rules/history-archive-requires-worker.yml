@@ -5,14 +5,18 @@ message: Run synchronous history archive preparation and writing in the history 
 ignores:
   - '**/vendor/**'
   - '**/*.test.ts'
-  - '**/src/sync/peerHistoryArchiveWorker.ts'
+  - '**/src/recovery/peerHistoryArchiveOperation.ts'
 utils:
   archive-method:
-    regex: '^(?:\x27|")?(prepareWorkspaceHistory(FromBasis)?|captureOriginals|writePeerHistoryProposal(FromParent)?)(?:\x27|")?$'
+    regex: '^(?:\x27|")?(prepareWorkspaceArchive|prepareWorkspaceHistory(FromBasis)?|captureOriginals|writePeerHistoryProposal(FromParent)?)(?:\x27|")?$'
 rule:
   all:
     - matches: archive-method
     - any:
+        - kind: identifier
+          inside:
+            kind: call_expression
+            field: function
         - kind: property_identifier
           inside:
             kind: member_expression

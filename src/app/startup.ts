@@ -1,4 +1,4 @@
-import { diagnoseStartupOperation } from "../sync/startupDiagnostics"
+import { diagnoseStartupOperation } from "../diagnostics/startupDiagnostics"
 import type { Context } from "@opentelemetry/api"
 
 export type AppStartupStage = "runtime" | "storage" | "local-ui"

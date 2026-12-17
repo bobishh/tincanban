@@ -1,21 +1,16 @@
 import { installPairingCodec } from "@meta-uber/mesh-pairing"
-import { installMeshRustRuntime, meshRustRuntime } from "@meta-uber/mesh-replication/runtime"
-import type { GossipStateMachine } from "@meta-uber/mesh-replication"
+import { installMeshRustRuntime } from "@meta-uber/mesh-replication/runtime"
 import type { IrohConnection } from "@meta-uber/mesh-transport"
 import { z } from "zod"
+import { compileWorkspaceModule, workspaceWasm } from "./runtime/workspaceWorkers"
+import policyUrl from "./vendor/browser-policy/tincanban_browser_policy_bg.wasm?url"
 import policyInit, {
   WasmAutomergeSyncEngine,
   WasmAutomergeDeviceSyncFlow,
   WasmMeshBatchDeliveryFlow,
   WasmDeviceRouteCatalog,
-  WasmMeshRuntimeState,
-  WasmGossipLifecycleState,
+  WasmRelayDialPolicy,
   WasmMeshLifecycleState,
-  WasmMeshSessionLifecycle,
-  WasmLiveWorkspaceSession,
-  WasmMeshScopeRuntime,
-  WasmMeshHandshakeFlow,
-  WasmMeshAuthenticatedSessions,
   WasmPairingCodec,
   WasmIngressBudgetProfile,
   WasmWorkspaceJoinHandshake,
@@ -24,13 +19,6 @@ import policyInit, {
 } from "./vendor/browser-policy/tincanban_browser_policy.js"
 export { WasmPairingCodec, WasmWorkspaceJoinHandshake, WasmWorkspaceJoinHandoff }
 export { WasmIngressBudgetProfile }
-
-export const CAUSAL_WRITE_ADMISSION_CAPABILITY = "causal-write-admission-v1"
-export function assertRequiredMeshCapabilities(capabilities: unknown): asserts capabilities is string[] {
-  meshRustRuntime().state.validateMeshCapabilities(capabilities)
-  if (!Array.isArray(capabilities) || !capabilities.includes(CAUSAL_WRITE_ADMISSION_CAPABILITY))
-    throw new Error("Peer needs causal write admission support. Upgrade the peer and reconnect.")
-}
 
 let pairingCodecInstalled = false
 let rustRuntimeInstalled = false
@@ -50,7 +38,6 @@ const automergeDeviceSyncRequestSchema = z.object({
 
 export type IrohNode = {
   endpointId: string
-  createGossipEngine: () => GossipStateMachine
   dial: (remoteEndpoint: string) => Promise<IrohConnection>
   dialWebRtc: (remoteEndpoint: string) => Promise<IrohConnection>
   dialRelay: (remoteEndpoint: string) => Promise<IrohConnection>
@@ -69,7 +56,8 @@ function irohArtifactAvailable(): boolean {
 
 async function installPolicyBrowserRuntime(): Promise<void> {
   if (!irohArtifactAvailable()) throw new Error("WebAssembly unavailable in this browser")
-  await policyInit()
+  if (typeof window !== "undefined") workspaceWasm.policy ??= await compileWorkspaceModule(policyUrl)
+  await policyInit(workspaceWasm.policy && { module_or_path: workspaceWasm.policy })
   ingressBudgetProfile ??= new WasmIngressBudgetProfile()
   if (!rustRuntimeInstalled) {
     installMeshRustRuntime({
@@ -87,14 +75,8 @@ async function installPolicyBrowserRuntime(): Promise<void> {
         WasmAutomergeDeviceSyncFlow.encodeResponse(batchId, ack, frame),
       createBatchDeliveryFlow: (targetDeviceId, routeInstanceIds, fallbackDelayMs, retryDelaysMs) =>
         new WasmMeshBatchDeliveryFlow(targetDeviceId, routeInstanceIds, fallbackDelayMs, retryDelaysMs),
-      createMeshRuntimeState: () => new WasmMeshRuntimeState(),
-      createGossipLifecycleState: topicPrefix => new WasmGossipLifecycleState(topicPrefix),
+      createRelayDialPolicy: () => new WasmRelayDialPolicy(),
       createMeshLifecycleState: () => new WasmMeshLifecycleState(),
-      createMeshSessionLifecycleState: stableAfterMs => new WasmMeshSessionLifecycle(stableAfterMs),
-      createLiveWorkspaceSession: (workspaceId, secret) => new WasmLiveWorkspaceSession(workspaceId, secret),
-      createMeshScopeRuntime: (workspaceId, secret) => new WasmMeshScopeRuntime(workspaceId, secret),
-      createMeshHandshakeFlow: direction => new WasmMeshHandshakeFlow(direction),
-      createMeshAuthenticatedSessions: () => new WasmMeshAuthenticatedSessions(),
     })
     rustRuntimeInstalled = true
   }

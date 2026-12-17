@@ -139,19 +139,6 @@ describe("Iroh persistent node secret support", () => {
 })
 
 describe("Iroh gossip and blobs support in match", () => {
-  it("Given the production browser node, when tincanban starts gossip, then it creates the Rust gossip engine", async () => {
-    const secret = new Uint8Array(32)
-    secret.fill(9)
-    const node = await startIrohBrowserNode(secret)
-    try {
-      const engine = node.createGossipEngine()
-      const joined = engine.joinTopic("production-workspace", [])
-      expect(joined.topicId).toMatch(/^[0-9a-f]{64}$/)
-    } finally {
-      await node.close()
-    }
-  })
-
   it("Given the shared Rust core, when a pairing frame is decoded, then binary payload survives", () => {
     const codec = new WasmPairingCodec()
     const payload = new Uint8Array([0, 1, 255])
@@ -253,25 +240,22 @@ describe("policy initialization recovery", () => {
     const { meshRustRuntime } = await import("@meta-uber/mesh-replication/runtime")
     const installed = meshRustRuntime()
     const routes = installed.createDeviceRouteCatalog()
-    const mesh = installed.createMeshRuntimeState()
+    const dial = installed.createRelayDialPolicy()
     const lifecycle = installed.createMeshLifecycleState()
     try {
       expect(routes.routesFor("board", "remote")).toEqual([])
-      mesh.start()
-      const update = mesh.encodeWorkspaceUpdate("board", "nonce")
-      expect(mesh.isWorkspaceUpdate(update, "board")).toBe(true)
-      expect(mesh.isWorkspaceUpdate(update, "other-board")).toBe(false)
+      expect(dial.planDial("peer", false, 1_000).mode).toBe("direct")
       expect(lifecycle.beginStart()).toBe(true)
       expect(lifecycle.completeStart()).toBe(true)
       expect(lifecycle.stopped).toBe(false)
     } finally {
       routes.free?.()
-      mesh.free?.()
+      dial.free?.()
       lifecycle.free?.()
     }
     const codec = new runtime.WasmPairingCodec()
     const payload = new Uint8Array([3, 1, 4])
-    expect(codec.decode(codec.encode("mesh-handshake-request", "retry-secret", payload), "mesh-handshake-request", "retry-secret"))
+    expect(codec.decode(codec.encode("workspace-join-request", "retry-secret", payload), "workspace-join-request", "retry-secret"))
       .toEqual(payload)
   })
 })

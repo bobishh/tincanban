@@ -2,7 +2,7 @@ import { watch } from "vue"
 
 let detailChunksPromise: Promise<void> | null = null
 
-function preloadOfflineDetailChunks() {
+export function preloadOfflineDetailChunks() {
   if (typeof navigator === "undefined" || !navigator.onLine) return Promise.resolve()
   if (!detailChunksPromise) {
     detailChunksPromise = Promise.all([
@@ -15,11 +15,13 @@ function preloadOfflineDetailChunks() {
       import("../components/ItemFormDialog.vue"),
       import("../components/ItemDocuments.vue"),
       import("../attachmentBlobStore"),
-      import("../sync/localCommandSigning"),
-      import("../sync/workspaceSigning"),
+      import("../runtime/localCommandSigning"),
+      import("../recovery/pendingWorkspaceRecovery"),
+      import("../runtime/workspaceDocumentWorkerClient").then(module => module.warmWorkspaceDocumentWorker()),
+      import("./peer/workspaceSigning"),
       import("./narrativeEditor"),
       import("../components/ItemHistoryPanel.vue"),
-      import("../attachmentFileStream").then(module => module.preloadBlobStreamStorage()),
+      import("@meta-uber/mesh-blob/stream").then(module => module.preloadBlobStreamStorage()),
     ]).then(() => undefined).catch(error => {
       detailChunksPromise = null
       throw error

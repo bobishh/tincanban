@@ -155,7 +155,7 @@ coverage before confirming a compact basis. The Worker participates through the
 freeze/receive/activate protocol above; its restricted Automation grant cannot
 produce an Owner attestation. An encrypted locator directory supports cold readers
 without a sender-local flat locator list. Native/HTTP interoperability is exercised
-by [rustyManagement.native.test.ts](../../src/sync/rustyManagement.native.test.ts);
+by [rustyManagement.native.test.ts](../../src/app/rusty/rustyManagement.native.test.ts);
 browser acceptance covers lazy entity history, restoration through a fresh signed
 command, two archive generations and private offline recovery. Retained original
 classifications are evidence, never a serialized authorization flag.

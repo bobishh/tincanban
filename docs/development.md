@@ -6,8 +6,8 @@
 npm run verify:meta-mesh
 npm run quality
 npm run quality:replica
-npm run test:coverage -- --exclude src/sync/workspaceAdmissionScale.test.ts
-npm test -- src/sync/workspaceAdmissionScale.test.ts --maxWorkers=1
+npm run test:coverage
+sh scripts/check-sdk-core.sh
 npx playwright install chromium
 npm run test:e2e -- --project=core
 npm run test:e2e -- --project=quiet-peer-typing
@@ -15,7 +15,7 @@ npm run quality:size
 npm audit --audit-level=moderate
 ```
 
-Required CI runs Chromium on Ubuntu, with a 15-minute limit per job. WebKit
+Required browser CI runs Chromium on Ubuntu. WebKit
 projects remain available for explicit browser-specific checks and do not block
 ordinary releases.
 
@@ -47,12 +47,14 @@ Run `node scripts/check-ui-surfaces.mjs --list` to see the file and line for eac
 declaration.
 
 Run `sh scripts/check-sdk-core.sh` to generate fresh TLC graphs, compare
-saved-board access decisions with the Rust policy, and run every SDK Rust
-library test, including the large signed-history regression.
+saved-board access decisions with the Rust policy, and run the SDK core
+tests, including admission from 200,000 signed revisions.
 Run `npm run test:rusty-management` for native interoperability. Build the
 pinned Rusty binary, Tincanban's verifier with
 `cargo build --locked -p tincanban-authority --example history_archive_verify`,
-and the SDK's `verify_service_login` example first. Missing binaries fail setup.
+and the SDK's `verify_service_login` example first. The archive test starts
+workerd from the locked Automation installation. Use Node.js 24 and run
+`pnpm --dir workers/automation install --frozen-lockfile` before the suite.
 For Identity browser scenarios, set `IDENTITY_E2E_PROVIDER_DIR` to the isolated
 provider checkout and `IDENTITY_E2E_ORIGIN` to its loopback URL. Use the Identity
 Playwright configs and provider revision listed in Verify. The Automation jobs
@@ -89,19 +91,19 @@ the host and state contract.
 
 ## Run a Keeper
 
-Build the Keeper from the repository root with
-`cargo build --locked --manifest-path crates/tincanban-keeper/Cargo.toml`.
-With the resulting binary on `PATH`, open **Sync**, select **Add someone**, and
+Build the shared Keeper with Tincanban authority from the repository root with
+`cargo build --locked -p tincanban-authority --features keeper --example mesh_keeper`.
+With `target/debug/examples/mesh_keeper` on `PATH`, open **Sync**, select **Add someone**, and
 generate a link for one workspace.
 Start pairing on the Keeper machine and approve Visitor access in the browser.
 
 ```sh
-tincanban-keeper join "$INVITATION_URL" /path/to/replica
-tincanban-keeper run /path/to/replica
+mesh_keeper join "$INVITATION_URL" /path/to/replica
+mesh_keeper run /path/to/replica
 ```
 
 Pairing saves the Keeper's local keys and signed approval in the replica
 directory. The running Keeper fetches admitted changes over Iroh and stores its
 encrypted checkpoint there. Reuse the directory to restart. With the Keeper
-stopped, `tincanban-keeper inspect /path/to/replica` prints its saved board
+stopped, `mesh_keeper inspect /path/to/replica` prints its saved board
 projection.

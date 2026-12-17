@@ -6,7 +6,7 @@ import { automationEntityId, automationLifecycle } from "../domain/automationLif
 import { createApplicationBinding, type ApplicationBindingProof } from "../domain/applicationBinding"
 import type { ApplicationReviewOption, ApplicationReviewResponse } from "../domain/applicationReviewData"
 import { resolveLocalSigningContext } from "../domain/localSigningContext"
-import { localWorkspaceAdmissionAuthority, workspaceRole } from "../sync/changeAuthorization"
+import { localWorkspaceAdmissionAuthority, workspaceRole } from "../runtime/changeAuthorization"
 import { discoverApplicationReview, readApplicationReview, retryApplicationBinding, saveApplicationBinding } from "./applicationReviewClient"
 import { validateApplicationReviewSelection } from "./applicationReviewSelection"
 
@@ -147,7 +147,7 @@ async function reviewAuthorityRevision(state: { profile: LocalProfile; doc: Work
   review: ApplicationReviewResponse | null, selected: ApplicationReviewOption | undefined, definition: AutomationDefinition) {
   const { profile, doc, entity } = state
   if (await workspaceRole(doc, profile) !== "owner") throw new Error("Current owner-device authority is required")
-  const authority = await localWorkspaceAdmissionAuthority(doc, profile)
+  const authority = await localWorkspaceAdmissionAuthority(doc)
   if (review && (authority.authority.currentEpoch !== review.accessEpoch ||
     authority.authority.currentOwner.personId !== profile.identity.personId)) throw new Error("Workspace authority changed; reload application review")
   if (selected && review) await validateApplicationReviewSelection(review, selected, doc, definition)

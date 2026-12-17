@@ -6,7 +6,7 @@ import type { RustyResourcePrincipalGrant } from "@meta-uber/mesh-replication/ru
 type BoardStorageConnection = Omit<BlindReplicaConfig, "boardAccess" | "writeToken" | "cursor" | "lastUploaded" | "preferenceRevision">
 export type BoardStorageAuthorization = {
   kind: "workspace-rusty-access"
-  version: 1 | 2
+  version: 2
   ownerPersonId: string
   workspaceId: string
   connection: BoardStorageConnection
@@ -30,7 +30,6 @@ export type BoardStorageAccess = {
 /** Parse current access before the board authority verifies its signatures. */
 export function parseBoardStorageAccess(value: unknown): BoardStorageAccess {
   const access = parseStoredBoardStorageAccess(value)
-  if (access.authorization.payload.version !== 2) throw new Error("Unsupported participant storage access")
   return access
 }
 
@@ -42,7 +41,7 @@ export function parseStoredBoardStorageAccess(value: unknown): BoardStorageAcces
     throw new Error("Invalid board storage access")
   }
   assertAuthorization(access.authorization)
-  if (access.authorization.payload.version === 2 && !validPrincipalGrant(access.principalGrant)) {
+  if (!validPrincipalGrant(access.principalGrant)) {
     throw new Error("Rusty principal grant is required for participant storage")
   }
   return structuredClone(access)
@@ -71,9 +70,9 @@ function validPrincipalPayload(payload: Record<string, unknown>): boolean {
 
 function assertAuthorization(authorization: BoardStorageAccess["authorization"]): void {
   const payload = authorization?.payload
-  const validVersion = payload?.version === 1 ? validHash(payload.writeTokenHash) : validParticipantAuthorization(payload)
+  const validVersion = validParticipantAuthorization(payload)
   if (typeof authorization?.signature !== "string" || typeof authorization.signerKeyId !== "string" ||
-    payload?.kind !== "workspace-rusty-access" || (payload.version !== 1 && payload.version !== 2) || typeof payload.ownerPersonId !== "string" ||
+    payload?.kind !== "workspace-rusty-access" || payload.version !== 2 || typeof payload.ownerPersonId !== "string" ||
     !payload.connection || typeof payload.connection !== "object" || !validVersion) {
     throw new Error("Invalid board storage access")
   }

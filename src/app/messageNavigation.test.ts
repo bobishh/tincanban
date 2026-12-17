@@ -3,7 +3,7 @@ import { effectScope, nextTick, ref, type EffectScope } from "vue"
 import { messageReferenceUrl } from "../chat/messageReference"
 const mocks = vi.hoisted(() => ({ scope: vi.fn(), blocked: vi.fn(), focus: vi.fn() }))
 vi.mock("../chat/service", () => ({ getChatScope: mocks.scope }))
-vi.mock("../sync/changeAuthorization", () => ({ workspaceWritesBlocked: mocks.blocked }))
+vi.mock("../runtime/changeAuthorization", () => ({ workspaceWritesBlocked: mocks.blocked }))
 vi.mock("../ui/windowManager", () => ({ focusSpatialWindow: mocks.focus }))
 import { createMessageNavigation, type Discussion } from "./messageNavigation"
 const originalWindow = globalThis.window

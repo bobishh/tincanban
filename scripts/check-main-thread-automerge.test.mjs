@@ -79,24 +79,28 @@ test("full causal evidence cannot be read from browser code through a storage he
     ["helper", "loadCausalEvidence"], ["coldSnapshot", "loadCausalBytes"], ["<module>", "materializeDeltaWorkspace"],
     ["<module>", "loadCausalEvidence"], ["<module>", "loadCausalBytes"],
   ]);
-  deepEqual(findWorkerBypasses("src/sync/workspaceDocumentWorker.ts", source), []);
+  deepEqual(findWorkerBypasses("src/runtime/workspaceDocumentWorker.ts", source), []);
 });
 
-test("background archive eligibility and pressure checks cannot import a browser-thread implementation", () => {
-  const source = `
-    async function check() {
-      if (typeof window === "undefined") {
-        const { checkStoredHistoryCheckpoint } = await import("./historyCheckpointVerification")
-        return checkStoredHistoryCheckpoint(request)
-      }
-      const { checkStoredHistoryPressure: run } = await import("./historyCheckpointVerification")
-      return run(request)
-    }
-  `;
-  deepEqual(findWorkerBypasses("src/sync/peerHistoryArchiveClient.ts", source).map(({ operation }) => operation), [
-    "checkStoredHistoryPressure", "workspace-document-worker-bypass",
+test("archive eligibility comes from the editor projection built in the document worker", () => {
+  const source = `import { createWorkspaceEditorSnapshot as project } from "../runtime/workspaceEditorUpdate"`;
+  deepEqual(findWorkerBypasses("src/app/rusty/useBlindReplication.ts", source).map(({ operation }) => operation), [
+    "createWorkspaceEditorSnapshot", "workspace-document-worker-bypass",
   ]);
-  deepEqual(findWorkerBypasses("src/sync/peerHistoryArchiveWorker.ts", source), []);
+  deepEqual(findWorkerBypasses("src/runtime/workspaceDocumentWorker.ts", source), []);
+  const capture = `import { readWorkspaceEngineArchiveSource } from "./runtime/workspaceEngineCheckpoint"`;
+  deepEqual(findWorkerBypasses("src/recovery/privateHistoryCompaction.ts", capture).map(({ operation }) => operation), [
+    "readWorkspaceEngineArchiveSource",
+  ]);
+  deepEqual(findWorkerBypasses("src/recovery/peerHistoryArchiveOperation.ts", capture), []);
+});
+
+test("engine worker may execute archive jobs while UI cannot import their implementation", () => {
+  const source = `const run = () => import("../recovery/peerHistoryArchiveOperation")`;
+  deepEqual(findWorkerBypasses("src/runtime/workspaceEngineWorker.ts", source), []);
+  deepEqual(findWorkerBypasses("src/app/archive.ts", source).map(({ operation }) => operation), [
+    "workspace-document-worker-bypass",
+  ]);
 });
 
 test("Rusty publication cannot build the history backup on the browser thread", () => {
@@ -127,7 +131,7 @@ test("preparing offline Rusty history cannot reopen the signed baseline from the
     const okay = () => retainHistoryForReplicaDisconnect(config, personId, guard)
   `;
   deepEqual(findWorkerBypasses("src/sync/newHelper.ts", source).map(({ operation }) => operation), ["readOfflineRustyHistory"]);
-  deepEqual(findWorkerBypasses("src/sync/peerHistoryArchiveWorker.ts", source), []);
+  deepEqual(findWorkerBypasses("src/recovery/peerHistoryArchiveOperation.ts", source), []);
 });
 
 test("locally archiving history keeps full archive persistence behind the worker", () => {
@@ -137,29 +141,7 @@ test("locally archiving history keeps full archive persistence behind the worker
     const okay = () => archivePeerHistoryInWorker(request, host)
   `;
   deepEqual(findWorkerBypasses("src/sync/newHelper.ts", source).map(({ operation }) => operation), ["retainLocalPeerHistoryArchive"]);
-  deepEqual(findWorkerBypasses("src/sync/peerHistoryArchiveWorker.ts", source), []);
-});
-
-test("preflight cannot instantiate its saved-board reader from a browser wrapper", () => {
-  const source = `
-    import type { IncomingWorkspacePreflight } from "./workspaceIncomingAdmission"
-    const check = () => import("./workspaceIncomingAdmission").then(({ checkStoredIncomingWorkspace: run }) => run(request))
-    const okay = () => preflightIncomingWorkspaceInWorker(id, bytes, authorization, profile)
-  `;
-  deepEqual(findWorkerBypasses("src/app/newHelper.ts", source).map(({ operation }) => operation), [
-    "workspace-document-worker-bypass", "checkStoredIncomingWorkspace",
-  ]);
-  deepEqual(findWorkerBypasses("src/sync/workspaceDocumentWorker.ts", source), []);
-});
-
-test("incoming writes cannot call the workspace commit implementation through a browser barrel", () => {
-  const source = `
-    export { commitStoredIncomingWorkspace as receive } from "./workspaceIncomingCommit"
-    const okay = () => commitIncomingWorkspaceInWorker(request, guard)
-  `;
-  deepEqual(findWorkerBypasses("src/app/newHelper.ts", source).map(({ operation }) => operation), [
-    "commitStoredIncomingWorkspace", "workspace-document-worker-bypass",
-  ]);
+  deepEqual(findWorkerBypasses("src/recovery/peerHistoryArchiveOperation.ts", source), []);
 });
 
 test("fallback local writes cannot prepare or commit full history through browser helpers", () => {
@@ -174,7 +156,7 @@ test("fallback local writes cannot prepare or commit full history through browse
   deepEqual(findWorkerBypasses("src/sync/newHelper.ts", source).map(({ operation }) => operation), [
     "prepareLocalSnapshot", "workspace-document-worker-bypass", "workspace-document-worker-bypass", "prepareLocalSnapshot",
   ]);
-  deepEqual(findWorkerBypasses("src/sync/workspaceDocumentWorker.ts", source), []);
+  deepEqual(findWorkerBypasses("src/runtime/workspaceDocumentWorker.ts", source), []);
 });
 
 test("delta recovery requires a worker even when called through an alias or storage adapter", () => {
@@ -215,19 +197,7 @@ test("archive reader stays in the archive worker through lazy imports and barrel
   deepEqual(findWorkerBypasses("src/app/newHelper.ts", source).map(({ operation }) => operation), [
     "workspace-document-worker-bypass", "workspace-document-worker-bypass", "createHistoryArchiveReader",
   ]);
-  deepEqual(findWorkerBypasses("src/sync/workspaceArchivedHistoryWorker.ts", source), []);
-});
-
-test("the browser may request a peer receive ticket but cannot verify or activate a Native basis locally", () => {
-  const source = `
-    export * from "./browserPeerHistoryBaselineReceive"
-    const bypass = () => import("./peerHistoryReceiveWorkerOperation").then(({ runPeerHistoryReceive }) => runPeerHistoryReceive(input))
-    import { receivePeerHistoryInWorker } from "./workspaceDocumentWorkerClient"
-  `;
-  deepEqual(findWorkerBypasses("src/app/newHelper.ts", source).map(({ operation }) => operation), [
-    "workspace-document-worker-bypass", "workspace-document-worker-bypass", "runPeerHistoryReceive",
-  ]);
-  deepEqual(findWorkerBypasses("src/sync/workspaceDocumentWorker.ts", source), []);
+  deepEqual(findWorkerBypasses("src/recovery/peerHistoryArchiveOperation.ts", source), []);
 });
 
 test("the browser may submit a local command through the client but cannot import the Native executor", () => {
@@ -245,7 +215,7 @@ test("the browser may submit a local command through the client but cannot impor
     "workspace-document-worker-bypass", "workspace-document-worker-bypass", "executeStoredWorkspaceCommand",
     "commitWorkspaceWrite", "workspace-document-worker-bypass",
   ]);
-  deepEqual(findWorkerBypasses("src/sync/workspaceDocumentWorker.ts", source), []);
+  deepEqual(findWorkerBypasses("src/runtime/workspaceDocumentWorker.ts", source), []);
 });
 
 test("cold browser reads cannot bypass the saved projection worker", () => {
@@ -277,12 +247,10 @@ test("full workspace proof preparation cannot execute in browser WASM", () => {
       const { authorizationExport: prepare } = runtime.state
       return prepare(bytes, proofs)
     }
-    const open = runtime.createMeshScopeRuntime
-    import { exportBackgroundWorkspaceProofs, createBackgroundMeshScope } from "./meshScopeClient"
-    if (typeof window === "undefined") runtime.createMeshScopeRuntime(workspaceId, secret)
+    import { exportWorkspaceProofs } from "./workspaceDocumentWorkerClient"
   `;
   deepEqual(findWorkerBypasses("src/sync/newHelper.ts", source).map(({ operation }) => operation), [
-    "authorizationExport", "createMeshScopeRuntime",
+    "authorizationExport",
   ]);
 });
 
@@ -300,13 +268,13 @@ test("enrollment may start its worker but cannot open Identity history inside th
 
 test("archive metadata and publication ancestry cannot read the full saved history through a browser adapter", () => {
   const source = `
-    export { readWorkspaceBasisSnapshot as archiveRow } from "./storageJournal"
-    const bypass = storage => storage.readWorkspaceBasisSnapshot(id)
+    export { readWorkspaceEngineArchiveSource as archiveRow } from "./workspaceEngineHistory"
+    const bypass = storage => storage.readWorkspaceEngineArchiveSource(id)
     import { includesWorkspaceHeads as ancestry, workspaceSourceCovers } from "./storageCatalog"
-    if (typeof window === "undefined") storage.readWorkspaceBasisSnapshot(id)
+    if (typeof window === "undefined") storage.readWorkspaceEngineArchiveSource(id)
   `;
   deepEqual(findWorkerBypasses("src/app/newHelper.ts", source).map(({ operation }) => operation), [
-    "readWorkspaceBasisSnapshot", "readWorkspaceBasisSnapshot", "includesWorkspaceHeads",
+    "readWorkspaceEngineArchiveSource", "readWorkspaceEngineArchiveSource", "includesWorkspaceHeads",
   ]);
 });
 
@@ -377,7 +345,8 @@ test("the bundle, recovery and causal source implementations cannot be imported 
   const browser = findWorkerBypasses("src/app/newHelper.ts", `
     import type { WorkspaceExportSummary } from "../domain/workspaceBundle"
     import * as bundles from "../domain/workspaceBundle"
-    const zip = () => import("../sync/workspaceBundleWorkerOperations")
+    const zip = () => import("../recovery/workspaceBundle")
+    const retained = () => import("../recovery/retainedWorkspaceExport")
     const recover = () => import("../sync/workspaceRecoveryWorkerOperations")
     const ownerPlan = () => import("../sync/workspaceIdentityBoardPlan")
     const rawSource = () => import("../sync/workspaceCausalSource")
@@ -385,11 +354,22 @@ test("the bundle, recovery and causal source implementations cannot be imported 
     import { createHistoryRecoveryFileWriter as createWriter } from "../sync/historyRecoveryFile"
     const send = () => import("../sync/workspaceDocumentWorkerClient")
   `);
-  const worker = findWorkerBypasses("src/sync/workspaceBundleWorkerOperations.ts", `
+  const worker = findWorkerBypasses("src/recovery/workspaceBundle.ts", `
     import { buildWorkspaceBundle } from "../domain/workspaceBundle"
   `);
   deepEqual(browser.map(({ operation }) => operation), ["workspace-document-worker-bypass",
     "workspace-document-worker-bypass", "workspace-document-worker-bypass", "workspace-document-worker-bypass",
+    "workspace-document-worker-bypass",
     "workspace-document-worker-bypass", "exportHistoryRecoveryArchive", "createHistoryRecoveryFileWriter"]);
   deepEqual(worker, []);
+});
+
+test("the WASM asset URL is data while an escaped Automerge default import still exposes the backend", () => {
+  const found = findBulkAutomergeOperations("src/loader.ts", `
+    import url from "@automerge/automerge/automerge.wasm?url"
+    import api from "@automerge/automerge/slim"
+    compile(url)
+    leak(api)
+  `);
+  deepEqual(found.map(({ operation }) => operation), ["namespace-escape"]);
 });

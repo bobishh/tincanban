@@ -40,7 +40,7 @@ test("Given a real no-store intake, when repeated error batches cross the keepal
     await page.goto(fixtureUrl)
     const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
     const result = await page.evaluate(async ({ origin, browserKey }) => {
-      const { BrowserOtelSdk } = await import("/src/sync/otelBrowserSdk.ts")
+      const { BrowserOtelSdk } = await import("/src/diagnostics/otelBrowserSdk.ts")
       let onIdle: (() => void) | undefined
       const sdk = new BrowserOtelSdk({ enabled: true, endpoint: origin, logsEndpoint: `${origin}/v1/logs`, tracesEndpoint: `${origin}/v1/traces`,
         project: "tincanban", browserKey, level: "all", sampleRate: 1 }, () => {
@@ -100,7 +100,7 @@ test("Given a burst of long sync failures, when diagnostics flush through a 64 K
   await page.evaluate(async () => {
     const { useTincanban } = await import("/src/state.ts")
     await useTincanban().whenReady()
-    const { record, retryTelemetry } = await import("/src/sync/telemetry.ts")
+    const { record, retryTelemetry } = await import("/src/diagnostics/telemetry.ts")
     for (let index = 0; index < 50; index++) {
       const error = new Error(`Connection failed ${index}`)
       error.stack = `Error: Connection failed ${index}\n${"at syntheticFrame (transport.ts:1:1)\n".repeat(470)}`
@@ -218,7 +218,7 @@ test("Given enabled OTel, when browser sends a Rusty HTTP request, then tracepar
   await page.goto("/")
   await send(page, "initialize-otel-before-http")
   await page.evaluate(async () => {
-    const { fetchBlind } = await import("/src/sync/rustyHttp.ts")
+    const { fetchBlind } = await import("/src/app/rusty/rustyHttp.ts")
     await fetchBlind("http://127.0.0.1:47839/health", { method: "GET" })
   })
   const healthRequest = requests.find(request => request.path === "/health")
@@ -259,27 +259,27 @@ test("Given an owner enrolls a device without debug flags, when that device retr
     await expect(join.getByText("Device enrolled", { exact: true })).toBeVisible({ timeout: 30000 })
     await expect(host.getByText("Device enrolled", { exact: true })).toBeVisible({ timeout: 30000 })
     await phone.evaluate(async () => {
-      const { fetchBlind, readBlindJson } = await import("/src/sync/rustyHttp.ts")
-      const { traceDiagnosticOperation } = await import("/src/sync/telemetry.ts")
+      const { fetchBlind, readBlindJson } = await import("/src/app/rusty/rustyHttp.ts")
+      const { traceDiagnosticOperation } = await import("/src/diagnostics/telemetry.ts")
       await traceDiagnosticOperation("rusty.retry", {}, async diagnosticContext => {
         try { await readBlindJson(await fetchBlind("https://rusty.trace.invalid/status", { diagnosticContext })) }
         catch { /* Expected unavailable-server state. */ }
       })
     })
     expect(requestTraceparent.split("-")[1]).toBe(traceId)
-    await phone.evaluate(async () => (await import("/src/sync/telemetry.ts")).retryTelemetry())
+    await phone.evaluate(async () => (await import("/src/diagnostics/telemetry.ts")).retryTelemetry())
     await expect.poll(() => exported.some(span => span.name === "enrollment.guest" && span.traceId === traceId), { timeout: 15000 }).toBe(true)
     await phone.reload()
     await expect(phone.getByRole("button", { name: "Open workspaces", exact: true })).toBeEnabled()
-    await phone.evaluate(async () => (await import("/src/sync/telemetry.ts")).retryTelemetry())
-    await page.evaluate(async () => (await import("/src/sync/telemetry.ts")).retryTelemetry())
+    await phone.evaluate(async () => (await import("/src/diagnostics/telemetry.ts")).retryTelemetry())
+    await page.evaluate(async () => (await import("/src/diagnostics/telemetry.ts")).retryTelemetry())
     await expect.poll(() => exported.some(span => span.name === "enrollment.host" && span.traceId === traceId), { timeout: 15000 }).toBe(true)
     await expect.poll(() => exported.some(span => span.name === "enrollment.guest" && span.traceId === traceId), { timeout: 15000 }).toBe(true)
     const guest = exported.find(span => span.name === "enrollment.guest" && span.traceId === traceId)!
     expect(guest.parentSpanId).toBe(carrier.split("-")[2])
-    await expect.poll(() => exported.some(parent => parent.name === "startup.history-reclassification" &&
+    await expect.poll(() => exported.some(parent => parent.name === "startup.initial-workspace-load" &&
       parent.traceId === traceId && parent.spanId && parent.parentSpanId && exported.some(child =>
-        child.name === "startup.reclassify-load-document" && child.traceId === traceId && child.parentSpanId === parent.spanId
+        child.name === "startup.initial-workspace-editor-projection-worker" && child.traceId === traceId && child.parentSpanId === parent.spanId
       )), { timeout: 15000 }).toBe(true)
     expect(exported.some(span => span.traceId === traceId && span.name === "HTTP_GET" &&
       span.attributes?.some(value => value.key === "http.response.status_code" && Number(value.value.intValue) === 503))).toBe(true)
@@ -311,9 +311,9 @@ for (const rejection of [401, 404]) test(`Given OTLP intake returns ${rejection}
   await chat.getByRole("button", { name: "Close", exact: true }).click()
   const dialog = await settings(page)
   await expect(dialog.getByRole("region", { name: "Diagnostic delivery", exact: true })).toHaveCount(0)
-  await page.evaluate(async () => (await import("/src/sync/telemetryConfig.ts")).setTelemetryEnabled(false))
+  await page.evaluate(async () => (await import("/src/diagnostics/telemetryConfig.ts")).setTelemetryEnabled(false))
   await page.reload()
-  expect(await page.evaluate(async () => (await import("/src/sync/telemetryConfig.ts")).telemetryConfig().enabled)).toBe(false)
+  expect(await page.evaluate(async () => (await import("/src/diagnostics/telemetryConfig.ts")).telemetryConfig().enabled)).toBe(false)
   await settings(page)
   await page.getByRole("dialog", { name: "Settings", exact: true }).getByRole("button", { name: "Dismiss" }).click()
   await send(page, "opt-out-survives-reload")
@@ -332,7 +332,7 @@ test("Given unavailable preference storage, when device opts out, then host pref
     }
   })
   const preference = await page.evaluate(async () => {
-    const { setTelemetryEnabled, telemetryConfig } = await import("/src/sync/telemetryConfig.ts")
+    const { setTelemetryEnabled, telemetryConfig } = await import("/src/diagnostics/telemetryConfig.ts")
     let error = ""
     try { setTelemetryEnabled(false) } catch (cause) { error = String(cause) }
     return { error, enabled: telemetryConfig().enabled }
@@ -354,7 +354,7 @@ test("Given ordinary app use, when a user opens the board, stays active and hits
   await expect(page.getByRole("button", { name: "Open workspaces", exact: true })).toBeEnabled()
   expect(analytics).toEqual([])
   await page.evaluate(async () => {
-    const { meshTrace } = await import("/src/sync/meshTrace.ts")
+    const { meshTrace } = await import("/src/diagnostics/meshTrace.ts")
     for (let i = 0; i < 20; i++) meshTrace("gossip.packet", { neighbors: 1 })
     window.dispatchEvent(new ErrorEvent("error", { error: new TypeError("analytics acceptance failure token=secret-token"), message: "analytics acceptance failure" }))
   })
