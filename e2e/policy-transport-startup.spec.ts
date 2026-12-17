@@ -1,9 +1,8 @@
-import { expect, test, type Page } from "./support/coverage"
+import { expect, test, type Page, type Request } from "./support/coverage"
+import { downloadsAutomerge, downloadsPolicy, withPendingPolicy } from "./support/workspaceWasm"
 
 const transportAsset = /\/meta_mesh_bg(?:-[\w-]+)?\.wasm(?:\?|$)/
-const policyAsset = /\/tincanban_browser_policy_bg(?:-[\w-]+)?\.wasm(?:\?|$)/
 const sdkPolicyAsset = /\/meta_mesh_policy_bg(?:-[\w-]+)?\.wasm(?:\?|$)/
-const automergeAsset = /\/automerge-[\w-]+\.wasm(?:\?|$)/
 
 async function createBoard(page: Page) {
   await page.getByRole("button", { name: "Open workspaces" }).click()
@@ -26,15 +25,15 @@ async function createItem(page: Page, title: string) {
 
 test("Given persisted authorized local data, when transport assets are unavailable, then the board opens and local edits survive reload without transport requests", async ({ page }) => {
   const transportRequests: string[] = []
-  const wasmRequests: string[] = []
+  const wasmRequests: Request[] = []
   page.on("request", request => {
     if (transportAsset.test(request.url())) transportRequests.push(request.url())
-    if (/\.wasm(?:\?|$)/.test(request.url())) wasmRequests.push(request.url())
+    if (/\.wasm(?:\?|$)/.test(request.url())) wasmRequests.push(request)
   })
   const expectOneDownloadPerModule = () => {
-    expect(wasmRequests.filter(url => policyAsset.test(url))).toHaveLength(1)
-    expect(wasmRequests.filter(url => automergeAsset.test(url))).toHaveLength(1)
-    expect(wasmRequests.some(url => sdkPolicyAsset.test(url))).toBe(false)
+    expect(wasmRequests.filter(downloadsPolicy)).toHaveLength(1)
+    expect(wasmRequests.filter(downloadsAutomerge)).toHaveLength(1)
+    expect(wasmRequests.some(request => sdkPolicyAsset.test(request.url()))).toBe(false)
     wasmRequests.length = 0
   }
   await page.route(transportAsset, route => route.abort("failed"))
@@ -76,17 +75,12 @@ test("Given unavailable transport, when invitation creation fails, then local ed
 })
 
 test("Given pending policy WASM, when Automerge loads in parallel, then local access stays blocked on policy failure", async ({ page }) => {
-  const automerge = page.waitForRequest(automergeAsset)
-  let release!: () => void
-  const pending = new Promise<void>(resolve => { release = resolve })
-  await page.route(policyAsset, async route => {
-    await pending
-    await route.abort("failed")
-  })
-  await page.goto("/", { waitUntil: "domcontentloaded" })
-  await automerge
-  await expect(page.getByRole("button", { name: /Add item to/ })).toHaveCount(0)
-  release()
+  await withPendingPolicy(page, () => Promise.all([
+    page.waitForRequest(downloadsAutomerge),
+    page.goto("/", { waitUntil: "domcontentloaded" }),
+  ]), async () => {
+    await expect(page.getByRole("button", { name: /Add item to/ })).toHaveCount(0)
+  }, "abort")
   await expect(page.getByRole("alert")).toContainText("Could not load tincanban’s local runtime.")
   await expect(page.getByRole("button", { name: /Add item to/ })).toHaveCount(0)
 })

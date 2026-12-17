@@ -1,4 +1,5 @@
 import { expect, test } from "./support/coverage"
+import { withPendingPolicy } from "./support/workspaceWasm"
 import { ensureJobSearchWorkspace } from "./support/workspaces"
 import { openSettingsFromSync } from "./support/settingsNavigation"
 
@@ -17,26 +18,16 @@ async function addLead(page: import("@playwright/test").Page, input: { company: 
 
 for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) test(`Given local runtime is still loading at ${viewport.width}px, when tincanban opens, then the startup cover stays visible until cards arrive`, async ({ page }) => {
   await page.setViewportSize(viewport)
-  await page.addInitScript(() => {
-    const instantiateStreaming = WebAssembly.instantiateStreaming.bind(WebAssembly)
-    const released = new Promise<void>(resolve => {
-      window.addEventListener("match:release-automerge", () => resolve(), { once: true })
-    })
-    WebAssembly.instantiateStreaming = async (source, imports) => {
-      await released
-      return instantiateStreaming(source, imports)
-    }
-  })
-  await page.goto("/", { waitUntil: "domcontentloaded" })
   const status = page.getByRole("status", { name: "Board status" })
-  await expect(status).toBeVisible()
-  await expect(status).toContainText("Starting local checks")
-  await expect(page.locator(".topbar")).toBeHidden()
-  await expect(page.locator(".topbar")).toHaveAttribute("inert", "")
-  await expect(page.locator(".boot-placeholder")).toHaveCount(0)
-  await expect(status).toHaveClass(/startup-screen/)
-  expect((await status.boundingBox())!.height).toBeGreaterThan(64)
-  await page.evaluate(() => window.dispatchEvent(new Event("match:release-automerge")))
+  await withPendingPolicy(page, () => page.goto("/", { waitUntil: "domcontentloaded" }), async () => {
+    await expect(status).toBeVisible()
+    await expect(status).toContainText("Starting local checks")
+    await expect(page.locator(".topbar")).toBeHidden()
+    await expect(page.locator(".topbar")).toHaveAttribute("inert", "")
+    await expect(page.locator(".boot-placeholder")).toHaveCount(0)
+    await expect(status).toHaveClass(/startup-screen/)
+    expect((await status.boundingBox())!.height).toBeGreaterThan(64)
+  })
   await expect(page.getByRole("region", { name: "Untitled" })).toBeVisible()
   await expect(status).toHaveCount(0)
 })

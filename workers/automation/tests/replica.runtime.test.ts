@@ -2110,6 +2110,56 @@ async function pendingManagementFixture() {
   return { data, inspector, owner, pending, before, inventory, download, upload, persist }
 }
 
+it("Given pending review, when a receipt or peer ack accompanies unchanged bytes, then reject before publishing a delivery", async () => {
+  const { packet, automation, persisted, owner } = await fixture();
+  const replica = await AutomationReplica.activate(packet, automation);
+  const storage = Reflect.apply(Reflect.get(replica, "workspaceCheckpointStore"), replica, [async () => {}, true]);
+  const { revision, bytes } = await storage.read();
+  const object = await ownerMirrorObject(owner, packet, packet.initial);
+  const requestId = await blindObjectId(object);
+  const receipt = { object, requestId, receipt: await signedReceipt(packet.blind, object, requestId), coveredHashes: [] };
+  const ack = { device: owner.device.deviceId, endpoint: "peer", frameId: "frame", coveredHashes: [] };
+  const before = replica.serialize();
+  persisted.length = 0;
+  await expect(storage.compareAndSet(revision, bytes, undefined, true, receipt)).rejects.toThrow(/awaiting review/);
+  await expect(storage.compareAndSet(revision, bytes, undefined, true, undefined, ack)).rejects.toThrow(/awaiting review/);
+  expect(replica.serialize()).toBe(before);
+  expect(persisted).toHaveLength(0);
+});
+
+it("Given a Rusty child before its parent, when sync retries, then admit both only after the parent arrives", async () => {
+  const { packet, automation, persisted } = await fixture();
+  const objects: BlindObject[] = [];
+  const writer = await AutomationReplica.activate({ ...packet, transport: withFixtureFetch({
+    ...capturedRuntimeTransport(),
+    upload: async (access, object, id) => { objects.push(object); return signedReceipt(access, object, id); },
+  }) }, automation);
+  for (const company of ["Parent", "Child"]) {
+    await writer.createLead(company, { company, role: "Engineer" }, {});
+    await writer.sync();
+  }
+  expect(objects).toHaveLength(2);
+  const ids = await Promise.all(objects.reverse().map(object => blindObjectId(object)));
+  let visible = 0;
+  const reader = await AutomationReplica.activate({ ...packet, transport: withFixtureFetch({
+    inventory: async (_access, after) => after < visible
+      ? { objects: [{ objectId: ids[after]!, sequence: after + 1 }], cursor: after + 1, hasMore: after + 1 < visible }
+      : { objects: [], cursor: after, hasMore: false },
+    download: async (_access, id) => objects[ids.indexOf(id)]!,
+    upload: signedReceipt,
+  }) }, automation);
+  persisted.length = 0;
+  visible = 1;
+  await expect(reader.sync()).rejects.toThrow(/awaiting review/);
+  expect(reader.candidates()).toHaveLength(0);
+  expect(mirrorCursor(JSON.parse(reader.serialize()))).toBe(0);
+  visible = 2;
+  await reader.sync();
+  expect(reader.candidates().map(card => card.company).sort()).toEqual(["Child", "Parent"]);
+  expect(mirrorCursor(JSON.parse(reader.serialize()))).toBe(2);
+  expect(persisted.map(value => mirrorCursor(JSON.parse(value)))).not.toContain(1);
+});
+
 it("Given a saved upload fenced by a newer Rusty checkpoint, when sync retries, then it refreshes inventory before preparing a replacement", async () => {
   const data = await fixture();
   let checkpointAvailable = false;

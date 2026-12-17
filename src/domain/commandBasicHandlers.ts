@@ -122,9 +122,13 @@ function validateItemPatch(doc: Automerge.Doc<WorkspaceDocumentV2>, item: Item, 
 
 function patchItemInDraft(draft: WorkspaceDocumentV2, command: CommandByKind<"patchItem">, nowIso: string) {
   const item = draft.entities[command.entityId] as Item
-  if (command.title !== undefined) item.title = command.title.trim()
-  if (command.body !== undefined) item.body = command.body
-  Object.assign(item.values, command.values ?? {})
+  const title = command.title?.trim()
+  if (title !== undefined && title !== item.title) item.title = title
+  // Assigning the same Automerge text replaces every character in the signed change.
+  if (command.body !== undefined && command.body !== item.body) item.body = command.body
+  for (const [id, value] of Object.entries(command.values ?? {})) {
+    if (item.values[id] !== value) item.values[id] = value
+  }
   if (command.foldNarrativeSources) for (const note of command.foldNarrativeSources.notes) {
     const target = draft.entities[note.id]
     if (target?.kind === "document") { target.archivedAt = nowIso; target.updatedAt = nowIso }

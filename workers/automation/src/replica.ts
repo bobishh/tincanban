@@ -252,6 +252,7 @@ type AppliedEvent = ({ kind: "task"; cardId: string; digest: string } | { kind: 
 type ActiveHistoryUsage = { baselineId: string | null; admittedChanges: number; encodedBytes: number };
 const activeHistoryChangeLimit = 512;
 const activeHistoryByteLimit = 4 * 1024 * 1024;
+const pendingReviewMessage = "Automation workspace contains changes awaiting review";
 function historyBudgetExceeded(usage: ActiveHistoryUsage): boolean {
   return usage.admittedChanges >= activeHistoryChangeLimit || usage.encodedBytes >= activeHistoryByteLimit;
 }
@@ -1544,16 +1545,30 @@ export class AutomationReplica {
       canonicalizeJson(snapshot.departures) === canonicalizeJson(authority.departures);
   }
 
-  private workspaceCheckpointStore(guard: () => Promise<void>): WorkspaceCheckpointStore {
+  private workspaceCheckpointStore(guard: () => Promise<void>, mirror = false): WorkspaceCheckpointStore & { assertSettled(): void } {
     const config = this.workspaceCheckpoint?.configuration;
     if (!config) throw new AutomationAdmissionCheckpointUnavailable();
+    let staged: { base: string; revision: string; bytes: string; configuration: string } | undefined;
+    const current = () => {
+      if (staged && staged.base !== this.workspaceCheckpoint?.revision) throw new Error("Automation checkpoint changed during mirror sync");
+      return staged ?? this.workspaceCheckpoint;
+    };
     return {
       supportsAuthorityCommit: true,
-      read: async () => { await guard(); return this.workspaceCheckpoint; },
-      compareAndSet: async (revision, bytes, _projection, _reviewPending, receipt, peerAck, authorityCommit) => {
+      assertSettled() { if (staged) throw new Error(pendingReviewMessage); },
+      read: async () => { await guard(); return current(); },
+      compareAndSet: async (revision, bytes, _projection, reviewPending, receipt, peerAck, authorityCommit) => {
         await guard();
         const previous = this.workspaceCheckpoint;
-        if (!previous || previous.revision !== revision || previous.configuration !== config) return false;
+        if (!previous || current()?.revision !== revision || previous.configuration !== config) return false;
+        // Rusty can deliver a child before its parent. Keep the engine's partial
+        // checkpoint local to this pass until it admits the whole dependency chain.
+        if (reviewPending) {
+          if (!mirror || receipt || peerAck || authorityCommit) throw new Error(pendingReviewMessage);
+          staged = { base: previous.revision, revision: crypto.randomUUID(), configuration: config, bytes };
+          return true;
+        }
+        staged = undefined;
         if (previous.bytes === bytes && !receipt && !peerAck && !authorityCommit) return true;
         if (authorityCommit?.grantUpdate) throw new Error("Automation grant update requires explicit renewal");
         const projection = readWorkspaceProjection(config, bytes);
@@ -1608,7 +1623,7 @@ export class AutomationReplica {
     if (this.transport !== defaultTransport && !this.transport.fetch &&
       (this.transport.inventory !== defaultTransport.inventory || this.transport.upload !== defaultTransport.upload ||
        this.transport.download !== defaultTransport.download)) throw new Error("Custom Rusty transport requires a fetch adapter");
-    const storage = this.workspaceCheckpointStore(guard);
+    const storage = this.workspaceCheckpointStore(guard, !drain);
     const runtime = new BrowserWorkspaceRuntime({ workspace: this.workspaceId, config: null, initialSnapshot: null,
       policy: { evaluateWorkspace }, storage, blobs: new MeshBlobStore(new MemoryMeshStore()),
       rusty: { access: { ...this.storageConfig, client: "automation", clientBuild: undefined },
@@ -1624,6 +1639,7 @@ export class AutomationReplica {
     }
     const result = await runtime.syncMirror(send);
     await guard();
+    storage.assertSettled();
     this.assertCheckpointAdmitted();
     if (!result.checked || send && !result.complete) throw new Error("Automation workspace mirror has not completed");
     return runtime;
@@ -2023,7 +2039,7 @@ function readWorkspaceProjection(configuration: string, checkpoint: string) {
       '{"type":"inspectEditorEvidence","includeMetadata":true}', Date.now()));
   } catch { throw new AutomationAdmissionCheckpointUnavailable(); }
   if (result.rejection) throw new Error(result.rejection);
-  if (result.reviewPending) throw new Error("Automation workspace contains changes awaiting review");
+  if (result.reviewPending) throw new Error(pendingReviewMessage);
   if (result.departure?.state === "completed") throw new Error("Automation cannot initiate workspace departure");
   if (!result.editorDocument || !result.editorProofs || !result.authority) throw new Error("Automation checkpoint has no admitted projection");
   const usage = parseActiveHistoryUsage(result.historyPressure, result.historyPressure?.baselineId ?? null);

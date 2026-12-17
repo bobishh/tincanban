@@ -73,13 +73,14 @@ export function useAppMesh(context: MeshContext) {
   const { devicePresence, meshPresence, meshPresenceLabel, onlineWorkspaceDevices } = useMeshPresence(context)
   const participants = ref<WorkspaceParticipant[]>([])
   const admittedDevices = ref<Array<{ person: string; device: string }>>([])
+  const membersVisible = computed(() => sync.isOpen.value && sync.step.value === "members")
   let participantWorkspace = ""
   let participantRead = 0
   async function refreshParticipants() {
     const workspaceId = activeWorkspace.id
     const read = ++participantRead
     if (participantWorkspace !== workspaceId) { participants.value = []; admittedDevices.value = []; participantWorkspace = workspaceId }
-    if (!sync.isOpen.value) return
+    if (!membersVisible.value) return
     try {
       const { readWorkspaceParticipants } = await import("./peer/workspaceParticipants")
       const people = await readWorkspaceParticipants(workspaceId)
@@ -93,7 +94,7 @@ export function useAppMesh(context: MeshContext) {
       }
     } catch { /* Presence cannot confer membership when durable access is unavailable. */ }
   }
-  watch([() => activeWorkspace.id, sync.isOpen,
+  watch([() => activeWorkspace.id, membersVisible,
     () => sync.meshPeers.value.filter(peer => peer.workspaceId === activeWorkspace.id)
       .map(peer => `${peer.personId}:${peer.role}:${peer.revokedAt ?? ""}`).sort().join("|"),
     () => chat.members.value.map(person => person.personId).sort().join("|"), currentWorkspaceOwnerId, currentRole], () => { void refreshParticipants() }, { immediate: true })

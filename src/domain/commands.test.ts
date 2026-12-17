@@ -144,6 +144,26 @@ describe("Transaction wrapper, commands, and publication queue (Requirement 1.6)
     expect(patchedItem.lastActivityAt).toBeTruthy()
   })
 
+  it("renames a card from the full editor form without rewriting unchanged text or fields", async () => {
+    const queue = createCommandQueue(initialDoc, profile)
+    const parentId = Object.values(initialDoc.entities).find(e => hasEntityKind(e, "column") && e.title === "Lead")!.id
+    const role = Object.values(initialDoc.entities).find(e => hasEntityKind(e, "field") && e.title === "Role")!.id
+    const values = { [role]: "Existing role" }
+    const body = "Original description. ".repeat(512)
+    const created = await queue.transact({ kind: "createItem", parentId, title: "Original", body, values })
+    expect(created.ok).toBe(true)
+    if (!created.ok) return
+    const entityId = created.value.receipt.changedEntityIds[0]
+    const before = Automerge.getHeads(queue.getDocument())
+    const renamed = await queue.transact({ kind: "patchItem", entityId, title: "Changed", body, values,
+      foldNarrativeSources: { expectedBody: body, notes: [] } })
+    expect(renamed.ok).toBe(true)
+    expect(queue.getDocument().entities[entityId]).toMatchObject({ title: "Changed", body })
+    const doc = queue.getDocument()
+    const edits = Automerge.diff(doc, before, Automerge.getHeads(doc))
+    expect(edits.filter(({ path }) => path[2] === "body" || path[2] === "values")).toEqual([])
+  })
+
   it("binds editor grant provenance into the signed Automerge message", async () => {
     const column = Object.values(initialDoc.entities).find((entity) => hasEntityKind(entity, "column") && entity.title === "Lead")!
     const result = await executeCommand(initialDoc, { kind: "createItem", parentId: column.id, title: "Bound grant" }, profile,

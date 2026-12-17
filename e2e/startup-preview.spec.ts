@@ -1,4 +1,5 @@
 import { expect, test } from "./support/coverage"
+import { withPendingPolicy } from "./support/workspaceWasm"
 import { createJobSearchWorkspace } from "./support/workspaces"
 
 test("Given a saved board without pending recovery, when the recovery transfer module is unavailable, then the board opens for editing", async ({ page }) => {
@@ -93,9 +94,6 @@ for (const width of [390]) for (const fail of [false, true]) test(`Given a saved
     })
   })
   await page.addInitScript(({ fail }) => {
-    const instantiate = WebAssembly.instantiateStreaming.bind(WebAssembly)
-    const runtime = new Promise<void>(resolve => window.addEventListener("tincanban:finish-runtime", () => resolve(), { once: true }))
-    WebAssembly.instantiateStreaming = async (source, imports) => { await runtime; return instantiate(source, imports) }
     const OriginalWorker = Worker
     window.Worker = class extends OriginalWorker {
       constructor(url: string | URL, options?: WorkerOptions) {
@@ -112,20 +110,20 @@ for (const width of [390]) for (const fail of [false, true]) test(`Given a saved
       }
     }
   }, { fail })
-  await page.reload({ waitUntil: "domcontentloaded" })
   const card = page.locator('[data-item-id="saved-preview-card"]')
   const status = page.getByRole("status", { name: "Board status" })
-  await expect(page.locator(".boot-placeholder")).toHaveCount(0)
-  await expect(status).toContainText("Starting local checks")
-  await expect(status).toHaveClass(/startup-screen/)
-  await expect(page.locator(".toolbar")).not.toBeVisible()
-  await expect(card).not.toBeVisible()
-  const indicator = status.locator(".startup-status-mark")
-  await page.screenshot({ path: info.outputPath(`full-startup-${width}.png`) })
-  await page.emulateMedia({ reducedMotion: "reduce" })
-  expect(await indicator.evaluate(element => element.getAnimations({ subtree: true }).length)).toBe(0)
-  await page.emulateMedia({ reducedMotion: "no-preference" })
-  await page.evaluate(() => window.dispatchEvent(new Event("tincanban:finish-runtime")))
+  await withPendingPolicy(page, () => page.reload({ waitUntil: "domcontentloaded" }), async () => {
+    await expect(page.locator(".boot-placeholder")).toHaveCount(0)
+    await expect(status).toContainText("Starting local checks")
+    await expect(status).toHaveClass(/startup-screen/)
+    await expect(page.locator(".toolbar")).not.toBeVisible()
+    await expect(card).not.toBeVisible()
+    const indicator = status.locator(".startup-status-mark")
+    await page.screenshot({ path: info.outputPath(`full-startup-${width}.png`) })
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    expect(await indicator.evaluate(element => element.getAnimations({ subtree: true }).length)).toBe(0)
+    await page.emulateMedia({ reducedMotion: "no-preference" })
+  })
   await expect(card).toBeVisible()
   await expect(page.locator(".startup-screen")).toHaveCount(0)
   await expect(card).toContainText("Saved engineer")
