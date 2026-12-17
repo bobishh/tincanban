@@ -7,7 +7,7 @@ import { resolveLearnedIdentityAccess } from "../domain/identityAuthority"
 import { readStoredAttachmentRange, writeStoredAttachmentStream } from "../attachments"
 import { checkStorageFailureHook, defaultStorage } from "../storage"
 import { withWorkspaceMutation } from "../workspaceMutation"
-import { openWorkspaceJournal, readWorkspaceRevisionRecord, transactionDone, workspaceRevisionKey, type StoredWorkspaceRevision,
+import { openWorkspaceJournal, readWorkspaceAdmission, readWorkspaceRevisionRecord, transactionDone, workspaceRevisionKey, type StoredWorkspaceRevision,
   type WorkspaceEngineCheckpoint } from "../storageJournal"
 import { persistRuntimeCheckpoint } from "./workspaceCommit"
 import { refreshWorkspaceEngineAuthority } from "./workspaceEngineJournal"
@@ -18,6 +18,7 @@ import { ReplicaProgressConflictError } from "../app/rusty/replicationErrors"
 import { decodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
 import type { BlindReplicaConfig } from "../product-replica/config"
 import { authorityFromCredential, type WorkspaceMeshCredential } from "../app/peer/peerStore"
+import { peerAdmissionKey } from "../app/peer/workspacePeerAuthorityFence"
 import { canonicalAuthorityJson } from "./authorityFingerprint"
 
 const maxCheckpointCasRetries = 6
@@ -45,7 +46,8 @@ type RuntimePorts = Pick<BrowserWorkspaceOptions<WorkspaceDocumentV2>,
   accessEpoch?: number
 }
 
-type WritableRuntime = RuntimePorts & { readOnly?: false; genesisOwner: string; restore?: boolean; invitationAuthority?: InvitationAuthorityPlan; invitationRevision?: string | null }
+type WritableRuntime = RuntimePorts & { readOnly?: false; genesisOwner: string; restore?: boolean;
+  invitationAuthority?: InvitationAuthorityPlan; invitationRevision?: string | null; invitationAdmission?: string }
 type ReadOnlyMirror = RuntimePorts & { readOnly: true; mirror: NonNullable<RuntimePorts["mirror"]> }
 type RuntimeInput = WritableRuntime | ReadOnlyMirror
 
@@ -240,7 +242,7 @@ async function prepareCheckpoint(database: IDBDatabase, input: WritableRuntime, 
   if (first?.recoveryPending) throw new Error("Workspace recovery is pending")
   const checkpoint = first?.workspaceEngine
   const invitation = !invitationAccepted && input.invitationAuthority ? await invitationBinding(input) : undefined
-  if (invitation && matchesInvitation(input, first, invitation)) return first
+  if (invitation && await matchesInvitation(input, first, invitation)) return first
   if (!first || !checkpoint) return input.restore ? openEmptyCheckpoint(database, input, first?.revision, attempt, invitation) : first
   return refreshCheckpoint(database, input, first, checkpoint, attempt, invitationAccepted, invitation)
 }
@@ -412,14 +414,23 @@ async function applyGrantUpdate(input: WritableRuntime, credential: WorkspaceMes
 
 type InvitationBinding = Awaited<ReturnType<typeof invitationBinding>>
 
-function matchesInvitation(input: WritableRuntime, first: StoredWorkspaceRevision | undefined, binding: InvitationBinding) {
+async function invitationBasisCurrent(input: WritableRuntime, first: StoredWorkspaceRevision | undefined, binding: InvitationBinding) {
+  if ((first?.revision ?? null) === input.invitationRevision) return true
+  // Rusty can advance its cursor while an owner enrolls another device.
+  // Compare the admitted basis under the mutation lock, then CAS against the latest revision.
+  if (!first || !input.invitationAdmission || binding.grant) return false
+  const admission = await readWorkspaceAdmission(input.workspace)
+  return admission?.revision === first.revision && peerAdmissionKey(admission) === input.invitationAdmission
+}
+
+async function matchesInvitation(input: WritableRuntime, first: StoredWorkspaceRevision | undefined, binding: InvitationBinding) {
   const checkpoint = first?.workspaceEngine
-  const sameRevision = input.invitationRevision !== undefined && (first?.revision ?? null) === input.invitationRevision
-  if (checkpoint && checkpoint.authorityFingerprint === binding.verified.fingerprint && (checkpoint.invitationId === binding.id || sameRevision)) {
+  const current = await invitationBasisCurrent(input, first, binding)
+  if (checkpoint && checkpoint.authorityFingerprint === binding.verified.fingerprint && (checkpoint.invitationId === binding.id || current)) {
     const config = JSON.parse(checkpoint.configuration) as WorkspaceEngineConfiguration
     if (config.localPerson === input.profile.identity.personId && config.localDevice === input.profile.device.deviceId) return true
   }
-  if (!sameRevision) throw new Error("Workspace authority changed during invitation")
+  if (!current) throw new Error("Workspace authority changed during invitation")
   if (checkpoint) assertInvitationTransition(input, binding, checkpoint)
   return false
 }

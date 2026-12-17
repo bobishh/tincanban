@@ -12,7 +12,7 @@ import { authorityFromCredential, peerStore, type WorkspaceMeshCredential } from
 import { defaultProofStore } from "../domain/proofs"
 import { withWorkspaceMutation } from "../workspaceMutation"
 import { readWorkspaceAdmission, readWorkspaceRevisionRecord } from "../storageJournal"
-import { assertPeerAuthorityCurrent } from "../app/peer/workspacePeerAuthorityFence"
+import { assertPeerAuthorityCurrent, peerAdmissionKey } from "../app/peer/workspacePeerAuthorityFence"
 import { connectWorkspaceBlob, createWorkspacePeerBlobAccess } from "../app/peer/workspacePeerBlobAccess"
 import { localWorkspaceAdmissionAuthority } from "./changeAuthorization"
 import type { InvitationCommitPort } from "../app/peer/workspaceInvitationInstall"
@@ -37,18 +37,18 @@ export function invitationIssuerPeer(envelope: MeshWorkspaceEnvelope, invite: In
 /** Commit the signed engine authority before publishing its recoverable catalog projection. */
 export function createInvitationCommitPort(input: { profile: LocalProfile; envelopes: MeshWorkspaceEnvelope[];
   advertisements: WorkspaceMemberBundle[]; assertActive(): void }): InvitationCommitPort {
-  const bases = new Map<string, { revision: string | null; previousCredential: WorkspaceMeshCredential | null; previousAuthority: unknown | null; peers: unknown[] }>()
+  const bases = new Map<string, { revision: string | null; admission?: string; previousCredential: WorkspaceMeshCredential | null; previousAuthority: unknown | null }>()
   return {
     read: workspaceId => withWorkspaceMutation(workspaceId, async () => {
       input.assertActive()
-      const [revision, previousCredential, previousAuthority, peers] = await Promise.all([
-        defaultStorage.readWorkspaceRevision(workspaceId), peerStore.getWorkspaceCredential(workspaceId),
+      const [admission, previousCredential, previousAuthority, peers] = await Promise.all([
+        readWorkspaceAdmission(workspaceId), peerStore.getWorkspaceCredential(workspaceId),
         peerStore.getWorkspaceAuthority(workspaceId), peerStore.listPeers(workspaceId),
       ])
+      const revision = admission?.revision ?? await defaultStorage.readWorkspaceRevision(workspaceId) ?? null
       input.assertActive()
-      const basis = { revision: revision ?? null, previousCredential, previousAuthority, peers }
-      bases.set(workspaceId, structuredClone(basis))
-      return basis
+      bases.set(workspaceId, structuredClone({ revision, admission: peerAdmissionKey(admission), previousCredential, previousAuthority }))
+      return { revision, previousCredential, previousAuthority, peers }
     }),
     async commit(workspaceId, revision, plan) {
       input.assertActive()
@@ -62,7 +62,7 @@ export function createInvitationCommitPort(input: { profile: LocalProfile; envel
         ownerCertificates: credential.ownerCertificates as DeviceCertificate[] } : {}) }
       try {
         await openInvitationReplica({ envelope, profile: input.profile, peer, restore: true,
-          invitationAuthority: plan, invitationRevision: revision, assertActive: input.assertActive })
+          invitationAuthority: plan, invitationRevision: revision, invitationAdmission: basis.admission, assertActive: input.assertActive })
       } catch (error) {
         if (error instanceof Error && /authority changed during invitation/i.test(error.message)) return "stale"
         throw error
@@ -115,6 +115,7 @@ export async function openInvitationReplica(input: {
   restore?: boolean
   invitationAuthority?: InvitationAuthorityPlan
   invitationRevision?: string | null
+  invitationAdmission?: string
 }) {
   const { envelope, profile, peer, connect, withPeerConnection, onPeerAccessNotice, onPeerContact, onPeerOwnership, onPeerSuccession, onGrantUpdated, onSuccessionChanged, onError, assertActive, payload, restore, invitationAuthority, invitationRevision } = input
   const workspace = envelope.workspaceId
@@ -140,7 +141,7 @@ export async function openInvitationReplica(input: {
       if (effect.type === "departed") await input.onDeparted?.(workspace, peer)
       return undefined
     },
-    workspace, profile, restore, invitationAuthority, invitationRevision,
+    workspace, profile, restore, invitationAuthority, invitationRevision, invitationAdmission: input.invitationAdmission,
     genesisOwner: (credential as { genesisOwnerPersonId?: string } | undefined)?.genesisOwnerPersonId ?? envelope.ownerPersonId,
     accessEpoch: peer.grant?.payload.accessEpoch,
     archiveAuthority: invitationAuthority ? (credential as { scopeAuthoritySnapshot?: unknown }).scopeAuthoritySnapshot : envelope.scopeAuthoritySnapshot,

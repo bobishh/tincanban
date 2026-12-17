@@ -146,6 +146,39 @@ it("Given an approved guest invitation, when the application installs and retrie
   expect(await defaultStorage.readWorkspaceRevision(workspace)).toBe(revision)
 })
 
+it.each(["progress", "heads", "device", "review", "authority"])(
+  "Given approved owner enrollment, when %s changes before install, then allow only transport progress and retain the latest checkpoint", async change => {
+    const { createPeerAdvertisement } = await import("@meta-uber/mesh-workspace")
+    const { createInvitationCommitPort } = await import("../../runtime/workspaceInvitation")
+    const { prepareWorkspaceInvitation } = await import("./workspaceInvitationInstall")
+    const { persistRuntimeCheckpoint } = await import("../../runtime/workspaceCommit")
+    const profile = await bootstrapIdentity("Owner"), workspace = crypto.randomUUID()
+    const peer = await createPeerAdvertisement(profile, { workspaceId: workspace, endpoint: "owner", certificates: [profile.certificate] })
+    const envelope = { version: 1 as const, workspaceId: workspace, ownerPersonId: profile.identity.personId,
+      ownerPublicKey: profile.identity.publicKey, ownerCertificates: [profile.certificate], transportSecret: "secret", epoch: 1, peers: [peer] }
+    const port = createInvitationCommitPort({ profile, envelopes: [envelope], advertisements: [peer], assertActive() {} })
+    const prepare = () => prepareWorkspaceInvitation({ envelopes: [envelope], workspaceIds: [workspace], grants: [], profile,
+      port, now: Date.now(), assertActive() {} })
+    evalSpy.mockResolvedValue(JSON.stringify({ checkpoint: "initial", reviewPending: false, effects: [] }))
+    await (await prepare()).install()
+    const db = await openWorkspaceJournal()
+    const configuration = (await readWorkspaceEngineCheckpoint(workspace))!.configuration
+    const advance = async (bytes: string, next: boolean) => persistRuntimeCheckpoint(db, workspace,
+      (await defaultStorage.readWorkspaceRevision(workspace))!, {
+        kind: "advance", bytes, checkWrite() {}, reviewPending: next && change === "review",
+        configuration: next && change === "device" ? JSON.stringify({ ...JSON.parse(configuration), localDevice: "other" }) : configuration,
+        authorityFingerprint: next && change === "authority" ? "revoked" : undefined,
+        projection: { bytes: Uint8Array.of(7), heads: [next && change === "heads" ? "new" : "saved"],
+          state: { id: workspace, title: "Board", ownerPersonId: profile.identity.personId } },
+      }, () => {})
+    await advance("admitted", false)
+    const pending = await prepare()
+    await advance("latest", true)
+    if (change === "progress") await pending.install()
+    else await expect(pending.install()).rejects.toThrow(/authority changed/i)
+    expect((await readWorkspaceEngineCheckpoint(workspace))?.bytes).toBe("latest")
+  })
+
 it("Given an admitted owner and signed guest route, when recording the invitation and retrying, then the real SDK checkpoint retains one grant", async () => {
   const { planInvitationAuthority, createPeerAdvertisement, createWorkspaceGrant, workspacePeerCapabilities } = await import("@meta-uber/mesh-workspace")
   const { evaluateWorkspace } = await import("../../vendor/browser-policy/tincanban_browser_policy.js")

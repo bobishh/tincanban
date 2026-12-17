@@ -1,7 +1,7 @@
 import { BrowserWorkspaceRuntime, readWorkspacePeerOrPairing, type WorkspaceDepartureLookup } from "@meta-uber/mesh-workspace"
 import { meshNetworkConnection, meshNetworkIO } from "@meta-uber/mesh-transport"
 import { meshIngressBudgetProfile } from "../../iroh"
-import { assertPeerAuthorityCurrent } from "./workspacePeerAuthorityFence"
+import { readPeerDeliveryAuthority } from "./workspacePeerAuthorityFence"
 import type { SyncNode } from "./transport"
 import type { WorkspaceDocumentV2 } from "../../domain/model"
 import type { SyncConnection, DuplexStream } from "./transport"
@@ -33,7 +33,7 @@ export async function startWorkspacePeerListener(node: SyncNode,
             await BrowserWorkspaceRuntime.receiveRoutedPeer(connection, async workspace => {
               const runtime = runtimes.get(workspace)
               if (!runtime) return undefined
-              await assertPeerAuthorityCurrent(workspace)
+              await readPeerDeliveryAuthority(workspace)
               return runtime
             }, request, findDeparture)
           }

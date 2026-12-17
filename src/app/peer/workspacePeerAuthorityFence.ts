@@ -5,23 +5,40 @@ import { readWorkspaceAdmission, type StoredWorkspaceRevision } from "../../stor
 import { defaultStorage } from "../../storage"
 import { localWorkspaceAdmissionAuthority } from "../../runtime/changeAuthorization"
 
-type Admission = { revision: string; ownerPersonId: string; authorityFingerprint: string }
-type Ports = {
-  readAdmission(workspaceId: string): Promise<Admission | undefined>
-  readRevision(workspaceId: string): Promise<string | undefined>
+type AdmissionReader = {
+  readAdmission: typeof readWorkspaceAdmission
   readAuthority(workspace: { id: string; ownerPersonId: string }): Promise<{ fingerprint: string }>
 }
+type Ports = AdmissionReader & { readRevision(workspaceId: string): Promise<string | undefined> }
 const defaultPorts: Ports = { readAdmission: readWorkspaceAdmission, readRevision: id => defaultStorage.readWorkspaceRevision(id),
   readAuthority: localWorkspaceAdmissionAuthority }
 
-/** A peer operation may use catalog data only when it matches the admitted checkpoint. */
-export async function assertPeerAuthorityCurrent(workspaceId: string, ports: Ports = defaultPorts): Promise<void> {
+async function verifiedAdmission(workspaceId: string, ports: AdmissionReader) {
   const admission = await ports.readAdmission(workspaceId)
   if (!admission) throw new Error("Workspace access changed or is pending")
   const authority = await ports.readAuthority({ id: workspaceId, ownerPersonId: admission.ownerPersonId })
-  if (authority.fingerprint !== admission.authorityFingerprint || await ports.readRevision(workspaceId) !== admission.revision) {
+  if (authority.fingerprint !== admission.authorityFingerprint) throw new Error("Workspace authority changed during peer delivery")
+  return admission
+}
+
+/** Signing, revocation and outgoing operations require the exact checkpoint revision. */
+export async function assertPeerAuthorityCurrent(workspaceId: string, ports: Ports = defaultPorts): Promise<void> {
+  const admission = await verifiedAdmission(workspaceId, ports)
+  if (await ports.readRevision(workspaceId) !== admission.revision) throw new Error("Workspace authority changed during peer delivery")
+}
+
+export function peerAdmissionKey(admission: Awaited<ReturnType<typeof readWorkspaceAdmission>>) {
+  return admission && JSON.stringify([admission.ownerPersonId, admission.authorityFingerprint,
+    admission.admissionKey, admission.reviewEmpty, admission.heads])
+}
+
+/** Delivery progress can advance while routing a request. The SDK still verifies the sender on the current checkpoint. */
+export async function readPeerDeliveryAuthority(workspaceId: string, ports: AdmissionReader = defaultPorts): Promise<string> {
+  const key = peerAdmissionKey(await verifiedAdmission(workspaceId, ports))
+  if (!key || key !== peerAdmissionKey(await ports.readAdmission(workspaceId))) {
     throw new Error("Workspace authority changed during peer delivery")
   }
+  return key
 }
 
 /** Inspect one immutable SDK checkpoint while the caller owns the workspace mutation lock. */

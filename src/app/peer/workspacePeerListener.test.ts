@@ -11,7 +11,7 @@ vi.mock("@meta-uber/mesh-workspace", async importOriginal => ({
 vi.mock("@meta-uber/mesh-transport", () => ({ meshNetworkIO: async (connection: unknown) => connection,
   meshNetworkConnection: (connection: unknown) => connection }))
 vi.mock("../../iroh", () => ({ meshIngressBudgetProfile: () => ({}) }))
-vi.mock("./workspacePeerAuthorityFence", () => ({ assertPeerAuthorityCurrent: vi.fn(async () => {}) }))
+vi.mock("./workspacePeerAuthorityFence", () => ({ readPeerDeliveryAuthority: vi.fn(async () => {}) }))
 
 it("routes an authenticated connection to the registered workspace runtime and rejects an unknown workspace", async () => {
   const runtime = { workspace: "board" }
