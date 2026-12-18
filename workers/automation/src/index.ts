@@ -8,7 +8,7 @@ import { assertPublicHttpsUrl } from "./extraction";
 import { parseWebsiteSubmission, issueHumanChallenge, verifyHumanChallenge, type WebsiteSubmission } from "./intake";
 import { AutomationCoordinator, type EnqueueSuccess } from "./coordinator";
 import type { AutomationEvent } from "./pipeline";
-import { automationGrantExpiry, type AutomationActivationPacket } from "./replica";
+import { automationGrantExpiry, isJobIntake, type AutomationActivationPacket } from "./replica";
 import { handleOwnerApi } from "./ownerApi";
 import { handleApplicationReviewApi } from "./applicationReviewApi";
 import { handleAutomationInstanceApi } from "./automationInstanceApi";
@@ -319,7 +319,7 @@ function assertActivationMatchesIntegration(packet: AutomationActivationPacket, 
   const expectedFields = integration.scope.fieldIds;
   const actualFields = packet.bindings?.fieldIds;
   const optionalKeys = ["notes", "sourceText", "roleType", "seniority"] as const;
-  if (!packet.bindings || packet.bindings.boardId !== integration.scope.boardId ||
+  if (!packet.bindings || !isJobIntake(packet.bindings) || packet.bindings.boardId !== integration.scope.boardId ||
     packet.bindings.columns.lead !== integration.scope.columns.lead ||
     packet.bindings.columns.interview !== integration.scope.columns.interview ||
     packet.bindings.columns.rejected !== integration.scope.columns.rejected ||

@@ -1,10 +1,11 @@
+import { z } from "zod"
 import type { LocalProfile } from "@meta-uber/mesh-identity"
 import type { AutomationWorkspaceGrantIntent, ScopedAutomationGrant, WorkspaceRecordSigner } from "@meta-uber/mesh-workspace"
 
 export type AutomationGrantScope = {
   version: 1 | 2
   boardId: string
-  columns: { lead: string; applied?: string; interview: string; rejected: string }
+  columns: { lead: string; applied?: string; interview: string; rejected: string; inbox?: never }
   fieldIds: string[]
   expiresAt: number
 }
@@ -16,14 +17,26 @@ export type StandingAutomationGrantScope = AutomationBoardScope & {
     issuerKeyId: string
   }
 }
-export type AutomationMembershipScope = AutomationBoardScope & {
+const definitionId = /^[A-Za-z0-9_-]{1,128}$/u
+const identifier = z.string().max(256).refine(id => Boolean(id.trim()))
+export const privateTaskMembershipSchema = z.strictObject({
+  version: z.literal(1), boardId: identifier, columns: z.strictObject({ inbox: identifier }), fieldIds: z.tuple([]),
+  membership: z.strictObject({ version: z.literal(1), definitionId: z.string().regex(definitionId) }),
+})
+type PrivateTaskScope = z.infer<typeof privateTaskMembershipSchema> & {
+  columns: { lead?: never; applied?: never; interview?: never; rejected?: never }
+}
+export type AutomationMembershipScope = PrivateTaskScope | (AutomationBoardScope & {
   membership: { version: 1; definitionId: string }
+})
+
+export function isPrivateTaskScope(scope: AutomationBoardScope | PrivateTaskScope): scope is PrivateTaskScope {
+  return scope?.columns?.inbox !== undefined
 }
 export type StandingAutomationWorkspaceGrant = ScopedAutomationGrant<StandingAutomationGrantScope>
 export type AutomationMembershipGrant = ScopedAutomationGrant<AutomationMembershipScope>
 
 const boardScopeFields = ["version", "boardId", "columns", "fieldIds"]
-const definitionId = /^[A-Za-z0-9_-]{1,128}$/u
 
 /** Validate Tincanban's board and workflow scope before issuing a grant. */
 export function parseAutomationGrantScope(value: unknown, now = Date.now()): AutomationGrantScope {
@@ -48,7 +61,8 @@ export function parseStandingAutomationGrantScope(value: unknown): StandingAutom
 }
 
 export function parseAutomationMembershipScope(value: unknown): AutomationMembershipScope {
-  const scope = structuredClone(value) as AutomationMembershipScope
+  if (isPrivateTaskScope(value as AutomationMembershipScope)) return privateTaskMembershipSchema.parse(value)
+  const scope = structuredClone(value) as Exclude<AutomationMembershipScope, PrivateTaskScope>
   if (!exactKeys(scope, [...boardScopeFields, "membership"]) || !validBoardScope(scope) ||
       !exactKeys(scope.membership, ["version", "definitionId"]) || scope.membership.version !== 1 ||
       typeof scope.membership.definitionId !== "string" || !definitionId.test(scope.membership.definitionId)) {
@@ -59,7 +73,7 @@ export function parseAutomationMembershipScope(value: unknown): AutomationMember
 
 function validBoardScope(scope: AutomationBoardScope): boolean {
   return [1, 2].includes(scope.version) && typeof scope.boardId === "string" && Boolean(scope.boardId.trim()) &&
-    validColumns(scope.columns) && uniqueIds(scope.fieldIds, 128)
+    validJobColumns(scope.columns) && uniqueIds(scope.fieldIds, 128)
 }
 
 /** Issue one exact scoped grant, with optional application-owned live signing authorization. */
@@ -94,7 +108,7 @@ function uniqueIds(value: unknown, limit: number): value is string[] {
     new Set(value).size === value.length
 }
 
-function validColumns(value: AutomationGrantScope["columns"]): boolean {
+export function validJobColumns(value: Partial<AutomationGrantScope["columns"]>): value is AutomationGrantScope["columns"] {
   if (!exactKeys(value, ["lead", "interview", "rejected", ...(value?.applied === undefined ? [] : ["applied"])])) return false
   return uniqueIds([value.lead, value.interview, value.rejected, ...(value.applied === undefined ? [] : [value.applied])], 4)
 }

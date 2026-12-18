@@ -1,6 +1,7 @@
 import type { BlobDescriptor } from "@meta-uber/mesh-blob"
 import type { BrowserWorkspaceRuntime } from "@meta-uber/mesh-workspace"
 import type { WorkspaceDocumentV2 } from "../../domain/model"
+import { withWorkspaceMutation } from "../../workspaceMutation"
 import { assertPeerAuthorityCurrent } from "./workspacePeerAuthorityFence"
 import { meshTrace } from "../../diagnostics/meshTrace"
 import type { LocalProfile } from "../../domain/identity"
@@ -72,20 +73,8 @@ export function workspaceLiveOperations(runtimes: ReadonlyMap<string, BrowserWor
       await resumePendingWorkspaceAuthority(workspaceId, profile, assertActive)
       let departure = await runtime.departure()
       if (!departure) {
-        await guard(workspaceId)()
-        const { peerStore } = await import("./peerStore")
-        const { meshRecordSigning } = await import("./meshRecordSigning")
-        const { createWorkspaceDeparture } = await import("@meta-uber/mesh-workspace")
-        const { readStoredWorkspaceFiles } = await import("../../runtime/workspaceDocumentWorkerClient")
-        const { readWorkspaceAdmission } = await import("../../storageJournal")
-        const credential = await peerStore.getWorkspaceCredential(workspaceId)
-        const [files, admission] = await Promise.all([readStoredWorkspaceFiles(workspaceId), readWorkspaceAdmission(workspaceId)])
-        if (!credential || !files || !admission || files.heads.join() !== admission.heads.join()) throw new Error("Workspace departure frontier is unavailable")
-        const epoch = (credential.localGrant as { payload?: { accessEpoch?: number } } | undefined)?.payload?.accessEpoch ?? 1
-        const signing = await meshRecordSigning(profile, credential, { kind: "departure" }, peerStore)
-        const evidence = await createWorkspaceDeparture(profile, workspaceId, epoch, files.heads, [], signing)
-        await guard(workspaceId)()
-        await runtime.dispatch({ type: "beginDeparture", record: evidence.record, signer: evidence.authority, blobs: files.files }, { project: false })
+        const event = await prepareDeparture(workspaceId, profile, assertActive)
+        await runtime.dispatch(event, { project: false })
         departure = await runtime.departure()
       }
       if (!departure) throw new Error("Workspace departure was not retained")
@@ -181,6 +170,29 @@ async function ownershipTargets(runtime: Runtime, personId: string) {
   const keys = new Set(targets.map(target => target.member.publicKey))
   if (keys.size !== 1) throw new Error("The ownership recipient identity is ambiguous")
   return targets
+}
+
+async function prepareDeparture(workspaceId: string, profile: LocalProfile, assertActive: () => void) {
+  const { peerStore } = await import("./peerStore")
+  const { meshRecordSigning } = await import("./meshRecordSigning")
+  const { createWorkspaceDeparture } = await import("@meta-uber/mesh-workspace")
+  const { readStoredWorkspaceFiles } = await import("../../runtime/workspaceDocumentWorkerClient")
+  assertActive()
+  const files = await readStoredWorkspaceFiles(workspaceId)
+  if (!files) throw new Error("Workspace departure frontier is unavailable")
+  // Pin the exact signing revision while attachment ACKs advance the same checkpoint.
+  // File inspection and SDK dispatch run outside this non-reentrant lock.
+  return withWorkspaceMutation(workspaceId, async () => {
+    assertActive()
+    await assertPeerAuthorityCurrent(workspaceId, files.heads)
+    const credential = await peerStore.getWorkspaceCredential(workspaceId)
+    if (!credential) throw new Error("Workspace departure credential is unavailable")
+    const epoch = (credential.localGrant as { payload?: { accessEpoch?: number } } | undefined)?.payload?.accessEpoch ?? 1
+    const signing = await meshRecordSigning(profile, credential, { kind: "departure" }, peerStore)
+    const evidence = await createWorkspaceDeparture(profile, workspaceId, epoch, files.heads, [], signing)
+    assertActive()
+    return { type: "beginDeparture", record: evidence.record, signer: evidence.authority, blobs: files.files } as const
+  })
 }
 
 async function deliverDeparture(runtime: Runtime) {

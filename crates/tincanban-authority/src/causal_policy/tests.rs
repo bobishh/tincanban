@@ -327,14 +327,11 @@ fn legacy_applied_column_is_distinct_and_its_wire_shape_survives() {
     raw["columns"]["applied"] = serde_json::json!("applied");
     let scope: AutomationGrantScope = serde_json::from_value(raw.clone()).unwrap();
     assert_eq!(serde_json::to_value(&scope).unwrap(), raw);
-    assert_eq!(
-        BoardAutomationScope::read(&scope)
-            .unwrap()
-            .columns
-            .applied
-            .as_deref(),
-        Some("applied")
-    );
+    let AutomationColumns::Jobs(columns) = BoardAutomationScope::read(&scope).unwrap().columns
+    else {
+        panic!("Job scope expected");
+    };
+    assert_eq!(columns.applied.as_deref(), Some("applied"));
 
     for invalid in [serde_json::json!("lead"), serde_json::Value::Null] {
         raw["columns"]["applied"] = invalid;
@@ -367,6 +364,113 @@ fn board_only_automation_roots() -> (serde_json::Value, serde_json::Value) {
         "archivedAt":null
     });
     (before, after)
+}
+
+fn private_task_scope() -> AutomationGrantScope {
+    serde_json::from_value(serde_json::json!({
+        "version":1,"boardId":"board","columns":{"inbox":"lead"},"fieldIds":[],
+        "membership":{"version":1,"definitionId":"private-task"}
+    }))
+    .unwrap()
+}
+
+#[test]
+fn private_task_scope_requires_exact_membership_claims_and_cannot_publish() {
+    let scope = private_task_scope();
+    let raw = serde_json::to_value(&scope).unwrap();
+    assert!(BoardAutomationScope::read(&scope).is_ok());
+    assert!(
+        crate::public_projection::validate_automation_publication_scope(&scope, "board", 0)
+            .is_err()
+    );
+    for (field, invalid) in [
+        ("columns", serde_json::json!({"inbox":""})),
+        ("columns", serde_json::json!({"inbox":" "})),
+        ("boardId", serde_json::json!("x".repeat(257))),
+        (
+            "columns",
+            serde_json::json!({"inbox":"lead","lead":"lead","interview":"interview","rejected":"rejected"}),
+        ),
+        ("version", serde_json::json!(2)),
+        ("fieldIds", serde_json::json!(["source"])),
+        ("expiresAt", serde_json::json!(123)),
+        ("membership", serde_json::Value::Null),
+    ] {
+        let mut bad = raw.clone();
+        bad[field] = invalid;
+        assert!(
+            BoardAutomationScope::read(&serde_json::from_value(bad).unwrap()).is_err(),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn private_task_can_only_create_one_active_card_in_its_private_inbox() {
+    use serde_json::json;
+    let scope = BoardAutomationScope::read(&private_task_scope()).unwrap();
+    let (mut before, mut after) = board_only_automation_roots();
+    let task = &mut after["entities"]["new-card"];
+    task["values"] = json!({});
+    task["lifecycle"] = json!(r#"{"state":"active","changedAt":"now"}"#);
+    task["workflow"] = json!(r#"{"columnId":"lead","changedAt":"now"}"#);
+    let mut existing = task.clone();
+    existing["id"] = json!("existing");
+    before["entities"]["existing"] = existing.clone();
+    after["entities"]["existing"] = existing;
+    let check = |left: &serde_json::Value, right: &serde_json::Value| {
+        validate_automation_board_transition(left, right, &scope)
+    };
+    check(&before, &after).unwrap();
+    for (path, value) in [
+        ("/entities/new-card/placement/parentId", json!("other")),
+        ("/entities/new-card/values", json!({"source":"website"})),
+        ("/entities/new-card/archivedAt", json!("now")),
+        (
+            "/entities/new-card/lifecycle",
+            json!({"state":"archived","changedAt":"now"}),
+        ),
+        (
+            "/entities/new-card/workflow",
+            json!({"columnId":"other","changedAt":"now"}),
+        ),
+        ("/entities/existing/placement/rank", json!("9/1")),
+        ("/entities/existing/placement/parentId", json!("other")),
+        ("/entities/existing/body", json!("overwrite")),
+    ] {
+        let mut invalid = after.clone();
+        *invalid.pointer_mut(path).unwrap() = value;
+        assert!(check(&before, &invalid).is_err(), "{path}");
+    }
+    for (entity, field, value) in [
+        ("board", "publicationOrigin", json!("https://example.com")),
+        ("board", "archiveColumnId", json!("lead")),
+        ("lead", "archive", json!(true)),
+        ("lead", "archivedAt", json!("now")),
+        (
+            "lead",
+            "placement",
+            json!({"parentId":"other","rank":"0/1"}),
+        ),
+    ] {
+        let mut left = before.clone();
+        let mut right = after.clone();
+        left["entities"][entity][field] = value.clone();
+        right["entities"][entity][field] = value;
+        assert!(check(&left, &right).is_err(), "{entity}.{field}");
+    }
+    let mut two = after.clone();
+    two["entities"]["extra"] = after["entities"]["new-card"].clone();
+    two["entities"]["extra"]["id"] = json!("extra");
+    assert!(check(&before, &two).is_err());
+    let mut moved = before.clone();
+    moved["entities"]["existing"]["placement"]["parentId"] = json!("interview");
+    assert!(check(&before, &moved).is_err());
+    let mut source = after.clone();
+    source["entities"]["application-source:new"] = json!({"kind":"application_source"});
+    assert!(check(&before, &source).is_err());
+    after["chat"] = json!({"message":"unapproved"});
+    assert!(check(&before, &after).is_err());
 }
 
 #[test]

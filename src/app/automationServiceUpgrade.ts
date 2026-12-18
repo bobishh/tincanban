@@ -27,17 +27,19 @@ export async function readServiceUpgradeBoard(workspace: Workspace, target: Auto
   const { definition, grant } = parseAutomationApproval(entity.approval)
   const { id, scope, name, type, typeVersion, parameters } = definition.payload
   if (id !== target.definitionId || scope.workspaceId !== target.workspaceId ||
-      scope.boardId !== entity.placement.parentId || scope.boardId !== grant.payload.automation?.boardId ||
+      scope.boardId !== entity.placement.parentId || scope.boardId !== grant.payload.automation.boardId ||
       grant.payload.personId !== target.executorPersonId) {
     throw new Error("The board approval does not match this workflow’s current automation")
   }
   const configuration = { name, type, typeVersion, parameters }
-  return { profile, grant, configuration, boardId: scope.boardId, board: automationBoardDescription(doc, configuration) }
+  const { columns } = grant.payload.automation
+  const inboxColumnId = "inbox" in columns ? columns.inbox : undefined
+  return { profile, grant, configuration, boardId: scope.boardId, inboxColumnId, board: automationBoardDescription(doc, configuration, inboxColumnId) }
 }
 
 export async function prepareServiceAccessUpgrade(workspace: Workspace, target: AutomationInstanceReadInput,
   relay: AutomationInstanceRelay, expectedFingerprint: string, ensureCurrent: () => void) {
-  const { profile, grant, configuration, boardId, board } = await readServiceUpgradeBoard(workspace, target)
+  const { profile, grant, configuration, boardId, board, inboxColumnId } = await readServiceUpgradeBoard(workspace, target)
   if (board.fingerprint !== expectedFingerprint) throw new Error("Review the changed board permissions")
   const check = () => {
     ensureCurrent()
@@ -53,7 +55,7 @@ export async function prepareServiceAccessUpgrade(workspace: Workspace, target: 
   const { exportAutomationConnectionPacket } = await import("./automationActivation")
   check()
   const packet = await exportAutomationConnectionPacket(workspace, identity, target.workspaceId, board.fingerprint,
-    configuration, { grant, storage: description.storage })
+    configuration, { grant, storage: description.storage }, inboxColumnId)
   check()
   return { packet, identity }
 }

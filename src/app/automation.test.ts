@@ -356,3 +356,57 @@ it("Given owner authority changes while signer resolves, when approval resumes, 
   release()
   await expect(pending).rejects.toThrow(/stale|authority/i)
 })
+
+it("Given a private task inbox, when approving Factory, then sign only one active column on a compatible private board", async () => {
+  const owner = await bootstrapIdentity("Owner")
+  const doc = createWorkspaceDoc("factory-board", "Private", owner.identity.personId, "blank")
+  const board = Object.values(doc.entities).find(entity => entity.kind === "board")!
+  const [first, archived, archive] = Object.values(doc.entities).filter(entity => entity.kind === "column")
+  board.archiveColumnId = archive!.id
+  archived!.archivedAt = "2026-10-15T10:00:00.000Z"
+  const configuration = { name: "Factory", type: "private-task", typeVersion: 1, parameters: {} }
+  const { automationBoardDescription } = await import("./automation")
+  expect(automationBoardDescription(doc, configuration).inboxes).toMatchObject([{ id: first!.id, title: first!.title }])
+  resetIdentityStorageForTest()
+  const worker = await bootstrapIdentity("Automation")
+  const input = { profile: owner, doc, bytes: new Uint8Array([1]), membership: true, configuration, inboxColumnId: first!.id,
+    authorization: { version: 1 as const, records: [], authority: { currentOwner: { personId: owner.identity.personId }, currentEpoch: 1 } },
+    blind: { workspaceId: doc.id }, worker: { definitionId: "factory", origin: "https://automation.example.test",
+      personId: worker.identity.personId, identityPublicKey: worker.identity.publicKey, deviceId: worker.device.deviceId,
+      devicePublicKey: worker.device.publicKey, deviceCertificate: worker.certificate }, expiresAt: Date.now() + 60_000 }
+  const packet = await prepareAutomationActivation(input)
+  expect(packet.bindings).toEqual({ boardId: board.id, columns: { inbox: first!.id }, fieldIds: {} })
+  expect(packet.grant.payload.automation).toEqual({ version: 1, boardId: board.id, columns: { inbox: first!.id },
+    fieldIds: [], membership: { version: 1, definitionId: "factory" } })
+  expect(packet.definition.payload).toMatchObject({ ...configuration, permissions: ["workspace.read", "board.item.create"] })
+  expect(await verifyEnvelope(packet.definition, owner.device.publicKey)).toBe(true)
+  expect(await verifyEnvelope<typeof packet.grant.payload>(packet.grant, owner.device.publicKey)).toBe(true)
+  for (const inboxColumnId of [undefined, archived!.id, archive!.id, "different-board"]) {
+    await expect(prepareAutomationActivation({ ...input, inboxColumnId })).rejects.toThrow(/inbox/i)
+  }
+  await expect(prepareAutomationActivation({ ...input, membership: false })).rejects.toThrow(/membership/i)
+  board.cardPresentation = { titleFieldIds: ["company"] }
+  expect(() => automationBoardDescription(doc, configuration)).toThrow(/field/i)
+  delete board.cardPresentation
+  board.publicationOrigin = "https://public.example"
+  await expect(prepareAutomationActivation(input)).rejects.toThrow(/private/i)
+  const { registerConnectionServiceAccess } = await import("./automationActivation")
+  const { grant, definition } = packet
+  const id = `automation:${definition.payload.id}`
+  doc.entities[id] = { id, kind: "automation", title: definition.payload.name, definition: JSON.stringify(definition.payload),
+    approval: JSON.stringify({ definition, grant }), executor: { personId: input.worker.personId, origin: input.worker.origin },
+    controls: { [crypto.randomUUID()]: JSON.stringify({ state: "active", supersedes: [] }) },
+    placement: { parentId: board.id, rank: "0/1" }, archivedAt: null, createdAt: board.createdAt, updatedAt: board.updatedAt }
+  const workspace = { getCurrentProfile: () => owner, readWorkspaceDoc: async () => doc }
+  const role = vi.spyOn(await import("../runtime/changeAuthorization"), "workspaceRole").mockResolvedValue("owner")
+  const retry = () => registerConnectionServiceAccess(workspace, input.worker, { ...packet, blind: undefined,
+    mesh: { version: 1, routes: [{ relayUrl: "https://relay.example", peer: { advertisement: {} } }] } }, () => {})
+  try {
+    await expect(retry()).rejects.toThrow("Select an active private board")
+    delete board.publicationOrigin
+    board.archiveColumnId = first!.id
+    await expect(retry()).rejects.toThrow(/inbox/i)
+    board.archiveColumnId = archive!.id
+    await expect(retry()).resolves.toBeUndefined()
+  } finally { role.mockRestore() }
+})

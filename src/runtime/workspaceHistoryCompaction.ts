@@ -25,16 +25,16 @@ export async function compactWorkspaceHistory(input: { workspaceId: string; prof
   const retry = await resumeArchive(input, checkpoint, current.historyLineage?.at(-1))
   if (retry) return retry
   const { ownerPersonId, heads, binding } = await archiveAuthority(first, profile)
-  const authorityRevision = `${first.revision}:${binding.fingerprint}`
+  const authorityRevision = binding.fingerprint
   const certificates = [profile.certificate, ...await defaultProofStore.listCertificates()]
     .filter(certificate => certificate.payload.personId === profile.identity.personId)
   const signing = await resolveSigningContext({ profile, certificates, purpose: "workspace-history-baseline", domain: "MESH-HISTORY/1",
     binding: { workspaceId }, authorityRevision, current: async () => {
       ensureCurrent()
-      const currentRevision = await defaultStorage.readWorkspaceRevision(workspaceId)
+      await currentArchiveSource(first)
       const currentAuthority = await localWorkspaceAdmissionAuthority({ id: workspaceId, ownerPersonId })
       return { personId: profile.identity.personId, deviceId: profile.device.deviceId,
-        authorityRevision: `${currentRevision}:${currentAuthority.fingerprint}` }
+        authorityRevision: currentAuthority.fingerprint }
     } })
   const evidence = signingEvidence(signing)
   const { snapshot } = workspaceAuthoritySnapshot(workspaceId, binding.authority)
@@ -51,12 +51,11 @@ export async function compactWorkspaceHistory(input: { workspaceId: string; prof
   const route = publication ? await coveredRoute(publication, current, verified) : undefined
   const activated = await withWorkspaceMutation(workspaceId, async () => {
     ensureCurrent()
-    const latest = await defaultStorage.readWorkspaceRevision(workspaceId)
-    if (latest !== first.revision) throw new Error("Workspace changed during history archiving")
-    const evaluated = await evaluateWorkspaceCheckpointInWorker(checkpoint.configuration, null, checkpoint.bytes, { type: "activateLocalArchive", baseline: verified, route })
+    const latest = await currentArchiveSource(first)
+    const evaluated = await evaluateWorkspaceCheckpointInWorker(checkpoint.configuration, null, latest.workspaceEngine!.bytes, { type: "activateLocalArchive", baseline: verified, route })
     if (route && evaluated.mirror?.archiveRoute !== route) throw new Error("Covered archive mirror is unavailable")
     const { checkStorageFailureHook } = await import("../storage")
-    const committed = await persistRuntimeCheckpoint(await openWorkspaceJournal(), workspaceId, first.revision,
+    const committed = await persistRuntimeCheckpoint(await openWorkspaceJournal(), workspaceId, latest.revision,
       { kind: "advance", bytes: evaluated.checkpoint, configuration: checkpoint.configuration,
         projection: workspaceCheckpointProjection(evaluated), reviewPending: evaluated.reviewPending,
         checkWrite: () => { ensureCurrent(); checkStorageFailureHook() } }, ensureCurrent)
@@ -65,6 +64,23 @@ export async function compactWorkspaceHistory(input: { workspaceId: string; prof
   })
   if (publication) await publishCoveredArchive(workspaceId, profile, activated.baselineId, publication, ensureCurrent)
   return activated
+}
+
+// Mirror acknowledgements can advance the journal during remote coverage. Activate on
+// the latest checkpoint only while the signed document, credentials and review still match.
+async function currentArchiveSource(first: StoredWorkspaceRevision) {
+  if (await defaultStorage.readWorkspaceRevision(first.workspaceId) === first.revision) return first
+  const latest = await readWorkspaceRevisionRecord(first.workspaceId)
+  if (!latest?.workspaceEngine || latest.recoveryPending || latest.authorityIntent ||
+      latest.projectionOwner !== first.projectionOwner || latest.recoveryId !== first.recoveryId ||
+      latest.workspaceEngine.configuration !== first.workspaceEngine?.configuration ||
+      latest.workspaceEngine.authorityFingerprint !== first.workspaceEngine.authorityFingerprint ||
+      latest.workspaceEngine.reviewPending !== first.workspaceEngine.reviewPending ||
+      latest.workspaceEngine.invitationId !== first.workspaceEngine.invitationId ||
+      JSON.stringify(latest.editorHeads) !== JSON.stringify(first.editorHeads)) {
+    throw new Error("Workspace changed during history archiving")
+  }
+  return latest
 }
 
 async function archiveCheckpoint(checkpoint: WorkspaceEngineCheckpoint, publication: HistoryArchivePublication) {

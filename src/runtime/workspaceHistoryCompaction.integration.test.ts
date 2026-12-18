@@ -82,3 +82,32 @@ it("Given an admitted edit during archive preparation, when the checkpoint chang
     if (saved) Automerge.free(saved.doc)
   } finally { interleave.mockRestore() }
 }, 120_000)
+
+it.each(["cursor", "access", "review"])("Given a prepared archive, when %s advances before signing, then only transport progress can carry the proposal", async change => {
+  resetIdentityStorageForTest(); resetStateForTest()
+  await bootstrapIdentity("Archive owner"); await hydrate()
+  const app = useTincanban()
+  await app.createWorkspaceAsync("Archive in flight", "blank")
+  const workspaceId = app.activeWorkspace.id, profile = app.getCurrentProfile()!
+  const { openWorkspaceJournal, transactionDone } = await import("../storageJournal")
+  const worker = await import("./workspaceArchiveWorkerClient")
+  const prepare = worker.runHistoryArchiveInWorker
+  const race = vi.spyOn(worker, "runHistoryArchiveInWorker").mockImplementationOnce(async (...args) => {
+    const prepared = await prepare(...args)
+    const row = (await readWorkspaceRevisionRecord(workspaceId))!
+    const checkpoint = row.workspaceEngine!
+    const tx = (await openWorkspaceJournal()).transaction("revisions", "readwrite")
+    const done = transactionDone(tx)
+    tx.objectStore("revisions").put({ ...row, revision: "advanced", workspaceEngine: { ...checkpoint,
+      authorityFingerprint: change === "access" ? "revoked" : checkpoint.authorityFingerprint,
+      reviewPending: change === "review" ? true : checkpoint.reviewPending } })
+    await done
+    return prepared
+  })
+  try {
+    const result = compactWorkspaceHistory({ workspaceId, profile, transitionId: crypto.randomUUID(), ensureCurrent() {} })
+    if (change === "cursor") await expect(result).resolves.toHaveProperty("baselineId")
+    else await expect(result).rejects.toThrow(/changed/i)
+    expect(race).toHaveBeenCalledOnce()
+  } finally { race.mockRestore() }
+}, 120_000)

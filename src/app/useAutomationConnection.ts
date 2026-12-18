@@ -5,7 +5,11 @@ import type { AutomationWorkerIdentity, AutomationConfiguration } from "./automa
 /** Compose the connection route with board selection; board signing stays in the existing approval path. */
 export function useAutomationConnection(workspace: ReturnType<typeof useTincanban>) {
   async function describeAutomationBoard(workspaceId: string, configuration: AutomationConfiguration, target?: AutomationInstanceReadInput) {
-    if (target) return (await (await import("./automationServiceUpgrade")).readServiceUpgradeBoard(workspace, target)).board
+    if (target) {
+      const current = await (await import("./automationServiceUpgrade")).readServiceUpgradeBoard(workspace, target)
+      if (current.configuration.type !== configuration.type) throw new Error("Existing automation type does not match the workflow")
+      return current.board
+    }
     await workspace.whenReady()
     await workspace.switchWorkspace(workspaceId)
     const profile = workspace.getCurrentProfile()
@@ -15,8 +19,8 @@ export function useAutomationConnection(workspace: ReturnType<typeof useTincanba
     const { automationBoardDescription } = await import("./automation")
     return automationBoardDescription(doc, configuration)
   }
-  async function exportAutomationConnection(identity: AutomationWorkerIdentity, workspaceId: string, fingerprint: string, configuration: AutomationConfiguration) {
-    return (await import("./automationActivation")).exportAutomationConnectionPacket(workspace, identity, workspaceId, fingerprint, configuration)
+  async function exportAutomationConnection(identity: AutomationWorkerIdentity, workspaceId: string, fingerprint: string, configuration: AutomationConfiguration, inboxColumnId?: string) {
+    return (await import("./automationActivation")).exportAutomationConnectionPacket(workspace, identity, workspaceId, fingerprint, configuration, undefined, inboxColumnId)
   }
   async function prepareServiceAccess(target: AutomationInstanceReadInput, relay: AutomationInstanceRelay,
     fingerprint: string, ensureCurrent: () => void) {

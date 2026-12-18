@@ -15,7 +15,8 @@ import { issuerAtAdmittedEpoch } from "../../../src/product-replica/historicalAu
 import { executeOwnedCommand } from "../../../src/domain/commands";
 import { canonicalizeJson, publicKeyId, sha256Base64Url, type SignedEnvelope } from "../../../src/domain/identityCrypto";
 import type { LocalProfile } from "../../../src/domain/identity";
-import { parseAutomationDefinition, type AutomationDefinition } from "../../../src/domain/automationContract";
+import { taskInboxes } from "../../../src/domain/automationTaskInbox";
+import { assertAutomationScopeType, parseAutomationDefinition, type AutomationDefinition } from "../../../src/domain/automationContract";
 import { verifyAutomationDefinition } from "../../../src/domain/automationDefinitionProof";
 import { automationEntityId, automationLifecycle, type AutomationDesiredState } from "../../../src/domain/automationLifecycle";
 import { parseAutomationApproval } from "../../../src/domain/automationApproval";
@@ -103,11 +104,21 @@ export type AutomationFieldBindings = {
   seniority?: string;
 };
 
-export type AutomationReplicaBindings = {
+type JobBindings = {
   boardId: string;
   columns: AutomationGrantScope["columns"];
   fieldIds: AutomationFieldBindings;
 };
+
+export type AutomationReplicaBindings = JobBindings | {
+  boardId: string;
+  columns: { inbox: string };
+  fieldIds: Record<string, never>;
+};
+
+export function isJobIntake(bindings: AutomationReplicaBindings): bindings is JobBindings {
+  return !("inbox" in bindings.columns);
+}
 
 export type AutomationInitialSnapshot = {
   document: string;
@@ -688,15 +699,26 @@ export class AutomationReplica {
     });
   }
 
-  createLead(eventId: string, normalized: NormalizedLead, decision: unknown, columnId = this.bindings.columns.lead): Promise<{ cardId: string; duplicate: boolean }> {
+  private async prepareWrite() {
+    await this.confirmAccess();
+    this.assertPersistence();
+    this.assertCheckpointAdmitted();
+    this.assertExecuting();
+  }
+
+  private jobBindings(): JobBindings {
+    if (!isJobIntake(this.bindings)) throw new Error("Operation outside private task scope");
+    return this.bindings;
+  }
+
+  createLead(eventId: string, normalized: NormalizedLead, decision: unknown, requestedColumn?: string): Promise<{ cardId: string; duplicate: boolean }> {
     normalized = structuredClone(normalized);
     decision = structuredClone(decision);
     return this.enqueue(async () => {
-      await this.confirmAccess();
-      this.assertPersistence();
-      this.assertCheckpointAdmitted();
-      this.assertExecuting();
-      if (columnId !== this.bindings.columns.lead && columnId !== this.bindings.columns.applied) throw new Error("Initial application column is not approved");
+      const { columns, fieldIds } = this.jobBindings();
+      await this.prepareWrite();
+      const columnId = requestedColumn === undefined ? columns.lead : requestedColumn;
+      if (columnId !== columns.lead && columnId !== columns.applied) throw new Error("Initial application column is not approved");
       const cardId = await deterministicCardId(eventId);
       const previous = Object.hasOwn(this.applied, eventId) ? this.applied[eventId] : undefined;
       if (previous) {
@@ -724,7 +746,7 @@ export class AutomationReplica {
           catch (error) { this.applied = previousApplied; delete this.applied[eventId]; throw error; }
           return { cardId, duplicate: true };
         }
-        const values = this.leadValues(normalized);
+        const values = this.leadValues(normalized, fieldIds);
         const card = { id: cardId,
           parentId: columnId, title: `${requiredText(normalized.company, "company")} — ${requiredText(normalized.role, "role")}`,
           body: normalized.message?.slice(0, 8_000) ?? "", values };
@@ -743,16 +765,12 @@ export class AutomationReplica {
   createPrivateTask(input: { eventId: string; ownerPersonId: string; workspaceId: string; columnId: string; title: string; body: string }) {
     const { eventId, ownerPersonId, workspaceId, columnId, title, body } = input;
     return this.enqueue(async () => {
-      await this.confirmAccess();
-      this.assertPersistence();
-      this.assertCheckpointAdmitted();
-      this.assertExecuting();
-      if (!/^factory-[1-9][0-9]{0,18}$/.test(eventId) || ownerPersonId !== this.authority.currentOwner.personId ||
-          workspaceId !== this.workspaceId || columnId !== this.bindings.columns.lead) throw new Error("Task scope mismatch");
+      if (!/^factory-[1-9][0-9]{0,18}$/.test(eventId) || workspaceId !== this.workspaceId ||
+          isJobIntake(this.bindings) || columnId !== this.bindings.columns.inbox) throw new Error("Task scope mismatch");
+      await this.prepareWrite();
+      if (ownerPersonId !== this.authority.currentOwner.personId) throw new Error("Task scope mismatch");
       const document = this.admittedDocument();
       try {
-        const board = document.entities[this.bindings.boardId];
-        if (!hasEntityKind(board, "board") || board.publicationOrigin) throw new Error("Task board must be private");
         const cardId = await deterministicCardId(eventId);
         const command = { kind: "createItem" as const, id: cardId, parentId: columnId,
           title: requiredText(title, "title"), body: requiredText(body, "body"), values: {} };
@@ -794,11 +812,9 @@ export class AutomationReplica {
 
   moveCard(eventId: string, cardId: string, columnId: string, expectedWorkflow: ExpectedWorkflow): Promise<{ cardId: string; duplicate: boolean }> {
     return this.enqueue(async () => {
-      await this.confirmAccess();
-      this.assertPersistence();
-      this.assertCheckpointAdmitted();
-      this.assertExecuting();
-      if (columnId !== this.bindings.columns.applied && columnId !== this.bindings.columns.interview && columnId !== this.bindings.columns.rejected) {
+      const { columns } = this.jobBindings();
+      await this.prepareWrite();
+      if (columnId !== columns.applied && columnId !== columns.interview && columnId !== columns.rejected) {
         throw new Error("Automation may move cards only to approved application columns");
       }
       const previous = Object.hasOwn(this.applied, eventId) ? this.applied[eventId] : undefined;
@@ -848,12 +864,9 @@ export class AutomationReplica {
   appendEmailNote(eventId: string, cardId: string, mail: ForwardedMail): Promise<{ cardId: string; duplicate: boolean } | { review: string }> {
     mail = structuredClone(mail);
     return this.enqueue(async () => {
-      await this.confirmAccess();
-      this.assertPersistence();
-      this.assertCheckpointAdmitted();
-      this.assertExecuting();
-      const fieldId = this.bindings.fieldIds.notes;
-      if (!fieldId || !this.grant.payload.automation!.fieldIds.includes(fieldId)) {
+      const fieldId = this.jobBindings().fieldIds.notes;
+      await this.prepareWrite();
+      if (!fieldId || !this.grant.payload.automation!.fieldIds.some(id => id === fieldId)) {
         return { review: "Email notes require an approved Notes field" };
       }
       const previous = Object.hasOwn(this.applied, eventId) ? this.applied[eventId] : undefined;
@@ -912,6 +925,7 @@ export class AutomationReplica {
 
   candidates(includeArchived = false): AutomationCandidate[] {
     this.assertActive();
+    const { fieldIds } = this.jobBindings();
     const document = this.admittedDocument();
     try {
       const messageIds = new Map<string, string[]>();
@@ -926,10 +940,10 @@ export class AutomationReplica {
       }
       return Object.values(document.entities).filter((entity): entity is Extract<WorkspaceDocumentV2["entities"][string], { body: string }> =>
         isItem(entity) && (includeArchived || !entity.archivedAt) && belongsToBoard(document, entity.id, this.bindings.boardId))
-        .map(item => ({ cardId: item.id, title: item.title, company: stringValue(item.values[this.bindings.fieldIds.company]),
-          role: stringValue(item.values[this.bindings.fieldIds.role]),
-          ...(this.bindings.fieldIds.jobUrl && stringValue(item.values[this.bindings.fieldIds.jobUrl])
-            ? { jobUrl: stringValue(item.values[this.bindings.fieldIds.jobUrl]) } : {}),
+        .map(item => ({ cardId: item.id, title: item.title, company: stringValue(item.values[fieldIds.company]),
+          role: stringValue(item.values[fieldIds.role]),
+          ...(fieldIds.jobUrl && stringValue(item.values[fieldIds.jobUrl])
+            ? { jobUrl: stringValue(item.values[fieldIds.jobUrl]) } : {}),
           ...(messageIds.has(item.id) ? { messageIds: [...messageIds.get(item.id)!] } : {}),
           columnId: workflowColumnId(document.entities, item.id) ?? item.placement.parentId ?? "",
           ...(includeArchived ? { archived: Boolean(item.archivedAt) } : {}),
@@ -958,6 +972,7 @@ export class AutomationReplica {
   }
 
   applicationCvTemplate(title: unknown) {
+    this.jobBindings();
     this.assertActive();
     if (typeof title !== "string" || !title.trim() || title.length > 200) throw new Error("CV template unavailable");
     const document = this.admittedDocument();
@@ -976,7 +991,8 @@ export class AutomationReplica {
   async commentedLeads() {
     const owner = this.authority.currentOwner;
     const boardId = this.bindings.boardId;
-    const currentLeads = this.candidates().filter(card => card.columnId === this.bindings.columns.lead);
+    const { lead } = this.jobBindings().columns;
+    const currentLeads = this.candidates().filter(card => card.columnId === lead);
     const document = this.admittedDocument();
     let room: string;
     try { room = workspaceChatRoomId(document); }
@@ -994,8 +1010,8 @@ export class AutomationReplica {
 
   postSummary(key: string, text: string): Promise<{ messageId: string }> {
     return this.enqueue(async () => {
-      await this.confirmAccess(); this.assertPersistence();
-      this.assertCheckpointAdmitted(); this.assertExecuting();
+      this.jobBindings();
+      await this.prepareWrite();
       const document = this.admittedDocument();
       let room: string;
       try { room = workspaceChatRoomId(document); }
@@ -1051,7 +1067,7 @@ export class AutomationReplica {
     return Object.hasOwn(this.applied, eventId) ? { ...this.applied[eventId]! } : undefined;
   }
 
-  bindingsForRuntime(): AutomationGrantScope["columns"] { return { ...this.bindings.columns }; }
+  bindingsForRuntime(): AutomationGrantScope["columns"] { return { ...this.jobBindings().columns }; }
 
   async bindingScopeForRuntime(origin: string, cardId: string, sourceRecordId: string):
     Promise<Omit<ApplicationBindingExpected, "integrationId" | "eventId" | "eventHash" | "decisionHash">> {
@@ -1202,7 +1218,15 @@ export class AutomationReplica {
         if (canonicalizeJson(approval.definition) !== canonicalizeJson(this.definition) || canonicalizeJson(approval.grant) !== canonicalizeJson(this.grant)) {
           throw new Error("Automation CRDT approval differs from its activated grant");
         }
-        this.admittedControl = { raw: this.rawDocument, origin: entity.executor.origin, ...automationLifecycle(entity) };
+        const lifecycle = automationLifecycle(entity);
+        if (!isJobIntake(this.bindings) && lifecycle.state === "active") {
+          const board = document.entities[this.bindings.boardId];
+          const { inbox } = this.bindings.columns;
+          if (!hasEntityKind(board, "board") || !taskInboxes(document, board).some(column => column.id === inbox)) {
+            throw new Error("Task scope requires an active inbox on a private board");
+          }
+        }
+        this.admittedControl = { raw: this.rawDocument, origin: entity.executor.origin, ...lifecycle };
       } finally { Automerge.free(document); }
     }
     return { state: this.tombstoned ? "deleted" : this.admittedControl.state, heads: [...this.admittedControl.heads] };
@@ -1218,8 +1242,9 @@ export class AutomationReplica {
   }
 
   allowsSource(source: "website" | "email"): boolean {
-    const sources = this.definitionForRuntime()?.parameters.sources;
-    return this.controlForRuntime().state === "active" && (sources === undefined || Array.isArray(sources) && sources.includes(source));
+    const definition = this.definitionForRuntime();
+    const sources = definition?.parameters.sources;
+    return this.controlForRuntime().state === "active" && (!definition || Array.isArray(sources) && sources.includes(source));
   }
 
   serialize(): string {
@@ -1411,20 +1436,20 @@ export class AutomationReplica {
         return { personId: this.profile.identity.personId, deviceId: this.profile.device.deviceId, authorityRevision: captured.revision };
       } });
   }
-  private leadValues(normalized: NormalizedLead): Record<string, string> {
+  private leadValues(normalized: NormalizedLead, fieldIds: AutomationFieldBindings): Record<string, string> {
     const scope = this.grant.payload.automation!;
     const values: Record<string, string> = {
-      [this.bindings.fieldIds.company]: requiredText(normalized.company, "company"),
-      [this.bindings.fieldIds.role]: requiredText(normalized.role, "role"),
+      [fieldIds.company]: requiredText(normalized.company, "company"),
+      [fieldIds.role]: requiredText(normalized.role, "role"),
     };
-    if (normalized.jobUrl) values[this.bindings.fieldIds.jobUrl] = normalized.jobUrl.slice(0, 2048);
-    if (this.bindings.fieldIds.roleType && normalized.roleType) values[this.bindings.fieldIds.roleType] = normalized.roleType.slice(0, 256);
-    if (this.bindings.fieldIds.seniority && normalized.seniority) values[this.bindings.fieldIds.seniority] = normalized.seniority.slice(0, 256);
-    if (this.bindings.fieldIds.notes && normalized.message) values[this.bindings.fieldIds.notes] = normalized.source?.origin === "email"
+    if (normalized.jobUrl) values[fieldIds.jobUrl] = normalized.jobUrl.slice(0, 2048);
+    if (fieldIds.roleType && normalized.roleType) values[fieldIds.roleType] = normalized.roleType.slice(0, 256);
+    if (fieldIds.seniority && normalized.seniority) values[fieldIds.seniority] = normalized.seniority.slice(0, 256);
+    if (fieldIds.notes && normalized.message) values[fieldIds.notes] = normalized.source?.origin === "email"
       ? normalized.message : normalized.message.slice(0, 8_000);
-    if (this.bindings.fieldIds.sourceText && normalized.sourceText !== undefined) values[this.bindings.fieldIds.sourceText] = normalized.sourceText;
+    if (fieldIds.sourceText && normalized.sourceText !== undefined) values[fieldIds.sourceText] = normalized.sourceText;
     for (const fieldId of Object.keys(values)) {
-      if (!scope.fieldIds.includes(fieldId)) throw new Error("Automation field binding exceeds the signed grant scope");
+      if (!scope.fieldIds.some(id => id === fieldId)) throw new Error("Automation field binding exceeds the signed grant scope");
     }
     return values;
   }
@@ -1501,15 +1526,17 @@ export class AutomationReplica {
         }
         await guard();
       },
-      readChat: async () => { await guard(); return structuredClone(this.chat); },
-      mergeChat: async chat => {
+      ...(this.transport.meshReceiptVerified ? { onPeerAck: () => this.flushPendingPeerDelivery(guard) } : {}),
+    };
+    if (isJobIntake(this.bindings)) {
+      store.readChat = async () => { await guard(); return structuredClone(this.chat); };
+      store.mergeChat = async chat => {
         await guard();
         const previous = this.chat;
         this.chat = mergeOpaqueChat(previous, chat);
         try { await this.persistState(); } catch (error) { this.chat = previous; throw error; }
-      },
-      ...(this.transport.meshReceiptVerified ? { onPeerAck: () => this.flushPendingPeerDelivery(guard) } : {}),
-    };
+      };
+    }
     await mesh({ workspaceId: this.workspaceId, connection, authority: this.authority, profile: this.profile,
       grant: this.grant, archiveAuthority: this.scopeAuthoritySnapshot }, store, async peer => {
       await guard();
@@ -1852,6 +1879,13 @@ async function validateActivation(packet: ReplicaActivationPacket, profile: Loca
 }
 
 function validateBindings(bindings: AutomationReplicaBindings, scope?: AutomationGrantScope | StandingAutomationGrantScope | AutomationMembershipScope): void {
+  if (!isJobIntake(bindings)) {
+    if (!scope || !("membership" in scope) ||
+        canonicalizeJson(bindings) !== canonicalizeJson({ boardId: scope.boardId, columns: scope.columns, fieldIds: {} })) {
+      throw new Error("Invalid private task scope bindings");
+    }
+    return;
+  }
   if (!scope || bindings.boardId !== scope.boardId || canonicalizeJson(bindings.columns) !== canonicalizeJson(scope.columns)) {
     throw new Error("Automation field and board bindings differ from the signed scope");
   }
@@ -1973,7 +2007,7 @@ function validateStorageConfig(blind: BlindReplicaConfig, workspaceId: string) {
 
 async function validateDefinitionProof(definition: SignedEnvelope<AutomationDefinition>, workspaceId: string,
   grant: AutomationExecutionGrant, owner: WorkspaceWriteAuthorityEvidence["currentOwner"]): Promise<void> {
-  if (definition.payload.typeVersion !== grant.payload.automation!.version) throw new Error("Automation definition version does not match its grant");
+  assertAutomationScopeType(definition.payload, grant.payload.automation!);
   await verifyAutomationDefinition(definition, { workspaceId, boardId: grant.payload.automation!.boardId,
     grantId: grant.payload.grantId, signerKeyId: grant.signerKeyId }, owner);
 }

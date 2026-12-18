@@ -1,4 +1,6 @@
+import type { WorkspaceDeparture } from "@meta-uber/mesh-workspace"
 import type * as ProofsModule from "../../domain/proofs"
+import type * as AuthorityFence from "./workspacePeerAuthorityFence"
 import { expect, it, vi } from "vitest"
 import { workspaceLiveOperations } from "./workspaceLiveOperations"
 vi.mock("../../domain/proofs", async importOriginal => ({ ...(await importOriginal<typeof ProofsModule>()), createWorkspaceGrant: vi.fn() }))
@@ -113,4 +115,54 @@ it("keeps delivery pending for an admitted same-person device without an invitat
     recordGrantUpdate: vi.fn(async () => {}) }
   const operations = workspaceLiveOperations(new Map([["board", runtime]]) as never, () => {}, { identity: { personId: "owner" } } as never)
   await expect(operations.promotePerson("board", "member")).resolves.toEqual({ pending: true })
+})
+
+it("Given a source attachment ACK during departure signing, keep the exact admitted frontier and flush once after signing", async () => {
+  const { withWorkspaceMutation } = await import("../../workspaceMutation")
+  const { assertPeerAuthorityCurrent } = await import("./workspacePeerAuthorityFence")
+  const fence = await vi.importActual<typeof AuthorityFence>("./workspacePeerAuthorityFence")
+  const { bootstrapIdentity, resetIdentityStorageForTest, verifyEnvelope } = await import("../../domain/identity")
+  const { createWorkspaceGrant } = await vi.importActual<typeof ProofsModule>("../../domain/proofs")
+  const { peerStore } = await import("./peerStore")
+  const pending = await import("../../recovery/pendingWorkspaceRecovery")
+  const journal = await import("../../storageJournal")
+  const worker = await import("../../runtime/workspaceDocumentWorkerClient")
+  resetIdentityStorageForTest()
+  const owner = await bootstrapIdentity("Owner")
+  resetIdentityStorageForTest()
+  const guest = await bootstrapIdentity("Editor")
+  const grant = await createWorkspaceGrant(owner, "board", guest.identity.personId, "editor")
+  const credential = { version: 1 as const, workspaceId: "board", ownerPersonId: owner.identity.personId,
+    ownerPublicKey: owner.identity.publicKey, ownerCertificates: [owner.certificate], epoch: 1,
+    transportSecret: "secret", updatedAt: new Date().toISOString(), localGrant: grant }
+  const file = { blobId: `blake3:${"a".repeat(64)}`, size: 2, name: "source", mediaType: "text/plain" }
+  const admission = { revision: "v1", ownerPersonId: owner.identity.personId, authorityFingerprint: "signed",
+    heads: ["head"], admissionKey: "scope", reviewEmpty: true }
+  const runtime = { departure: vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ state: "pending" })
+      .mockResolvedValue({ state: "completed" }), dispatch: vi.fn<(event: { record: WorkspaceDeparture["record"] }) => Promise<void>>(), peerEndpoints: async () => ["peer"],
+    flushPeer: vi.fn(() => withWorkspaceMutation("board", async () => {})) }
+  vi.spyOn(pending, "assertNoPendingWorkspaceRecovery").mockResolvedValue(undefined)
+  vi.spyOn(peerStore, "getWorkspaceCredential").mockResolvedValue(credential)
+  vi.spyOn(peerStore, "getWorkspaceAuthority").mockResolvedValue(null)
+  vi.spyOn(peerStore, "listPeers").mockResolvedValue([])
+  vi.spyOn(journal, "readWorkspaceAdmission").mockImplementation(async () => ({ ...admission }))
+  vi.spyOn(worker, "readStoredWorkspaceFiles").mockImplementation(() =>
+    withWorkspaceMutation("board", async () => ({ heads: ["head"], files: [file] })))
+  const readAuthority = vi.fn(async () => {
+    void withWorkspaceMutation("board", async () => { admission.revision = "attachment-ack" })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    return { fingerprint: "signed" }
+  })
+  vi.mocked(assertPeerAuthorityCurrent).mockImplementationOnce((id, heads) => fence.assertPeerAuthorityCurrent(id, heads, {
+    readAdmission: journal.readWorkspaceAdmission, readAuthority, readRevision: async () => admission.revision,
+  }))
+  try {
+    await workspaceLiveOperations(new Map([["board", runtime]]) as never, () => {}, guest).leaveWorkspace("board")
+    expect(admission.revision).toBe("attachment-ack")
+    expect(runtime.dispatch).toHaveBeenCalledOnce()
+    const departure = runtime.dispatch.mock.calls[0]![0]
+    expect(departure).toMatchObject({ type: "beginDeparture", record: { payload: { workspaceHeads: ["head"] } }, blobs: [file] })
+    expect(await verifyEnvelope(departure.record, guest.device.publicKey)).toBe(true)
+    expect(runtime.flushPeer).toHaveBeenCalledOnce()
+  } finally { vi.restoreAllMocks(); resetIdentityStorageForTest() }
 })

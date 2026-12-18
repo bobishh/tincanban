@@ -22,8 +22,9 @@ async function verifiedAdmission(workspaceId: string, ports: AdmissionReader) {
 }
 
 /** Signing, revocation and outgoing operations require the exact checkpoint revision. */
-export async function assertPeerAuthorityCurrent(workspaceId: string, ports: Ports = defaultPorts): Promise<void> {
+export async function assertPeerAuthorityCurrent(workspaceId: string, expectedHeads?: readonly string[], ports: Ports = defaultPorts): Promise<void> {
   const admission = await verifiedAdmission(workspaceId, ports)
+  if (expectedHeads && expectedHeads.join() !== admission.heads.join()) throw new Error("Workspace departure frontier is unavailable")
   if (await ports.readRevision(workspaceId) !== admission.revision) throw new Error("Workspace authority changed during peer delivery")
 }
 

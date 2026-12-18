@@ -57,5 +57,14 @@
         "max": 2
       }
     }
+  },
+  {
+    "type": "private-task",
+    "version": 1,
+    "title": "Private tasks",
+    "description": "Create tasks in one approved column on a private board.",
+    "permissions": ["workspace.read", "board.item.create"],
+    "defaults": {},
+    "parameterFields": {}
   }
 ]

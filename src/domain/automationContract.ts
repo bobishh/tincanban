@@ -41,3 +41,11 @@ export function parseAutomationDefinition(value: unknown): AutomationDefinition 
   }
   return definition
 }
+
+export function assertAutomationScopeType(definition: Pick<AutomationDefinition, "type" | "typeVersion">,
+  scope: { version: number; columns: object }) {
+  if (definition.typeVersion !== scope.version) throw new Error("Automation definition version does not match its signed grant")
+  if (definition.type !== ("inbox" in scope.columns ? "private-task" : "job-intake")) {
+    throw new Error("Automation definition type does not match its signed grant")
+  }
+}

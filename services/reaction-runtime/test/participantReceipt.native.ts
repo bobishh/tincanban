@@ -12,10 +12,18 @@ import { AutomationReplica, type ReplicaTransport } from "../../../workers/autom
 import { createParticipant } from "../src/participant"
 import setup from "../../../workers/automation/tests/realRusty.setup"
 import { itemCommandSourceBodyHash, prepareItemCommand } from "../../../workers/automation/src/itemCommands"
+import { privateTaskApproval, ownerContext } from "../../../workers/automation/tests/privateTaskFixture"
+import { handleOwnerApi } from "../../../workers/automation/src/ownerApi"
+import { automationBodyHash, createAutomationOwnerRequest } from "../../../src/domain/automationProtocol"
+import { ensureRustyWorkspaceScopeAuthority } from "../../../src/app/rusty/rustyIdentityTransport"
+import { registerAutomationServiceAccess } from "../../../src/app/automationServiceAccess"
+import { initializePolicyBrowserRuntime } from "../../../src/iroh"
+import { peerStore } from "../../../src/app/peer/peerStore"
 
 await Automerge.initializeWasm(automergeWasm as unknown as Uint8Array)
+await initializePolicyBrowserRuntime()
 
-test("real participant retries a lost Rusty receipt and exposes the durable receipt on its reaction route", async () => {
+async function participantFixture() {
   let access: any
   const teardown = await setup({ provide(_key: string, value: unknown) { access = value } } as never)
   const db = new DatabaseSync(":memory:")
@@ -31,6 +39,12 @@ test("real participant retries a lost Rusty receipt and exposes the durable rece
   }
   const secret = "test-only-replica-storage-secret-with-at-least-thirty-two-bytes"
   process.env.EVENT_STORAGE_SECRET = secret
+  process.env.IDENTITY_STORAGE_SECRET = secret
+  return { access, db, storage, secret, teardown }
+}
+
+test("real participant retries a lost Rusty receipt and exposes the durable receipt on its reaction route", async () => {
+  const { access, db, storage, secret, teardown } = await participantFixture()
   try {
     const owner = await profileFromIdentitySeedForDevice(new Uint8Array(32).fill(27), "Owner", new Uint8Array(32).fill(28))
     const automation = await profileFromIdentitySeedForDevice(new Uint8Array(32).fill(29), "Automation", new Uint8Array(32).fill(30))
@@ -82,13 +96,75 @@ test("real participant retries a lost Rusty receipt and exposes the durable rece
     assert.ok(result.commands[0]?.storageReceipt)
     const request = { eventId: "factory-101", ownerPersonId: owner.identity.personId, workspaceId: doc.id,
       columnId: bindings.columns.lead, title: "Editor", body: "Restore the selection" }
+    await assert.rejects(restored.createPrivateTask(request), /scope/)
+    Automerge.free(doc)
+  } finally { db.close(); await teardown?.() }
+})
+
+test("owner enrolls a private task participant and retries the same task after a real Rusty sync and restart", async () => {
+  const { access, db, storage, secret, teardown } = await participantFixture()
+  try {
+    const owner = await profileFromIdentitySeedForDevice(new Uint8Array(32).fill(27), "Owner", new Uint8Array(32).fill(28))
+    const workspaceId = crypto.randomUUID(), integrationId = crypto.randomUUID()
+    const origin = "https://automation.example.test"
+    const participant = createParticipant(integrationId, 1, storage as never)
+    const environment = { EVENT_STORAGE_SECRET: secret, IDENTITY_STORAGE_SECRET: secret, AUTOMATION_OWNER_IDS: owner.identity.personId,
+      AUTOMATION: { getByName(id: string) { assert.equal(id, integrationId); return participant.coordinator } } }
+    const sendOwner = async (action: "enroll" | "activate", packet?: unknown, expectedStatus = 200) => {
+      const bodyHash = packet ? await automationBodyHash(packet) : null
+      const binding = { origin, integrationId, workspaceId, action, ...(bodyHash ? { bodyHash } : {}) }
+      const ownerRequest = await createAutomationOwnerRequest(await ownerContext(owner, "automation-owner-request", binding),
+        { action, integrationId, origin, workspaceId, bodyHash })
+      const response = await handleOwnerApi(new Request(`${origin}/v2/integrations/${integrationId}/${packet ? "activation" : "identity"}`,
+        { method: packet ? "PUT" : "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ownerRequest, packet }) }),
+        environment as never, new Headers())
+      const result = await response.json()
+      assert.equal(response.status, expectedStatus, JSON.stringify(result))
+      return result
+    }
+    const worker = await sendOwner("enroll")
+    const approval = await privateTaskApproval(owner, workspaceId, worker)
+    const creator = approval.initial.authorization.authority.currentOwner
+    const genesis = await signEnvelope(owner.privateKeys.devicePrivateKey,
+      { kind: "scope-genesis", version: 1, scopeId: workspaceId, controlEpoch: 1, creator }, owner.device.deviceId)
+    const scopeAuthoritySnapshot = { genesis, grants: [], grantIssuers: [], revocations: [], controlTransfers: [], successionTransfers: [] }
+    await peerStore.putWorkspaceAuthority({ version: 1, workspaceId, ownerPersonId: creator.personId, ownerPublicKey: creator.publicKey,
+      genesisOwnerPersonId: creator.personId, ownerCertificates: creator.certificates, catalog: {}, epoch: 1,
+      updatedAt: new Date().toISOString(), scopeAuthoritySnapshot })
+    const config = { ...access, workspaceId, keyEpoch: 1, contentKey: encodeBlindBytes(crypto.getRandomValues(new Uint8Array(32))),
+      cursor: 0, lastUploaded: "" }
+    const accepted = await ensureRustyWorkspaceScopeAuthority(owner, config, scopeAuthoritySnapshot)
+    await registerAutomationServiceAccess(owner, config, worker, approval.grant, accepted.snapshot, async () => {})
+    const packet = { ...approval, blind: { ...config, readToken: "", writeToken: "" },
+      initial: { ...approval.initial, scopeAuthoritySnapshot: accepted.snapshot } }
+    db.exec("CREATE TRIGGER interrupt BEFORE UPDATE OF routing ON automation_registration BEGIN SELECT RAISE(ABORT, 'routing interrupted'); END")
+    assert.match((await sendOwner("activate", packet, 422)).error, /routing interrupted/)
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM automation_replica").get()?.count, 0)
+    db.exec("DROP TRIGGER interrupt")
+    assert.equal((await sendOwner("activate", packet)).status, "active")
+    const changed = { ...packet, bindings: { ...packet.bindings, columns: { lead: approval.bindings.columns.inbox } } }
+    assert.match((await sendOwner("activate", changed, 422)).error, /scope/)
+    assert.equal(await participant.coordinator.getRegisteredIntegration(), null)
+    const receivedAt = "2026-10-16T10:00:00.000Z"
+    const event = { source: "website" as const, receivedAt, submission: { message: "Unauthorized", contact: "", company: "Example", role: "Engineer" } }
+    await assert.rejects(participant.coordinator.enqueueItemCommand({ integrationId, sourceEventId: "A".repeat(43),
+      idempotencyKey: await itemCommandSourceBodyHash(event), event, classification: {
+        status: "review", reason: "Needs review", source: { type: "website", receivedAt },
+      } }), /scope/)
+    const intake = { eventId: "other", sourceId: "other", bodyHash: "hash", payload: "untrusted" }
+    await assert.rejects(participant.coordinator.enqueueEmail(intake), /scope/)
+    await assert.rejects(participant.coordinator.enqueueWebsite({ ...intake, nonce: "fake", challengeExpiresAt: Date.now() + 10_000 }), /scope/)
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM events").get()?.count, 0)
+    const open = async (coordinator: typeof participant.coordinator) =>
+      await Reflect.apply(Reflect.get(coordinator, "refreshReplica"), coordinator, []) as AutomationReplica
+    const restored = await open(participant.coordinator)
+    const request = { eventId: "factory-101", ownerPersonId: owner.identity.personId, workspaceId,
+      columnId: approval.bindings.columns.inbox, title: "Editor", body: "Restore the selection" }
     const task = await restored.createPrivateTask(request)
     await restored.sync()
     const restart = createParticipant(integrationId, 1, storage as never).coordinator
-    const saved = await Reflect.apply(Reflect.get(restart, "loadAuthenticatedReplicaState"), restart, [secret])
-    const reopened = await Reflect.apply(Reflect.get(restart, "restoreReplica"), restart, [saved, automation, secret]) as AutomationReplica
+    const reopened = await open(restart)
     assert.deepEqual(await reopened.createPrivateTask(request), { cardId: task.cardId, duplicate: true })
     await assert.rejects(reopened.createPrivateTask({ ...request, body: "Changed after restart" }), /conflict/)
-    Automerge.free(doc)
   } finally { db.close(); await teardown?.() }
 })

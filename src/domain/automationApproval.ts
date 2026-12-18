@@ -1,5 +1,6 @@
 import { z } from "zod"
-import { parseAutomationDefinition } from "./automationContract"
+import { privateTaskMembershipSchema, type AutomationMembershipScope } from "../product-replica/automationGrant"
+import { assertAutomationScopeType, parseAutomationDefinition } from "./automationContract"
 
 const identifier = z.string().min(1).max(256)
 const signature = { signerKeyId: identifier, signature: z.string().min(1).max(128) }
@@ -19,6 +20,7 @@ const grantSchema = z.strictObject({ ...signature, payload: z.strictObject({ ...
     z.strictObject({ ...scopeFields, expiresAt: z.number().int().positive() }),
     z.strictObject({ ...scopeFields, service }),
     z.strictObject({ ...scopeFields, membership }),
+    privateTaskMembershipSchema,
   ]),
 }) })
 const approvalSchema = z.strictObject({
@@ -27,11 +29,11 @@ const approvalSchema = z.strictObject({
 })
 
 type GrantMetadata = z.infer<typeof grantSchema>
-type BoardScope = Omit<GrantMetadata["payload"]["automation"], "expiresAt" | "service" | "membership">
-type ScopedGrant<T> = GrantMetadata & { payload: { automation: BoardScope & T } }
-export type LegacyAutomationGrant = ScopedGrant<{ expiresAt: number }>
-type ServiceAutomationGrant = ScopedGrant<{ service: z.infer<typeof service> }>
-type MembershipAutomationGrant = ScopedGrant<{ membership: z.infer<typeof membership> }>
+type Scope = GrantMetadata["payload"]["automation"]
+type ScopedGrant<T> = Omit<GrantMetadata, "payload"> & { payload: Omit<GrantMetadata["payload"], "automation"> & { automation: T } }
+export type LegacyAutomationGrant = ScopedGrant<Extract<Scope, { expiresAt: number }>>
+type ServiceAutomationGrant = ScopedGrant<Extract<Scope, { service: unknown }>>
+type MembershipAutomationGrant = ScopedGrant<AutomationMembershipScope>
 type Approval = { definition: z.infer<typeof approvalSchema>["definition"]; grant: LegacyAutomationGrant | ServiceAutomationGrant | MembershipAutomationGrant }
 
 export function isLegacyAutomationGrant(grant: Approval["grant"]): grant is LegacyAutomationGrant {
@@ -53,7 +55,7 @@ export function parseAutomationApproval(data: string): Approval {
   if (binding && binding.definitionId !== result.definition.payload.id) {
     throw new Error("Standing approval does not match the automation definition")
   }
-  if (result.definition.payload.typeVersion !== grant.automation.version) throw new Error("Automation approval version does not match its signed grant")
+  assertAutomationScopeType(result.definition.payload, grant.automation)
   if (scope.workspaceId !== grant.workspaceId || scope.boardId !== grant.automation.boardId || scope.grantId !== grant.grantId ||
     result.definition.signerKeyId !== result.grant.signerKeyId) throw new Error("Automation approval does not match its signed type scope")
   return result as Approval

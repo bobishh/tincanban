@@ -81,7 +81,7 @@ establish which automation Worker version is active in production.
 
 ## Application sources
 
-The registry supports `job-intake@1` and `job-intake@2`; new browser approvals use v2.
+The application pipeline supports `job-intake@1` and `job-intake@2`. New job intake approvals use v2.
 The v2 owner-signed automation scope declares `board.application.source.append` in addition to v1's
 three permissions. Card creation and its immutable original posting observation
 are one signed CRDT change. The source comes from extracted URL content, independent
@@ -323,9 +323,16 @@ plan's default CPU limit.
 Pause preserves queued events without spending retries or AI calls. Removal is a
 terminal tombstone; retries and stale snapshots cannot resurrect execution.
 
-The registry retains `job-intake@1` and `job-intake@2`; the UI creates v2 instances
-with website intake enabled initially.
-For an owner-enrolled instance, an operator provisions a private email route in
+`private-task@1` uses the same enrollment and signed activation endpoints.
+The owner approves workspace membership for a single inbox on a private board.
+The definition has empty parameters and exactly `workspace.read` and
+`board.item.create`. Its signed scope contains `columns: { inbox }`, an empty
+`fieldIds` array and the membership definition ID. The participant can create
+a task with a title and body. It cannot change existing cards, post chat
+messages or receive website and email submissions. Job intake approvals cannot
+create private tasks.
+
+For an owner-enrolled job intake instance, an operator provisions a private email route in
 `EMAIL_ROUTES_JSON` (Worker secret), containing `{ id, address, mailbox }`. Addresses
 must contain a cryptographically random 32–48 hexadecimal character suffix:
 `jobs-<random>@inbox.example.com`. The recipient acts as a bearer capability;

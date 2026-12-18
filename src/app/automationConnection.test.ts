@@ -117,3 +117,37 @@ it("Given an existing expired participant, when its owner approves regular conne
   expect(prepares).toBe(1)
   expect(activations).toBe(2)
 })
+
+it("Given a reviewed Factory connection, when Reflux changes the workflow before enrollment, then refuse to sign", async () => {
+  const current = parseAutomationConnectionRequest(request())
+  const reviewed = { integrationId: intent, automationOrigin: "https://reflux.example",
+    workflowSlug: current.workflow_slug, workflowTitle: "Factory", ownerPersonId: owner,
+    expiresAt: current.expires_at, returnTo: current.return_to,
+    configuration: { name: "Factory", type: "private-task", typeVersion: 1, parameters: {} } }
+  const sign = vi.fn(async () => ({}))
+  const connection = createAutomationConnection({ request: current, reviewed,
+    store: { load: async () => null, save: async () => {} }, sign, exportPacket: async () => "{}",
+    fetcher: async () => Response.json({ ...reviewed, configuration: {
+      name: "Factory", type: "job-intake", typeVersion: 1, parameters: { sources: ["website"] },
+    } }) })
+  await expect(connection.approve(owner, "workspace", "column")).rejects.toThrow(/changed/i)
+  expect(sign).not.toHaveBeenCalled()
+})
+
+it("Given a private task request, when Reflux supplies sources or enrolls a different definition, refuse before exporting", async () => {
+  const current = parseAutomationConnectionRequest(request())
+  const configuration = { name: "Factory", type: "private-task", typeVersion: 1, parameters: {} }
+  const exportPacket = vi.fn(async () => "{}")
+  const connection = (extra: object) => createAutomationConnection({ request: current,
+    store: { load: async () => null, save: async () => {} }, sign: async () => ({}), exportPacket,
+    fetcher: async url => String(url).endsWith("/resolve") ? Response.json({
+      integrationId: intent, automationOrigin: "https://reflux.example", workflowSlug: current.workflow_slug,
+      workflowTitle: "Factory", ownerPersonId: owner, expiresAt: current.expires_at, returnTo: current.return_to,
+      configuration: { ...configuration, ...extra },
+    }) : Response.json({ state: "enrolled", workspaceId: "workspace", integrationId: intent,
+      identity: { origin: "https://reflux.example", integrationId: intent, definitionId: "another" } }),
+  })
+  await expect.soft(connection({ sources: ["email"] }).resolve()).rejects.toThrow(/configuration/i)
+  await expect(connection({}).approve(owner, "workspace", "column")).rejects.toThrow(/identity/i)
+  expect(exportPacket).not.toHaveBeenCalled()
+})

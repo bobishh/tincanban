@@ -31,6 +31,7 @@ use meta_mesh_core::{
 };
 
 mod automation_scope;
+use automation_scope::AutomationColumns;
 pub(crate) use automation_scope::BoardAutomationScope;
 
 /// Identifiers used by existing Tincanban archive attestations.
@@ -120,6 +121,11 @@ impl TincanbanContentPolicy {
             return Ok(Some("Only the owner can edit board structure".into()));
         }
         let touched = touched_entity_ids(raw, op);
+        if automation_scope.is_some_and(BoardAutomationScope::private_task)
+            && !touched.as_ref().is_some_and(|ids| ids.len() == 1)
+        {
+            return Ok(Some("Private task must write only its new item".into()));
+        }
         if matches!(role, WorkspaceRole::Owner | WorkspaceRole::Editor) {
             if let Some(reason) =
                 entity_change_rejection(raw, op, touched.as_ref(), role, person_id)?
@@ -1502,13 +1508,20 @@ fn automation_transition_allowed(
         return Err("Automation board is invalid");
     }
     let archive_id = scalar_string(board_map.get("archiveColumnId"));
-    let mut approved_columns = vec![
-        scope.columns.lead.as_str(),
-        scope.columns.interview.as_str(),
-        scope.columns.rejected.as_str(),
-    ];
-    if let Some(applied) = &scope.columns.applied {
-        approved_columns.push(applied.as_str());
+    let (destination, jobs) = match &scope.columns {
+        AutomationColumns::Jobs(columns) => (columns.lead.as_str(), Some(columns)),
+        AutomationColumns::PrivateTask { inbox } => {
+            if board_map.contains_key("publicationOrigin") {
+                return Err("Private tasks require a private board");
+            }
+            (inbox.as_str(), None)
+        }
+    };
+    let applied = jobs.and_then(|columns| columns.applied.as_deref());
+    let mut approved_columns = vec![destination];
+    if let Some(columns) = jobs {
+        approved_columns.extend([columns.interview.as_str(), columns.rejected.as_str()]);
+        approved_columns.extend(applied);
     }
     let mut board_columns = std::collections::HashSet::new();
     for (id, entity) in right_entities.iter() {
@@ -1539,6 +1552,7 @@ fn automation_transition_allowed(
             return Err("Automation column placement is invalid");
         };
         if !board_columns.contains(id)
+            || (jobs.is_none() && map.contains_key("archive"))
             || archive_id.as_deref() == Some(id)
             || is_archived(map.get("archivedAt"))
             || scalar_string(map.get("kind")).as_deref() != Some("column")
@@ -1576,6 +1590,9 @@ fn automation_transition_allowed(
         let right = right_entities.get(&id);
         if left == right {
             continue;
+        }
+        if jobs.is_none() && left.is_some() {
+            return Err("Private tasks cannot change existing entities");
         }
         if id.starts_with("application-source:") {
             if scope.version != 2 || left.is_some() || source_append.is_some() {
@@ -1624,6 +1641,7 @@ fn automation_transition_allowed(
     let after_parent = placement_parent(after_map).ok_or("Automation item placement is invalid")?;
     let source_parent;
     if let Some(before_item) = before_item {
+        let columns = jobs.ok_or("Private tasks cannot change existing cards")?;
         let before_map = map_value(before_item).ok_or("Automation item base is invalid")?;
         let old_parent =
             placement_parent(before_map).ok_or("Automation item base placement is invalid")?;
@@ -1637,9 +1655,9 @@ fn automation_transition_allowed(
             return Err("Automation can change only active leaf cards on the approved board");
         }
         if old_parent != after_parent
-            && after_parent != scope.columns.interview
-            && after_parent != scope.columns.rejected
-            && scope.columns.applied.as_deref() != Some(after_parent.as_str())
+            && after_parent != columns.interview
+            && after_parent != columns.rejected
+            && applied != Some(after_parent.as_str())
         {
             return Err("Automation can move cards only to approved application columns");
         }
@@ -1664,9 +1682,9 @@ fn automation_transition_allowed(
         }
         source_parent = old_parent;
     } else {
-        if after_parent != scope.columns.lead
-            && scope.columns.applied.as_deref() != Some(after_parent.as_str())
-        {
+        if jobs.is_none() {
+            check_private_task(after_map, &item_id, &after_parent, destination)?;
+        } else if after_parent != destination && applied != Some(after_parent.as_str()) {
             return Err(
                 "Automation can create cards only in Lead or an explicitly approved Applied column",
             );
@@ -1709,7 +1727,7 @@ fn automation_transition_allowed(
                 return Err("Automation workflow does not match card placement");
             }
         }
-        source_parent = scope.columns.lead.clone();
+        source_parent = destination.to_owned();
     }
     for (left, _) in rank_siblings {
         let sibling_parent = map_value(left)
@@ -1725,6 +1743,41 @@ fn automation_transition_allowed(
         item_id,
         moved: before_item.is_some() && source_parent != after_parent,
     })
+}
+
+fn check_private_task(
+    item: &automerge::hydrate::Map,
+    id: &str,
+    parent: &str,
+    inbox: &str,
+) -> Result<(), &'static str> {
+    if parent != inbox
+        || id.is_empty()
+        || id.starts_with("automation:")
+        || id.starts_with("member-profile:")
+        || scalar_string(item.get("title")).is_none_or(|title| title.trim().is_empty())
+        || !matches!(
+            item.get("archivedAt"),
+            None | Some(HydratedValue::Scalar(ScalarValue::Null))
+        )
+        || item
+            .get("placement")
+            .and_then(map_value)
+            .is_none_or(|placement| {
+                placement.len() != 2
+                    || scalar_string(placement.get("rank")).is_none_or(|rank| rank.is_empty())
+            })
+    {
+        return Err("Private tasks require an active item in the approved inbox");
+    }
+    if let Some(lifecycle) = item.get("lifecycle") {
+        if !automation_transition_fields(lifecycle, "state")
+            .is_some_and(|(state, _)| state == "active")
+        {
+            return Err("Private tasks must be active");
+        }
+    }
+    Ok(())
 }
 
 fn check_automation_source_append(
@@ -1788,12 +1841,16 @@ fn map_value(value: &HydratedValue) -> Option<&automerge::hydrate::Map> {
 /// Accept that canonical scalar form and historical Automerge maps while keeping
 /// the two-field workflow record closed to additional authority-bearing data.
 fn automation_workflow_fields(value: &HydratedValue) -> Option<(String, String)> {
+    automation_transition_fields(value, "columnId")
+}
+
+fn automation_transition_fields(value: &HydratedValue, field: &str) -> Option<(String, String)> {
     let fields = if let Some(map) = map_value(value) {
         if map.len() != 2 {
             return None;
         }
         (
-            scalar_string(map.get("columnId"))?,
+            scalar_string(map.get(field))?,
             scalar_string(map.get("changedAt"))?,
         )
     } else {
@@ -1804,7 +1861,7 @@ fn automation_workflow_fields(value: &HydratedValue) -> Option<(String, String)>
             return None;
         }
         (
-            object.get("columnId")?.as_str()?.to_string(),
+            object.get(field)?.as_str()?.to_string(),
             object.get("changedAt")?.as_str()?.to_string(),
         )
     };

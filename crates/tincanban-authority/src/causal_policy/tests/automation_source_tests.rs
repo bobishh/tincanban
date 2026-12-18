@@ -17,13 +17,19 @@ struct SourceFixture {
 
 impl SourceFixture {
     fn new(version: u8) -> Self {
+        Self::with_scope(
+            automation_grant_scope(version),
+            format!("source-scope-{version}"),
+        )
+    }
+
+    fn with_scope(scope: AutomationGrantScope, grant_id: String) -> Self {
         let (owner, owner_seed, owner_device, owner_certs) = authority([211; 32], [212; 32]);
         let (worker, worker_seed, worker_device, worker_certs) = authority([213; 32], [214; 32]);
-        let scope = automation_grant_scope(version);
         let payload = WorkspaceGrantPayload {
             kind: "workspace-grant".into(),
             version: 1,
-            grant_id: format!("source-scope-{version}"),
+            grant_id,
             workspace_id: "workspace".into(),
             person_id: worker.person_id.clone(),
             role: WorkspaceRole::Automation,
@@ -281,6 +287,22 @@ fn assert_worker_admitted(fixture: SourceFixture, expected: bool) {
         "{:#?}",
         plan.decisions
     );
+}
+
+#[test]
+fn signed_private_task_membership_admits_only_the_bound_inbox_without_sources() {
+    for (column, source, allowed) in [
+        ("lead", false, true),
+        ("other", false, false),
+        ("lead", true, false),
+    ] {
+        let mut fixture = SourceFixture::with_scope(private_task_scope(), "tasks".into());
+        fixture.card(column);
+        if source {
+            fixture.source("original", false);
+        }
+        assert_worker_admitted(fixture, allowed);
+    }
 }
 
 #[test]

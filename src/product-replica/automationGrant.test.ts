@@ -100,3 +100,15 @@ it("Given a signer that broadens the requested scope, when issuing a grant, then
     }, owner.device.deviceId),
   })).rejects.toThrow(/authorization/i)
 })
+
+it("Given private task membership, when parsing the grant, then allow one inbox and no fields or other access modes", () => {
+  const board = { version: 1, boardId: "board", columns: { inbox: "todo" }, fieldIds: [] }
+  const approved = { ...board, membership: { version: 1, definitionId: "factory" } }
+  expect(parseAutomationMembershipScope(approved)).toEqual(approved)
+  for (const patch of [{ version: 2 }, { columns: { inbox: " " } }, { columns: { inbox: "todo", lead: "lead" } },
+    { fieldIds: ["company"] }, { sources: ["email"] }]) {
+    expect(() => parseAutomationMembershipScope({ ...approved, ...patch })).toThrow()
+  }
+  expect(() => parseAutomationGrantScope({ ...board, expiresAt: Date.now() + 60_000 })).toThrow()
+  expect(() => parseStandingAutomationGrantScope({ ...board, service: { ...approved.membership, issuerKeyId: "A".repeat(43) } })).toThrow()
+})

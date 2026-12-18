@@ -21,6 +21,7 @@ type ConnectionStore = { load(): Promise<string | null>; save(value: string): Pr
 type RetainedApproval = { binding: string; workspaceId: string; fingerprint: string; packet?: string; identity?: AutomationWorkerIdentity; active?: boolean; completedIntent?: string }
 type ConnectionOptions = {
   request: AutomationConnectionRequest
+  reviewed?: ResolvedAutomationConnection
   store: ConnectionStore
   sign(input: AutomationOwnerRequestInput): Promise<unknown>
   exportPacket(identity: AutomationWorkerIdentity, workspaceId: string): Promise<string>
@@ -71,18 +72,36 @@ function existingConnectionTarget(resolved: ResolvedAutomationConnection, worksp
   return { ...resolved.existing, integrationId: resolved.integrationId, definitionId: resolved.integrationId, origin: resolved.automationOrigin }
 }
 
-function validateResolvedAccess(result: Record<string, unknown>) {
-    const configuration = result.configuration as AutomationConfiguration | undefined
-    const type = automationTypes.find(type => type.type === configuration?.type && type.version === configuration.typeVersion)
-    if (!type || !configuration || typeof configuration.name !== "string" || !configuration.name.trim() || configuration.name.length > 100) {
-      throw new Error("Reflux requested an unsupported automation configuration")
-    }
-    const existing = result.existing as ResolvedAutomationConnection["existing"]
-    if (existing != null && (typeof existing.workspaceId !== "string" || !existing.workspaceId ||
-      existing.workspaceId.length > 128 || !publicId.test(existing.executorPersonId))) {
-      throw new Error("Reflux connection does not identify an existing board and participant")
-    }
-    configuration.parameters = type.parameters.parse(configuration.parameters)
+function validateConfiguration(configuration?: AutomationConfiguration) {
+  const type = automationTypes.find(type => type.type === configuration?.type && type.version === configuration.typeVersion)
+  if (!type || !configuration || typeof configuration.name !== "string" || !configuration.name.trim() || configuration.name.length > 100 ||
+      type.type === "private-task" && Object.keys(configuration).some(key => !["name", "type", "typeVersion", "parameters"].includes(key))) {
+    throw new Error("Reflux requested an unsupported automation configuration")
+  }
+  configuration.parameters = type.parameters.parse(configuration.parameters)
+}
+
+function validateResolvedAccess(result: Record<string, unknown>, reviewed?: ResolvedAutomationConnection) {
+  validateConfiguration(result.configuration as AutomationConfiguration | undefined)
+  const existing = result.existing as ResolvedAutomationConnection["existing"]
+  if (existing != null && (typeof existing.workspaceId !== "string" || !existing.workspaceId ||
+    existing.workspaceId.length > 128 || !publicId.test(existing.executorPersonId))) {
+    throw new Error("Reflux connection does not identify an existing board and participant")
+  }
+  if (reviewed && canonicalizeJson(reviewed) !== canonicalizeJson(result)) {
+    throw new Error("Automation connection changed. Review the new request in Reflux.")
+  }
+}
+
+function enrolledIdentity(enrolled: Record<string, unknown>, resolved: ResolvedAutomationConnection, workspaceId: string) {
+  const identity = enrolled.identity as AutomationWorkerIdentity | undefined
+  if (enrolled.state !== "enrolled" || enrolled.integrationId !== resolved.integrationId ||
+      enrolled.workspaceId !== workspaceId || !identity || identity.integrationId !== resolved.integrationId ||
+      identity.origin !== resolved.automationOrigin ||
+      resolved.configuration.type === "private-task" && identity.definitionId !== undefined && identity.definitionId !== resolved.integrationId) {
+    throw new Error("Automation identity does not match this connection")
+  }
+  return identity
 }
 
 /** Retain one approved bootstrap before delivery, so a lost reply cannot issue a second grant. */
@@ -107,7 +126,7 @@ export function createAutomationConnection(options: ConnectionOptions) {
         typeof result.workflowTitle !== "string" || result.workflowTitle.length > 256) {
       throw new Error("Reflux connection no longer matches this approval request")
     }
-    validateResolvedAccess(result)
+    validateResolvedAccess(result, options.reviewed)
     return result as ResolvedAutomationConnection
   }
   async function approve(personId: string, workspaceId: string, fingerprint: string): Promise<string> {
@@ -164,10 +183,7 @@ export function createAutomationConnection(options: ConnectionOptions) {
       const ownerRequest = await options.sign({ action: "enroll", origin: resolved.automationOrigin,
         workspaceId, integrationId: resolved.integrationId, bodyHash: null })
       const enrolled = await send("enrollment", { workspaceId, ownerRequest })
-      const identity = enrolled.identity as AutomationWorkerIdentity | undefined
-      if (enrolled.state !== "enrolled" || enrolled.integrationId !== resolved.integrationId ||
-          enrolled.workspaceId !== workspaceId || !identity || identity.integrationId !== resolved.integrationId ||
-          identity.origin !== resolved.automationOrigin) throw new Error("Automation identity does not match this connection")
+      const identity = enrolledIdentity(enrolled, resolved, workspaceId)
       state.packet = await options.exportPacket(identity, workspaceId)
       state.identity = identity
       check()

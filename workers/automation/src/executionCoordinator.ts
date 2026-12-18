@@ -8,7 +8,7 @@ import { privateEmailRoutes } from "./emailRoutes";
 import { correlateApplication, emailApplicationIdentity, emailNoteText, gmailForwardingConfirmationUrl } from "./email";
 import { automationTelemetry, configureAutomationTelemetry, flushAutomationTelemetryAfter, recordAutomationException, withAutomationSpan } from "./telemetry";
 import type { JobPageFetcher } from "./extraction";
-import { AutomationReplica, AutomationAdmissionCheckpointUnavailable, AutomationControlError, automationGrantExpiry, type AutomationActivationPacket, type AutomationCandidate,
+import { AutomationReplica, AutomationAdmissionCheckpointUnavailable, AutomationControlError, automationGrantExpiry, isJobIntake, type AutomationActivationPacket, type AutomationCandidate,
   type AutomationManagementInspector, type ReplicaTransport } from "./replica";
 import { runRegisteredAutomation } from "./handlers";
 import { canonicalizeJson, sha256Base64Url } from "../../../src/domain/identityCrypto";
@@ -105,6 +105,14 @@ function participantProfileFingerprint(profile: ParticipantProfile): string {
   return canonicalizeJson([profile.identity, profile.device, profile.certificate]);
 }
 
+function activationRouting(id: string, packet: AutomationActivationPacket, configured?: AutomationIntegration): string {
+  if (!isJobIntake(packet.bindings)) return JSON.stringify({ type: "private-task", scope: packet.bindings });
+  const expiry = automationGrantExpiry(packet.grant);
+  const integration: AutomationIntegration = { ...(configured ?? { allowedForwarders: [] }), id, workspaceId: packet.workspaceId,
+    scope: { version: 1, ...packet.bindings, expiresAt: expiry === null ? null : new Date(expiry).toISOString() } };
+  return JSON.stringify(integration);
+}
+
 /** Serializes durable intake, replay protection and classification for one integration. */
 export class ExecutionCoordinator {
   private mutationQueue: Promise<unknown> = Promise.resolve();
@@ -192,20 +200,16 @@ export class ExecutionCoordinator {
     });
   }
 
-  activateOwner(registration: OwnerRegistration, packet: AutomationActivationPacket, integration: AutomationIntegration, origin: string) {
+  activateOwner(registration: OwnerRegistration, packet: AutomationActivationPacket, origin: string) {
     return this.serializeMutation(async () => {
       this.assertOwnerRegistration(registration);
-      const secret = this.env.EVENT_STORAGE_SECRET!;
-      // Activation revalidates the grant and the entire causal document before routing can become public.
-      const result = await this.activateReplicaNow(registration.integrationId, this.env.IDENTITY_STORAGE_SECRET!, secret, packet, origin);
-      if (result.ok || result.status === 503) this.ctx.storage.sql.exec("UPDATE automation_registration SET routing = ? WHERE singleton = 1", JSON.stringify(integration));
-      return result;
+      return this.activateReplicaNow(registration.integrationId, this.env.IDENTITY_STORAGE_SECRET!, this.env.EVENT_STORAGE_SECRET!, packet, origin);
     });
   }
 
   async getRegisteredIntegration(): Promise<AutomationIntegration | null> {
-    const row = this.ctx.storage.sql.exec<{ routing: string | null }>("SELECT routing FROM automation_registration WHERE singleton = 1").toArray()[0];
-    return row?.routing ? JSON.parse(row.routing) as AutomationIntegration : null;
+    const routing = this.registration()?.routing;
+    return routing && !("type" in routing) ? routing : null;
   }
 
   /** Return only admitted classifier inputs; never expose the readable workspace document. */
@@ -218,11 +222,12 @@ export class ExecutionCoordinator {
     allowedSources: { website: boolean; email: boolean };
   } | null> {
     return this.serializeMutation(async () => {
-      const integrationId = this.integrationScope();
+      const integrationId = this.intakeScope();
       const replica = await this.refreshReplica();
-      if (!replica) return null;
+      const definition = replica?.definitionForRuntime();
+      if (!replica || definition?.type === "private-task") return null;
       return { integrationId, control: replica.controlForRuntime().state,
-        definition: replica.definitionForRuntime(), employeeProfile: replica.employeeProfileForRuntime(),
+        definition, employeeProfile: replica.employeeProfileForRuntime(),
         priorityBands: replica.priorityBandsForRuntime(),
         allowedSources: { website: replica.allowsSource("website"), email: replica.allowsSource("email") } };
     });
@@ -240,18 +245,22 @@ export class ExecutionCoordinator {
   }
 
   private registration() {
-    return this.ctx.storage.sql.exec<{ owner_id: string; workspace_id: string; integration_id: string }>(
-      "SELECT owner_id, workspace_id, integration_id FROM automation_registration WHERE singleton = 1").toArray()[0];
+    const row = this.ctx.storage.sql.exec<{ owner_id: string; workspace_id: string; integration_id: string; routing: string | null }>(
+      "SELECT owner_id, workspace_id, integration_id, routing FROM automation_registration WHERE singleton = 1").toArray()[0];
+    if (!row) return;
+    const routing = row.routing ? JSON.parse(row.routing) as AutomationIntegration | { type: "private-task" } : null;
+    return { ...row, routing };
   }
 
   /** The coordinator name is the integration scope. Owner enrollment must match that scope. */
-  private integrationScope(): string {
+  private intakeScope(): string {
     const integrationId = this.ctx.id.name;
     if (!integrationId) throw new Error("Automation instance has no integration identity");
     const registration = this.registration();
     if (registration && registration.integration_id !== integrationId) {
       throw new Error("Automation registration does not match its instance identity");
     }
+    if (registration?.routing && "type" in registration.routing) throw new Error("External intake is outside the private task scope");
     return integrationId;
   }
 
@@ -324,14 +333,18 @@ export class ExecutionCoordinator {
     if (packet.grant?.payload?.personId !== profile.identity.personId) {
       return { ok: false, status: 422, error: "Automation grant subject does not match this integration identity" };
     }
-    const persist = (serialized: string) => this.saveReplicaState(storageSecret, serialized);
+    // Keep the candidate private until its admitted checkpoint and intake policy commit together.
+    let published = false;
+    const persist = async (serialized: string) => {
+      if (published) await this.saveReplicaState(storageSecret, serialized);
+    };
     const activationPacket = this.packetWithTransport(packet);
     let replica: AutomationReplica;
     try {
       const authenticated = await this.loadAuthenticatedReplicaState(storageSecret);
       if (authenticated) {
         const existing = authenticatedReplicaBytes(authenticated);
-        const state = JSON.parse(existing) as { grant: unknown; definition?: unknown; blind: AutomationActivationPacket["blind"] };
+        const state = JSON.parse(existing) as { grant: unknown; definition?: unknown; bindings: unknown; blind: AutomationActivationPacket["blind"] };
         const priorAccess = { ...state.blind, cursor: 0, lastUploaded: "" };
         const nextAccess = { ...packet.blind, cursor: 0, lastUploaded: "" };
         if (canonicalizeJson(state.grant) !== canonicalizeJson(packet.grant) ||
@@ -340,6 +353,7 @@ export class ExecutionCoordinator {
           if (!origin || packet.version !== 2) throw new Error("Scope renewal requires a signed enrolled owner request");
           replica = await AutomationReplica.renew(authenticated, { ...activationPacket, persist }, profile, origin);
         } else {
+          if (canonicalizeJson(packet.bindings) !== canonicalizeJson(state.bindings)) throw new Error("Automation scope differs from its stored activation");
           replica = await this.restoreReplica(authenticated, profile, storageSecret);
           if (replica.controlForRuntime().state === "deleted") throw new Error("Deleted automation cannot be reactivated");
         }
@@ -350,7 +364,10 @@ export class ExecutionCoordinator {
       recordAutomationException(error, { event: "automation.activation.proof_validation_failed", operation: "activation-proof-validation", integrationId });
       return { ok: false, status: 422, error: error instanceof Error ? error.message : "Activation proof validation failed" };
     }
-    await persist(replica.serialize());
+    await this.persistReplicaState(storageSecret, replica.serialize(), undefined, origin ? () => {
+      this.ctx.storage.sql.exec("UPDATE automation_registration SET routing = ? WHERE singleton = 1", activationRouting(integrationId, packet));
+    } : undefined);
+    published = true;
     await this.scheduleEarlierAlarm(Date.now() + controlPollMs);
     try { await replica.sync(); }
     catch (error) {
@@ -420,6 +437,7 @@ export class ExecutionCoordinator {
     challengeExpiresAt: number;
     payload: string;
   }): Promise<EnqueueResult> {
+    this.intakeScope();
     const now = Date.now();
     if (input.challengeExpiresAt <= now) return { error: "human-check-used" };
     const used = this.ctx.storage.sql.exec<{ nonce: string; event_id: string }>(
@@ -461,6 +479,7 @@ export class ExecutionCoordinator {
     bodyHash: string;
     payload: string;
   }): Promise<EnqueueResult> {
+    this.intakeScope();
     const existing = this.findById(input.eventId);
     if (existing) return this.existingResult(existing, input.bodyHash);
     const duplicateSource = this.ctx.storage.sql.exec<EventRow>(
@@ -481,7 +500,7 @@ export class ExecutionCoordinator {
   /** Accept one authenticated producer result without opening the board or invoking classification. */
   enqueueItemCommand(value: unknown): Promise<EnqueueResult> {
     return this.serializeMutation(async () => {
-      const command = await prepareItemCommand(value, this.integrationScope());
+      const command = await prepareItemCommand(value, this.intakeScope());
       const secret = this.env.EVENT_STORAGE_SECRET;
       if (!secret) throw new Error("Event storage encryption is not configured");
       const encryptedEvent = await encryptEventPayload(secret, command.eventId, command.event);
@@ -522,7 +541,7 @@ export class ExecutionCoordinator {
   }
 
   getItemCommandResult(commandId: string, integrationId: string) {
-    try { if (this.integrationScope() !== integrationId) return null; }
+    try { if (this.intakeScope() !== integrationId) return null; }
     catch { return null; }
     if (!this.findById(commandId)?.command_hash) return null;
     const command = this.getEvent(commandId);
@@ -999,10 +1018,7 @@ export class ExecutionCoordinator {
     if (description.state === "deleted") throw new Error("Deleted automation cannot be renewed or adopted");
     if (description.adoptionRequired !== body.adoptLegacy) throw new Error("Confirm approval before connecting this existing Worker");
     const configured = await this.getRegisteredIntegration() ?? parseIntegrations(this.env).find(value => value.id === body.integrationId);
-    const grantExpiry = automationGrantExpiry(packet.grant);
-    const routing: AutomationIntegration = { ...(configured ?? { allowedForwarders: [] }), id: body.integrationId,
-      workspaceId: body.workspaceId, scope: { version: 1, ...packet.bindings,
-        expiresAt: grantExpiry === null ? null : new Date(grantExpiry).toISOString() } };
+    const routing = activationRouting(body.integrationId, packet, configured);
     let candidate: AutomationManagementInspector | undefined;
     const persist = async (next: string) => {
       const admitted = candidate;
@@ -1013,7 +1029,7 @@ export class ExecutionCoordinator {
         this.ctx.storage.sql.exec(`INSERT INTO automation_registration (singleton, owner_id, workspace_id, integration_id, routing)
           VALUES (1, ?, ?, ?, ?) ON CONFLICT(singleton) DO UPDATE SET owner_id = excluded.owner_id,
           workspace_id = excluded.workspace_id, integration_id = excluded.integration_id, routing = excluded.routing`,
-        ownerPersonId, body.workspaceId, body.integrationId, JSON.stringify(routing));
+        ownerPersonId, body.workspaceId, body.integrationId, routing);
       });
     };
     await guard();
@@ -1029,7 +1045,7 @@ export class ExecutionCoordinator {
     }
     await guard();
     return { ok: true, status: replica.controlForRuntime().state, workspaceId: body.workspaceId, synced: true,
-      ...(grantExpiry === null ? { access: replica.accessObservationForRuntime() } : {}) };
+      ...(automationGrantExpiry(packet.grant) === null ? { access: replica.accessObservationForRuntime() } : {}) };
   }
 
   /** Authenticated HTTP requests enter the same serialized queue as activation, controls and event processing. */

@@ -71,7 +71,13 @@ card and stage; a different opening at the same company can create another Lead.
 An existing-card outcome is distinct from a new mutation and does not invent a
 storage receipt.
 
-Authorized participants can publish ordinary signed messages in workspace chat.
+For a `private-task@1` participant, the Reflux host calls `createPrivateTask`
+with the current owner, workspace, approved inbox and a stable event ID.
+After a restart, retrying that event with the same content returns the original
+card ID. Different content for the same event fails. The participant only
+accepts new tasks while the board remains private and the inbox remains active.
+
+Job intake participants can publish ordinary signed messages in workspace chat.
 The client attributes them to the owner of their signed grant as **Name
 (Automation)** while retaining the executor's signature and identity. The existing
 **Authorize automation** flow shows chat publication alongside approved card

@@ -5,7 +5,9 @@ import type { useTincanban } from "../state"
 import type { BlindReplicaConfig } from "./blindReplication"
 import type { AutomationWorkerIdentity, AutomationConfiguration } from "./automation"
 import { automationEntityId, automationLifecycle } from "../domain/automationLifecycle"
-import { isLegacyAutomationGrant, parseAutomationApproval, type LegacyAutomationGrant } from "../domain/automationApproval"
+import { isLegacyAutomationGrant, parseAutomationApproval } from "../domain/automationApproval"
+import { taskInboxes } from "../domain/automationTaskInbox"
+import { isPrivateTaskScope } from "../product-replica/automationGrant"
 import { hasEntityKind, type WorkspaceDocumentV2 } from "../domain/model"
 import { canonicalizeJson, type LocalProfile } from "../domain/identity"
 import { defaultProofStore } from "../domain/proofs"
@@ -19,7 +21,6 @@ import { assertReplicaCredentialsUnfrozen, replicaCredentialFreezeKey } from "./
 import { parseAutomationMeshConnection, type AutomationMeshConnection } from "../domain/automationMeshConnection"
 import { withWorkspaceAuthorityRaceRetry } from "./workspaceAuthorityRetry"
 
-type ApprovedGrant = LegacyAutomationGrant
 type RenewalBinding = {
   grant: ReturnType<typeof parseAutomationApproval>["grant"]
   storage?: Pick<BlindReplicaConfig, "origin" | "scopeId" | "keyEpoch" | "servicePublicKey">
@@ -28,20 +29,17 @@ type RenewalBinding = {
 /** Use one configured writer for this board; no keys or bootstrap enter the navigation handoff. */
 export async function exportAutomationConnectionPacket(tincanban: ReturnType<typeof useTincanban>,
   identity: AutomationWorkerIdentity, workspaceId: string, expectedFingerprint: string, configuration: AutomationConfiguration,
-  renewal?: RenewalBinding): Promise<string> {
-  const { automationBoardDescription } = await import("./automation")
+  renewal?: RenewalBinding, inboxColumnId?: string): Promise<string> {
   const { getReplicaConfigurations } = await import("./rusty/privateReplicaRepository")
   const profile = tincanban.getCurrentProfile()
   if (!profile || tincanban.getActiveDoc()?.id !== workspaceId) throw new Error("Open the selected board before approving automation")
-  const doc = await tincanban.readWorkspaceDoc(workspaceId)
-  if (automationBoardDescription(doc, configuration).fingerprint !== expectedFingerprint) throw new Error("Board automation settings changed. Review the updated access before approving.")
   const configs = (await getReplicaConfigurations(profile.identity.personId))
     .filter(config => config.workspaceId === workspaceId && !config.removalPending && Boolean(config.writeToken))
     .filter(config => !renewal?.storage || sameRenewalStorage(config, renewal.storage))
     .sort((left, right) => left.origin.localeCompare(right.origin))
   const mesh = await captureAutomationMeshConnection(workspaceId)
   if (!configs[0] && !mesh) throw new Error("No workspace synchronization route is available for this board.")
-  return exportApprovedAutomation(tincanban, configs[0] ?? { workspaceId }, JSON.stringify(identity), configuration, renewal, true, mesh)
+  return exportApprovedAutomation(tincanban, configs[0] ?? { workspaceId }, JSON.stringify(identity), configuration, { renewal, expectedFingerprint, mesh, inboxColumnId })
 }
 
 async function captureAutomationMeshConnection(workspaceId: string): Promise<AutomationMeshConnection | undefined> {
@@ -54,13 +52,17 @@ async function captureAutomationMeshConnection(workspaceId: string): Promise<Aut
   if (routes.length) return parseAutomationMeshConnection({ version: 1, routes })
 }
 
-export async function exportApprovedAutomation(tincanban: ReturnType<typeof useTincanban>, target: BlindReplicaConfig | { workspaceId: string }, workerIdentity: string, configuration?: AutomationConfiguration, renewal?: RenewalBinding, standing = false, mesh?: AutomationMeshConnection) {
+export async function exportApprovedAutomation(tincanban: ReturnType<typeof useTincanban>, target: BlindReplicaConfig | { workspaceId: string },
+  workerIdentity: string, configuration?: AutomationConfiguration,
+  connection?: { renewal?: RenewalBinding; expectedFingerprint: string; mesh?: AutomationMeshConnection; inboxColumnId?: string }) {
+  const { renewal, mesh, inboxColumnId, expectedFingerprint } = connection ?? {}
+  const standing = Boolean(connection)
   const workspaceId = target.workspaceId
   let config = "readToken" in target ? JSON.parse(canonicalizeJson(target)) as BlindReplicaConfig : undefined
   configuration = configuration === undefined ? undefined : JSON.parse(canonicalizeJson(configuration)) as AutomationConfiguration
   if (config) assertWorkspaceReplicaPurpose(config)
   if (!config && !mesh) throw new Error("No workspace synchronization route is available for this board.")
-  const { prepareAutomationActivation } = await import("../app/automation")
+  const { prepareAutomationActivation, automationBoardDescription } = await import("../app/automation")
   const profile = tincanban.getCurrentProfile()
   if (!profile) throw new Error("Identity unavailable")
   const prepare = async () => {
@@ -79,6 +81,9 @@ export async function exportApprovedAutomation(tincanban: ReturnType<typeof useT
   if (config && !mesh) config = await readCurrentScopeConfig(tincanban, config, profile, ensureCurrent)
   await ensureCurrent()
   const doc = await tincanban.readWorkspaceDoc(workspaceId)
+  if (connection && (!expectedFingerprint || automationBoardDescription(doc, configuration, inboxColumnId).fingerprint !== expectedFingerprint)) {
+    throw new Error("Board automation settings changed. Review the updated access before approving.")
+  }
   const worker = JSON.parse(workerIdentity) as AutomationWorkerIdentity
   if (renewal) requireRenewalBinding(doc, worker.definitionId, config, renewal)
   const capturedHeads = workspaceEditorHeads(doc).sort().join(",")
@@ -110,7 +115,7 @@ export async function exportApprovedAutomation(tincanban: ReturnType<typeof useT
     const storage = await captureApprovalStorage(standing, config, mesh)
     if (storage) assertNoOtherLegacyAutomation(doc, worker)
     const packet = await prepareAutomationActivation({ profile, doc, bytes, authorization, blind: config ?? { workspaceId },
-      worker, configuration, mesh, membership: storage?.membership, serviceIssuerKeyId: storage?.issuerKeyId,
+      worker, configuration, mesh, inboxColumnId, membership: storage?.membership, serviceIssuerKeyId: storage?.issuerKeyId,
       expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
       signingContext: async (purpose, binding) => {
         const stored = await defaultProofStore.listCertificates()
@@ -126,7 +131,6 @@ export async function exportApprovedAutomation(tincanban: ReturnType<typeof useT
   // Nothing has been persisted yet. A retry takes fresh owner evidence.
   const { packet, storage } = await withWorkspaceAuthorityRaceRetry(draftApproval, verifyOwnerDevice)
   await ensureCurrent()
-  if (renewal && !standing) requireLegacyRenewal(renewal, packet.grant)
   if (config?.historicalContentKeyVariants) {
     const { assertAutomationKeyHistorySupported } = await import("./automationInstanceClient")
     await assertAutomationKeyHistorySupported(worker.origin)
@@ -234,14 +238,7 @@ async function recordBoardApproval(tincanban: ReturnType<typeof useTincanban>, d
     scopeAuthoritySnapshot: authority.authority.scopeAuthoritySnapshot, ...(history ? { history } : {}) }
 }
 
-function requireLegacyRenewal(renewal: RenewalBinding, grant: ActivationPacket["grant"]) {
-  if (!isLegacyAutomationGrant(renewal.grant)) throw new Error("This automation already has standing access")
-  const scope = grant.payload.automation
-  if (!scope || !("expiresAt" in scope)) throw new Error("This approval has no expiration to extend")
-  requireRenewedScope(renewal.grant.payload.automation, scope)
-}
-
-export async function registerConnectionServiceAccess(tincanban: ReturnType<typeof useTincanban>,
+export async function registerConnectionServiceAccess(tincanban: Pick<ReturnType<typeof useTincanban>, "getCurrentProfile" | "readWorkspaceDoc">,
   identity: AutomationWorkerIdentity, value: unknown, ensureIdentity: () => void) {
   const packet = value as { workspaceId: string; definition: unknown; grant: unknown; blind?: BlindReplicaConfig;
     mesh?: unknown; initial: { scopeAuthoritySnapshot: unknown } }
@@ -258,6 +255,13 @@ export async function registerConnectionServiceAccess(tincanban: ReturnType<type
       entity.executor.personId !== identity.personId || entity.executor.origin !== identity.origin ||
       canonicalizeJson(parseAutomationApproval(entity.approval)) !== canonicalizeJson({ definition, grant }) ||
       await workspaceRole(doc, profile) !== "owner") throw new Error("Workspace approval changed before registering service access")
+    const scope = grant.payload.automation
+    if (isPrivateTaskScope(scope)) {
+      const board = doc.entities[scope.boardId]
+      if (!hasEntityKind(board, "board") || !taskInboxes(doc, board).some(column => column.id === scope.columns.inbox)) {
+        throw new Error("The approved inbox column is no longer available")
+      }
+    }
     ensureIdentity()
   }
   const membership = "membership" in grant.payload.automation
@@ -314,13 +318,5 @@ function requireRenewalBinding(doc: WorkspaceDocumentV2, definitionId: string | 
   if (!hasEntityKind(current, "automation") || config && renewal.storage && !sameRenewalStorage(config, renewal.storage) ||
       canonicalizeJson(parseAutomationApproval(current.approval).grant) !== canonicalizeJson(renewal.grant)) {
     throw new Error("The existing automation or its storage changed. Review the access again.")
-  }
-}
-
-function requireRenewedScope(previous: ApprovedGrant["payload"]["automation"], next: ApprovedGrant["payload"]["automation"]) {
-  const { expiresAt: previousExpiry, ...previousScope } = previous
-  const { expiresAt: nextExpiry, ...nextScope } = next
-  if (nextExpiry <= previousExpiry || canonicalizeJson(previousScope) !== canonicalizeJson(nextScope)) {
-    throw new Error("The board no longer has the same automation permissions. Review the changed access first.")
   }
 }

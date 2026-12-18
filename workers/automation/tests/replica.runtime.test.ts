@@ -1,3 +1,4 @@
+import { privateTaskApproval } from "./privateTaskFixture";
 import { authenticateReplicaState as openFixtureState, encryptReplicaValue as sealFixtureState } from "../src/replicaStateCipher";
 
 const fixtureStorageSecret = "authenticated-workerd-fixture-secret-at-least-thirty-two-bytes";
@@ -3909,17 +3910,51 @@ it("Given existing email text in job notes and a failed durable save, When retry
   expect(replica.appliedForRuntime("note-commit-event")?.changeHash).toMatch(/^[a-f0-9]{64}$/);
 });
 
-it("creates one private task in the pinned inbox across restart and rejects a different workspace or owner", async () => {
+it("rejects private task creation with a signed job intake grant", async () => {
   const data = await typedFixture(undefined, true, 2);
   const replica = await AutomationReplica.activate(data.packet, data.automation);
-  const input = { eventId: "factory-123", ownerPersonId: data.owner.identity.personId, workspaceId: data.packet.workspaceId,
-    columnId: data.packet.bindings.columns.lead, title: "Shorten startup", body: "Open the saved board offline" };
+  await expect(replica.createPrivateTask({ eventId: "factory-123", ownerPersonId: data.owner.identity.personId,
+    workspaceId: data.packet.workspaceId, columnId: data.packet.bindings.columns.lead,
+    title: "Shorten startup", body: "Open the saved board offline" })).rejects.toThrow(/scope/);
+  expect(replica.appliedForRuntime("factory-123")).toBeUndefined();
+});
+
+it("creates one private task in the pinned inbox across restart and rejects other owners, columns and operations", async () => {
+  const owner = await profileFromIdentitySeedForDevice(new Uint8Array(32).fill(7), "Owner", new Uint8Array(32).fill(8));
+  const automation = await profileFromIdentitySeedForDevice(new Uint8Array(32).fill(9), "Automation", new Uint8Array(32).fill(10));
+  const workspaceId = crypto.randomUUID();
+  const approval = await privateTaskApproval(owner, workspaceId, { integrationId: crypto.randomUUID(), origin: "https://automation.example.test",
+    personId: automation.identity.personId, identityPublicKey: automation.identity.publicKey, deviceId: automation.device.deviceId,
+    devicePublicKey: automation.device.publicKey, deviceCertificate: automation.certificate });
+  const peer = await createPeerAdvertisement(owner, workspaceId, "owner-mesh-endpoint");
+  const mesh = { version: 1 as const, routes: [{ peer, relayUrl: "https://relay.example.test" }] };
+  const transport = capturedRuntimeTransport();
+  transport.mesh = async ({ authority }, store, action) => {
+    expect(store.readChat).toBeUndefined();
+    expect(store.mergeChat).toBeUndefined();
+    return action({ authority, async publish() {} });
+  };
+  const packet = { ...approval, mesh, transport, persist: async () => {} };
+  const replica = await AutomationReplica.activate(packet, automation);
+  const input = { eventId: "factory-123", ownerPersonId: owner.identity.personId, workspaceId,
+    columnId: approval.bindings.columns.inbox, title: "Shorten startup", body: "Open the saved board offline" };
   await expect(replica.createPrivateTask({ ...input, workspaceId: "other" })).rejects.toThrow(/scope/);
   await expect(replica.createPrivateTask({ ...input, ownerPersonId: "other" })).rejects.toThrow(/scope/);
-  await expect(replica.createPrivateTask({ ...input, columnId: data.packet.bindings.columns.interview })).rejects.toThrow(/scope/);
+  await expect(replica.createPrivateTask({ ...input, columnId: "other" })).rejects.toThrow(/scope/);
   const first = await replica.createPrivateTask(input);
-  const restored = await AutomationReplica.restore(await authenticatedFixture(replica.serialize()), data.automation, async () => {}, data.packet.transport);
+  const restored = await AutomationReplica.restore(await authenticatedFixture(replica.serialize()), automation, async () => {}, transport);
   expect(await restored.createPrivateTask(input)).toEqual({ cardId: first.cardId, duplicate: true });
-  expect(restored.candidates()).toMatchObject([{ cardId: first.cardId, title: input.title, columnId: input.columnId, sources: [] }]);
+  const document = Automerge.load<WorkspaceDocumentV2>(decodeBlindBytes(JSON.parse(restored.serialize()).rawDocument));
+  try {
+    const items = Object.values(document.entities).filter(isItem);
+    expect(items).toMatchObject([{ id: first.cardId, title: input.title, body: input.body, placement: { parentId: input.columnId } }]);
+    expect(items[0]!.values).toEqual({});
+  } finally { Automerge.free(document); }
   await expect(restored.createPrivateTask({ ...input, body: "Rebound" })).rejects.toThrow(/conflict/);
+  expect(restored.allowsSource("website")).toBe(false);
+  expect(restored.allowsSource("email")).toBe(false);
+  await expect(restored.createLead("website", { company: "Company", role: "Engineer" }, {})).rejects.toThrow(/scope/);
+  await expect(restored.moveCard("move", first.cardId, input.columnId, { columnId: input.columnId, changedAt: "" })).rejects.toThrow(/scope/);
+  await expect(restored.appendEmailNote("note", first.cardId, {} as never)).rejects.toThrow(/scope/);
+  await expect(restored.postSummary("summary", "Message")).rejects.toThrow(/scope/);
 });

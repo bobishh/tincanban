@@ -53,3 +53,17 @@ it("Given a standing Mesh membership, when restoring approval, then retain it wi
     membership: { ...membership, definitionId: "different" },
   })))).toThrow()
 })
+
+it("Given a private task grant, when loading a signed approval, then reject job scope swaps, sources or changed permissions", () => {
+  const job = approval()
+  const definition = { ...job.definition, payload: { ...job.definition.payload, type: "private-task",
+    parameters: {}, permissions: ["workspace.read", "board.item.create"] } }
+  const grant = { ...job.grant, payload: { ...job.grant.payload, automation: { version: 1, boardId: "board",
+    columns: { inbox: "todo" }, fieldIds: [], membership: { version: 1, definitionId: definition.payload.id } } } }
+  expect(parseAutomationApproval(JSON.stringify({ definition, grant }))).toEqual({ definition, grant })
+  for (const value of [
+    { definition: job.definition, grant }, { definition, grant: job.grant },
+    { definition: { ...definition, payload: { ...definition.payload, parameters: { sources: ["website"] } } }, grant },
+    { definition: { ...definition, payload: { ...definition.payload, permissions: job.definition.payload.permissions } }, grant },
+  ]) expect(() => parseAutomationApproval(JSON.stringify(value))).toThrow()
+})

@@ -1,11 +1,12 @@
 import type { evaluateWorkspaceCheckpoint, evaluateWorkspaceCheckpointInWorker } from "../runtime/workspaceEnginePolicy"
 import type { WorkspaceWriteAuthorityEvidence } from "../product-replica"
-import type { AutomationGrantScope, WorkspaceGrant } from "../domain/model"
-import { createAutomationMembershipGrant, createStandingAutomationWorkspaceGrant,
-  type AutomationMembershipGrant, type StandingAutomationWorkspaceGrant } from "../product-replica/automationGrant"
+import type { WorkspaceGrant } from "../domain/model"
+import { createAutomationMembershipGrant, createStandingAutomationWorkspaceGrant, validJobColumns,
+  type AutomationMembershipGrant, type AutomationMembershipScope, type StandingAutomationWorkspaceGrant } from "../product-replica/automationGrant"
 import type { SignedEnvelope } from "../domain/identityCrypto"
 import { canonicalizeJson, publicKeyId, verifyEnvelope, type LocalProfile } from "../domain/identity"
 import { automationTypes, parseAutomationDefinition, type AutomationDefinition } from "../domain/automationContract"
+import { taskInboxes } from "../domain/automationTaskInbox"
 import { hasEntityKind, type DeviceCertificate, type WorkspaceDocumentV2 } from "../domain/model"
 import { createAutomationWorkspaceGrant, validateCertificateChain, verifyWorkspaceGrant } from "../domain/proofs"
 import { encodeBlindBytes } from "@meta-uber/mesh-replication/rusty-replica"
@@ -36,7 +37,7 @@ type AutomationAuthorization = { version: 1; records: unknown[]; authority: {
 type AutomationActivationInput<A extends AutomationAuthorization, B extends { workspaceId: string }> = {
   profile: LocalProfile; doc: WorkspaceDocumentV2; bytes: Uint8Array; authorization: A;
   blind: B; worker: AutomationWorkerIdentity; expiresAt: number; configuration?: AutomationConfiguration;
-  mesh?: AutomationMeshConnection; membership?: boolean; serviceIssuerKeyId?: string;
+  mesh?: AutomationMeshConnection; membership?: boolean; serviceIssuerKeyId?: string; inboxColumnId?: string;
   signingContext?: (purpose: string, binding: Record<string, string | number>) => Promise<VerifiedSigningContext>
 }
 
@@ -70,7 +71,7 @@ export async function prepareAutomationActivation<
     throw new Error("Only the verified workspace owner can approve automation")
   }
   await validateWorkerIdentity(profile, worker)
-  let bindings = selectAutomationBindings(doc)
+  let bindings = selectAutomationBindings(doc, input.configuration, input.inboxColumnId)
   const definitionId = worker.definitionId ?? worker.integrationId ?? worker.personId
   const existing = doc.entities[automationEntityId(definitionId)]
   const { expiresAt, serviceIssuerKeyId, mesh } = input
@@ -94,18 +95,31 @@ export async function prepareAutomationActivation<
   const grantContext = await contextFor("workspace-grant", { workspaceId: doc.id, personId: worker.personId,
     accessEpoch: authorization.authority.currentEpoch })
   initial.authorization = carryActivationSignerEvidence(profile, authorization, grantContext)
-  const scope = automationBoardScope(typeVersion, bindings, signedFieldOrder)
   const issuer = signingEvidence(grantContext)
   const intent = { workspaceId: doc.id, personId: worker.personId, accessEpoch: authorization.authority.currentEpoch }
   const signer = { personId: grantContext.personId, deviceId: grantContext.deviceId, publicKey: issuer.identity.publicKey,
     certificates: issuer.certificates, sign: <T extends { kind: string }>(payload: T) => signWithContext(grantContext, payload) }
-  const grant = membership ? await createAutomationMembershipGrant(profile, {
-    ...intent, scope: { ...scope, membership: { version: 1, definitionId } },
-  }, signer) : serviceIssuerKeyId ? await createStandingAutomationWorkspaceGrant(profile, {
-    ...intent, scope: { ...scope, service: { version: 1, definitionId, issuerKeyId: serviceIssuerKeyId } },
-  }, signer)
-    : await createAutomationWorkspaceGrant(profile, doc.id, worker.personId, { ...scope, expiresAt },
+  const grant = await issueGrant()
+  async function issueGrant() {
+    const { boardId, columns } = bindings
+    if (columns.inbox !== undefined) {
+      if (!membership || type.type !== "private-task" || typeVersion !== 1) throw new Error("Private tasks require workspace membership")
+      return createAutomationMembershipGrant(profile, { ...intent,
+        scope: { version: 1, boardId, columns, fieldIds: [], membership: { version: 1, definitionId } },
+      }, signer)
+    }
+    const fieldIds = Object.values(bindings.fieldIds)
+    const scope = { version: typeVersion, boardId, columns,
+      fieldIds: signedFieldOrder?.filter(id => fieldIds.includes(id)) ?? fieldIds }
+    if (membership) return createAutomationMembershipGrant(profile, {
+      ...intent, scope: { ...scope, membership: { version: 1, definitionId } },
+    }, signer)
+    if (serviceIssuerKeyId) return createStandingAutomationWorkspaceGrant(profile, {
+      ...intent, scope: { ...scope, service: { version: 1, definitionId, issuerKeyId: serviceIssuerKeyId } },
+    }, signer)
+    return createAutomationWorkspaceGrant(profile, doc.id, worker.personId, { ...scope, expiresAt },
       authorization.authority.currentEpoch, grantContext)
+  }
   const definition: AutomationDefinition = parseAutomationDefinition({
     kind: "automation-definition", version: 1, id: definitionId,
     name: configured?.title ?? type.title, type: type.type, typeVersion: type.version,
@@ -125,27 +139,22 @@ async function resolveExistingActivation({ existing, bindings, input }: {
   if (!hasEntityKind(existing, "automation")) throw new Error("Automation instance ID is occupied")
   const { profile, worker, authorization, doc, bytes, configuration, serviceIssuerKeyId, mesh } = input
   const membership = Boolean(mesh || input.membership)
-  const previous = parseAutomationApproval(existing.approval)
+  const approval = parseAutomationApproval(existing.approval)
   const priorBindings = { ...bindings, columns: { ...bindings.columns } }
-  if (!previous.grant.payload.automation.columns.applied) delete priorBindings.columns.applied
-  const approval = await existingAutomationApproval(existing, profile, worker, authorization, doc.id, priorBindings, bytes,
+  if (!approval.grant.payload.automation.columns.applied) delete priorBindings.columns.applied
+  await verifyExistingAutomationApproval(existing, approval, profile, worker, authorization, doc.id, priorBindings, bytes,
     Boolean(configuration || serviceIssuerKeyId || membership), serviceIssuerKeyId, membership)
-  const existingMembership = "membership" in approval.grant.payload.automation
   if (!serviceIssuerKeyId && !membership) return configuration ? { bindings, configuration } : { bindings: priorBindings, approval }
-  if (existingMembership || serviceIssuerKeyId && !isLegacyAutomationGrant(approval.grant)) return { bindings: priorBindings, approval }
   const { name, type, typeVersion, parameters } = approval.definition.payload
   const existingConfiguration = { name, type, typeVersion, parameters }
   if (configuration && canonicalizeJson(configuration) !== canonicalizeJson(existingConfiguration)) {
     throw new Error("Automation access upgrade must preserve the existing configuration")
   }
+  if ("membership" in approval.grant.payload.automation || serviceIssuerKeyId && !isLegacyAutomationGrant(approval.grant)) {
+    return { bindings: priorBindings, approval }
+  }
   return { bindings: priorBindings, configuration: existingConfiguration,
     signedFieldOrder: approval.grant.payload.automation.fieldIds }
-}
-
-function automationBoardScope(version: 1 | 2, bindings: ReturnType<typeof selectAutomationBindings>, signedFieldOrder?: readonly string[]) {
-  const fieldIds = Object.values(bindings.fieldIds)
-  return { version, boardId: bindings.boardId, columns: bindings.columns,
-    fieldIds: signedFieldOrder?.filter(id => fieldIds.includes(id)) ?? fieldIds }
 }
 
 function configuredActivation(
@@ -153,12 +162,13 @@ function configuredActivation(
 ) {
   const { doc } = input
   const board = doc.entities[bindings.boardId]
-  const configured = hasEntityKind(board, "board") ? board.automation?.types.at(-1) : undefined
+  const workflow = hasEntityKind(board, "board") && bindings.columns.inbox === undefined ? board.automation : undefined
+  const configured = workflow?.types.at(-1)
   const typeVersion = supportedGrantVersion(input.configuration?.typeVersion ?? configured?.version)
   const type = automationTypes.find(value => value.type === (input.configuration?.type ?? configured?.type) && value.version === typeVersion)
-  if (!type) throw new Error("Automation type version is unsupported")
+  if (!type || (type.type === "private-task") !== (bindings.columns.inbox !== undefined)) throw new Error("Automation type version is unsupported")
   const parameters = input.configuration?.parameters ?? configured?.defaults ?? type.defaults
-  applyBindingConditions(hasEntityKind(board, "board") ? board.automation?.conditions ?? [] : [], bindings, parameters)
+  applyBindingConditions(workflow?.conditions ?? [], bindings, parameters)
   return { configured, type, parameters, typeVersion }
 }
 
@@ -187,38 +197,58 @@ async function validateWorkerIdentity(profile: LocalProfile, worker: AutomationW
   if (!isAutomationOrigin(worker.origin)) throw new Error("Worker public identity must include its service origin")
 }
 
-export function automationBoardDescription(doc: WorkspaceDocumentV2, configuration?: AutomationConfiguration) {
+export function automationBoardDescription(doc: WorkspaceDocumentV2, configuration?: AutomationConfiguration, inboxColumnId?: string) {
+  if (configuration?.type === "private-task") {
+    const board = activeBoard(doc)
+    const inboxes = taskInboxes(doc, board).map(({ id, title }) => ({ id, title,
+      fingerprint: canonicalizeJson([doc.id, board.id, board.title, id, title, configuration]) }))
+    const selected = inboxes.find(column => column.id === inboxColumnId)
+    if (inboxColumnId && !selected) throw new Error("Select an active inbox column")
+    return { title: board.title, columns: [], fields: [], inboxes, fingerprint: selected?.fingerprint ?? "" }
+  }
   const bindings = selectAutomationBindings(doc)
   configuredActivation({ doc, configuration }, bindings)
   const board = doc.entities[bindings.boardId]!
-  return { title: board.title, columns: Object.values(bindings.columns).map(id => doc.entities[id!]!.title),
-    fields: Object.values(bindings.fieldIds).map(id => doc.entities[id]!.title),
+  return { title: board.title, columns: Object.values<string | undefined>(bindings.columns).map(id => doc.entities[id!]!.title),
+    inboxes: [], fields: Object.values(bindings.fieldIds).map(id => doc.entities[id]!.title),
     fingerprint: canonicalizeJson([doc.id, bindings, configuration, hasEntityKind(board, "board") ? board.automation : null]) }
 }
 
-function selectAutomationBindings(doc: WorkspaceDocumentV2) {
+function activeBoard(doc: WorkspaceDocumentV2) {
   const boards = Object.values(doc.entities).filter(entity => hasEntityKind(entity, "board") && !entity.archivedAt)
   if (boards.length !== 1 || !hasEntityKind(boards[0], "board")) throw new Error("Select a workspace with one active board")
-  const board = boards[0]
+  return boards[0]
+}
+
+function selectAutomationBindings(doc: WorkspaceDocumentV2, configuration?: AutomationConfiguration, inboxColumnId?: string): {
+  boardId: string; columns: AutomationMembershipScope["columns"]; fieldIds: Record<string, string>
+} {
+  const board = activeBoard(doc)
+  if (configuration?.type === "private-task") {
+    const inbox = taskInboxes(doc, board).find(column => column.id === inboxColumnId)
+    if (!inbox) throw new Error("Select an active inbox column")
+    return { boardId: board.id, columns: { inbox: inbox.id }, fieldIds: {} }
+  }
   if (!board.automation) throw new Error("Configure automation bindings on this board")
   const resolve = (refs: Record<string, string>, kind: "column" | "field") => Object.fromEntries(Object.entries(refs).map(([key, id]) => {
     const entity = doc.entities[id]
     if (!entity || !hasEntityKind(entity, kind) || entity.archivedAt || entity.placement.parentId !== board.id) throw new Error(`Required automation binding is missing: ${key}`)
     return [key, id]
   }))
-  return { boardId: board.id, columns: resolve(board.automation.bindings.columns, "column") as AutomationGrantScope["columns"],
-    fieldIds: resolve(board.automation.bindings.fieldIds, "field") }
+  const columns = resolve(board.automation.bindings.columns, "column")
+  if (!validJobColumns(columns)) throw new Error("Required job automation columns are invalid")
+  return { boardId: board.id, columns, fieldIds: resolve(board.automation.bindings.fieldIds, "field") }
 
 }
 
-async function existingAutomationApproval(existing: WorkspaceDocumentV2["entities"][string], profile: LocalProfile,
+async function verifyExistingAutomationApproval(existing: WorkspaceDocumentV2["entities"][string],
+  approval: ReturnType<typeof parseAutomationApproval>, profile: LocalProfile,
   worker: AutomationWorkerIdentity, authorization: AutomationAuthorization, workspaceId: string,
   bindings: ReturnType<typeof selectAutomationBindings>, bytes: Uint8Array, renewal = false, serviceIssuerKeyId?: string, membership = false) {
     if (!hasEntityKind(existing, "automation") || existing.executor.personId !== worker.personId || existing.executor.origin !== worker.origin) {
       throw new Error("Automation instance is already bound to another executor")
     }
     if (automationLifecycle(existing).state === "deleted") throw new Error("Deleted automation cannot be reactivated")
-    const approval = parseAutomationApproval(existing.approval)
     const grant = approval.grant
     if (!membership) assertTransportCompatibleApproval(grant, serviceIssuerKeyId)
     const epochChanged = approval.grant.payload.accessEpoch !== authorization.authority.currentEpoch
@@ -233,7 +263,6 @@ async function existingAutomationApproval(existing: WorkspaceDocumentV2["entitie
       canonicalizeJson([...approval.grant.payload.automation.fieldIds].sort()) !== canonicalizeJson(Object.values(bindings.fieldIds).sort())) {
       throw new Error("Existing automation approval is expired or its scope changed; review and renew this instance")
     }
-    return approval
 }
 
 function assertTransportCompatibleApproval(grant: ReturnType<typeof parseAutomationApproval>["grant"], issuerKeyId?: string) {
