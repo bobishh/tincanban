@@ -9,8 +9,19 @@ const definition = () => ({
 })
 
 it("Given the supported type registry, when creating a definition, then its version, parameters, rights and scope are explicit", () => {
-  expect(automationTypes.map(type => [type.type, type.version])).toEqual([["job-intake", 1], ["job-intake", 2]])
+  expect(automationTypes.map(type => [type.type, type.version])).toEqual([
+    ["job-intake", 1], ["job-intake", 2], ["private-task", 1],
+  ])
   expect(parseAutomationDefinition(definition())).toEqual(definition())
+})
+
+it("Given a private task definition, accept only task creation and empty parameters", () => {
+  const task = { ...definition(), type: "private-task", parameters: {},
+    permissions: ["workspace.read", "board.item.create"] }
+
+  expect(parseAutomationDefinition(task)).toEqual(task)
+  expect(() => parseAutomationDefinition({ ...task, parameters: { sources: ["email", "website"] } })).toThrow()
+  expect(() => parseAutomationDefinition({ ...task, permissions: definition().permissions })).toThrow()
 })
 
 it.each([
