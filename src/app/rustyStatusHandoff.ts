@@ -40,7 +40,9 @@ export function createRustyStatusReply(request: RustyStatusRequest, configs: Bli
       if (paused.has(board.id) || matches.length !== 1) return { ...base, status: "Sync paused", access: "not-confirmed" }
       const config = matches[0]!
       const state = health[replicaKey(config)]
-      return { ...base, status: replicaStatus(config, state, now),
+      // Rusty's status@1 reader accepts a fixed set of labels.
+      const status = replicaStatus(config, state, now)
+      return { ...base, status: status === "Device error" ? "Sync paused" : status === "Awaiting confirmation" ? "Syncing" : status,
         access: config.boardAccess?.mode === "read" || !config.writeToken ? "read-only" : "read-write",
         ...(state?.lastSyncedAt ? { lastSyncedAt: state.lastSyncedAt } : {}) }
     }) }

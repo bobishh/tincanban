@@ -7,7 +7,7 @@ import type { BoardReplicaRead } from "./replicationHealth"
 import type { AttachmentCoverageStatus } from "./attachmentReplicationTypes"
 
 type App = Pick<ReturnType<typeof useTincanban>, "getCurrentProfile">
-type SyncOptions = { send: boolean; changed?: boolean; observe?: (value: BoardReplicaRead) => void; reportCoverage?: (status: AttachmentCoverageStatus[]) => void; reportPressure?: (value: { baselineId: string | null; admittedChanges: number; encodedBytes: number; archiveRequired: boolean }) => void }
+type SyncOptions = { send: boolean; changed?: boolean; onResponse?: () => void; observe?: (value: BoardReplicaRead) => void; reportCoverage?: (status: AttachmentCoverageStatus[]) => void; reportPressure?: (value: { baselineId: string | null; admittedChanges: number; encodedBytes: number; archiveRequired: boolean }) => void }
 const activeMirrors = new Map<string, Promise<boolean>>()
 
 export async function syncWorkspace(app: App, config: BlindReplicaConfig, guard: () => void, options: SyncOptions): Promise<boolean> {
@@ -52,7 +52,12 @@ async function runWorkspaceMirror(app: App, config: BlindReplicaConfig, guard: (
     await access.ensureCurrent()
     const runtime = await openBrowserWorkspaceEngine({ workspace: config.workspaceId, profile: access.profile,
       genesisOwner, restore: true,
-      archiveAuthority: authority.scopeAuthoritySnapshot, mirror: access.mirror, rusty: access.rusty,
+      archiveAuthority: authority.scopeAuthoritySnapshot, mirror: access.mirror,
+      rusty: { ...access.rusty, fetch: async (input, init) => {
+        const response = await access.rusty.fetch(input, init)
+        if (response.ok) options.onResponse?.()
+        return response
+      } },
       assertActive: guard, connect: async () => { throw new Error("Peer routes are managed by the Iroh host") }, handshake: () => undefined,
       notify: () => { void import("../../statePersistence").then(({ reconcile }) => reconcile(defaultStorage, true, config.workspaceId)).catch(() => undefined) },
     })

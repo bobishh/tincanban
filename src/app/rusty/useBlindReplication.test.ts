@@ -580,6 +580,7 @@ it("Given the full pass is still checking the profile, when the user returns to 
     windowEvents.dispatchEvent(restored)
     await vi.waitFor(() => expect(runtime.workspaceSync).toHaveBeenCalledTimes(2), { timeout: 500 })
     expect(controller.statuses.value[replicaKey(f.workspace)]?.phase).toBe("syncing")
+    expect(controller.boardFreshness.value.phase).toBe("checked")
     freshRead.resolve(true)
     await vi.waitFor(() => expect(controller.statuses.value[replicaKey(f.workspace)]?.phase).toBe("synced"))
     expect(controller.statuses.value[replicaKey(f.identity)]?.phase).toBe("syncing")
@@ -798,7 +799,7 @@ it("Given personal replication fails, when a board sync succeeds, then health di
   expect(runtime.workspaceSync, controller.error.value).toHaveBeenCalled()
   expect(controller.statuses.value[replicaKey(f.identity)]).toMatchObject({ phase: "paused" })
   expect(controller.statuses.value[replicaKey(f.workspace)]?.phase).toBe("synced")
-  expect(controller.deviceSyncIssues.value[replicaKey(f.identity)]).toContain("Profile sync paused on this device")
+  expect(controller.deviceSyncIssues.value[replicaKey(f.identity)]).toContain("Profile sync failed on this device")
   expect(controller.profilePermissionUpdates.value).toEqual([])
 })
 
@@ -922,7 +923,7 @@ it("Given local settings fail before replica construction, when the device retri
   let controller: ReturnType<typeof useBlindReplication>
   try {
     controller = f.start()
-    await vi.waitFor(() => expect(controller.deviceSyncIssues.value.session).toContain("Sync paused on this device"))
+    await vi.waitFor(() => expect(controller.deviceSyncIssues.value.session).toContain("Sync failed on this device"))
     expect(controller.statuses.value).toEqual({})
     expect(controller.error.value).not.toContain("raw-local-startup-failure")
   } finally { read.mockRestore() }

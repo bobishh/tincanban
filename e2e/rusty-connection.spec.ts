@@ -393,9 +393,17 @@ test("Given a phone reopens a cached board, when Rusty is delayed or unreachable
     await expect(dialog.locator(".mesh-connection-summary")).toContainText("Connected via Rusty")
     expect((await toolbar.boundingBox())!.height).toBe(pendingHeight)
 
+    const server = dialog.getByRole("region", { name: "Rusty", exact: true })
+    await expect(server.getByRole("status")).toHaveText("Synced")
+    await expect(server.locator("time")).toHaveText([/^Board last synced /, /^Profile last synced /])
     gate = Promise.withResolvers<void>()
+    const poll = mobile.waitForRequest(inventory)
     await mobile.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })))
-    await expect(freshness).toHaveText("Checking Rusty…")
+    await poll
+    await expect(freshness).toHaveText(/^Rusty checked \d{2}:\d{2}$/)
+    await expect(server.getByRole("status")).toHaveText("Synced")
+    await expect(dialog.locator(".mesh-connection-summary")).toContainText("Connected via Rusty")
+    await expectFaviconColor(mobile, "#69db7c")
     unavailable = true
     gate.resolve()
     await expect(freshness).toHaveText("Rusty check failed")
@@ -425,6 +433,8 @@ test("Given a phone reopens a cached board, when Rusty is delayed or unreachable
     await sourceDetail.getByRole("textbox", { name: "Quick note", exact: true }).fill(note)
     await sourceDetail.getByRole("button", { name: "Add note", exact: true }).click()
     await expect(freshness).toHaveText("Applying updates…", { timeout: 10_000 })
+    await expectFaviconColor(mobile, "#69db7c")
+    await expect(dialog.locator(".mesh-connection-summary")).toContainText("Connected via Rusty")
     expect((await toolbar.boundingBox())!.height).toBe(pendingHeight)
     download.resolve()
     await expect(freshness).toHaveText(/^Rusty checked \d{2}:\d{2}$/)

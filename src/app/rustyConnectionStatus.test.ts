@@ -12,6 +12,15 @@ it("Given board and Identity delivery share a Rusty, when displaying connections
   }, "workspace", true, now)).toMatchObject([{ origin: board.origin, status: "Synced", lastSyncedAt: now }])
 })
 
+it("Given a connected board, when the profile fails locally, then identify the affected copy and automatic retry", () => {
+  const state = rustyConnectionStates([board], [identity], {
+    [`${board.origin}/board`]: { ...confirmed, phase: "syncing" },
+    [`${board.origin}/identity`]: { phase: "paused", lastSyncedAt: now - 60_000 },
+  }, "workspace", true, now)
+  expect(state[0]).toMatchObject({ status: "Partial sync", lastSyncedAt: now, profileSyncedAt: now - 60_000,
+    errors: [expect.stringMatching(/^Profile sync failed on this device.*retry automatically/)] })
+})
+
 it("Given a confirmed board and a failed profile, when displaying their Rusty, then report partial sync and identify the failed profile", () => {
   expect(rustyConnectionStates([board], [identity], {
     [`${board.origin}/board`]: confirmed,

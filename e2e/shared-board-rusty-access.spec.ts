@@ -132,7 +132,7 @@ test("Given three distinct identities and owner-configured Rusty, when owner clo
       try {
         await visitor.evaluate(() => window.dispatchEvent(new Event("online")))
         await expect.poll(() => inventoryRequested, { timeout: 10_000 }).toBe(true)
-        await expect(freshness).toContainText("Checking Rusty")
+        await expect(freshness).toContainText(/Rusty checked \d{2}:\d{2}/)
         expect({ search: await search.boundingBox(), freshness: await freshness.boundingBox() }).toEqual(confirmedLayout)
         await page.evaluate(async () => {
           const app = (await import("/src/test/stateFixture.ts")).useTincanban()
@@ -140,8 +140,8 @@ test("Given three distinct identities and owner-configured Rusty, when owner clo
         })
         const item = visitor.getByRole("button", { name: "Open Peer delivered first", exact: true })
         await expect(item).toBeVisible({ timeout: 12_000 })
-        await expect(freshness).toContainText(/Peer checked \d{2}:\d{2}/)
-        await expect(freshness).toContainText("Checking Rusty")
+        await expect(freshness).toContainText("Peer connected")
+        await expect(freshness).toContainText(/Rusty checked \d{2}:\d{2}/)
         const downloaded = visitor.waitForResponse(response => {
           const url = new URL(response.url())
           return response.ok() && response.request().method() === "GET" && url.origin === rusty.origin && url.pathname.startsWith(`${objects}/`)
@@ -180,7 +180,7 @@ test("Given three distinct identities and owner-configured Rusty, when owner clo
       await reader!.getByRole("button", { name: "Sync", exact: true }).click()
       const freshness = reader!.getByRole("dialog", { name: "Device sync" }).getByRole("status", { name: "Board freshness" })
       await expect(freshness).toContainText(/Rusty checked \d{2}:\d{2}/)
-      await expect(freshness).not.toContainText("Peer checked")
+      await expect(freshness).not.toContainText("Peer connected")
       await expect(reader!.getByRole("region", { name: "Rusty", exact: true }).getByText("Synced", { exact: true })).toBeVisible()
       expect(readerWrites).toEqual([])
       await reader!.screenshot({ path: testInfo.outputPath("visitor-rusty-owner-offline.png") })

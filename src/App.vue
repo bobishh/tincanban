@@ -122,9 +122,8 @@ const boardFreshnessLabels = computed(() => {
   if (!confirmedRole.value) return []
   const { peer, rusty } = boardFreshness.value
   const labels: string[] = []
-  if (peer.phase === "checked") labels.push(`Peer checked ${boardCheckTime.format(peer.checkedAt)}`)
-  else if (peer.phase !== "unknown") labels.push({ checking: "Checking peer…", "catching-up": "Applying peer updates…",
-    unavailable: "Peer unavailable", overdue: "Peer check overdue" }[peer.phase])
+  if (peer === "connected") labels.push("Peer connected")
+  else if (peer === "unavailable") labels.push("Peer unavailable")
   if (rusty.phase === "checked") labels.push(`Rusty checked ${boardCheckTime.format(rusty.checkedAt)}`)
   else if (rusty.phase !== "unknown") labels.push({ checking: "Checking Rusty…",
     "catching-up": labels.length ? "Applying Rusty updates…" : "Applying updates…",

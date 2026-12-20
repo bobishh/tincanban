@@ -41,9 +41,9 @@ test("Given a local persistence error, when sync stops, then report a device pro
     throw new Error("Replica progress generation changed during persistence")
   }, () => true, issues)
   expect(message).toBeUndefined()
-  expect(replicaStatus(config, statuses.value[replicaKey(config)], Date.now())).toBe("Sync paused")
+  expect(replicaStatus(config, statuses.value[replicaKey(config)], Date.now())).toBe("Device error")
   expect(statuses.value[replicaKey(config)]?.error).toBeUndefined()
-  expect(issues.value[replicaKey(config)]).toBe("Board sync paused on this device. Your saved changes are retained. Sync retries automatically.")
+  expect(issues.value[replicaKey(config)]).toBe("Board sync failed on this device. Changes are saved locally. Tincanban will retry automatically.")
 })
 
 test("Given an actual transport failure, when sync stops, then show a safe server error without exposing raw transport details", async () => {
@@ -130,4 +130,18 @@ test("Given Rusty denies access, when sync reports the HTTP response, then reque
   await recordReplicaHealth(config, statuses, async () => { throw rustyRequestFailure(new Error("private-access-detail"), 403) }, () => true)
   expect(replicaStatus(config, statuses.value[replicaKey(config)], Date.now())).toBe("Access required")
   expect(statuses.value[replicaKey(config)]?.error).toBe("Rusty access needs attention. Check device access.")
+})
+
+test("Given a local failure after a successful board request, when another poll starts, then retain connectivity and the failure until recovery", async () => {
+  const key = replicaKey(config)
+  const now = Date.now()
+  const statuses = ref<Record<string, ReplicaHealth>>({ [key]: { phase: "synced", lastSyncedAt: now } })
+  await recordReplicaHealth(config, statuses, async () => { throw new Error("Local read failed") }, () => true)
+  const retry = Promise.withResolvers<boolean>()
+  const run = recordReplicaHealth(config, statuses, () => retry.promise, () => true)
+  try {
+    expect(replicationPresence("offline", [config], statuses.value, config.workspaceId, now)).toBe("connected")
+    expect(replicaStatus(config, statuses.value[key], now)).toBe("Device error")
+  } finally { retry.resolve(true); await run }
+  expect(replicaStatus(config, statuses.value[key], now)).toBe("Synced")
 })

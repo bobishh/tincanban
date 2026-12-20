@@ -10,7 +10,6 @@ import { useWorkspaceChat } from "../chat/useWorkspaceChat"
 import { defaultBoardFilters, type BoardFilters } from "../filters"
 import { useBlindReplication } from "./rusty/useBlindReplication"
 import { useDeviceSync } from "./peer/useDeviceSync"
-import type { BoardFreshness } from "./rusty/replicationHealth"
 import { meshTrace } from "../diagnostics/meshTrace"
 import { useAppMesh } from "./useAppMesh"
 import { configureAttachmentFetcher } from "../attachments"
@@ -152,7 +151,7 @@ function useAppCollaboration(tincanban: ReturnType<typeof useTincanban>, ui: Ret
     const peers = sync.meshPeers.value.filter(peer =>
       peer.workspaceId === tincanban.activeWorkspace.id && peer.deviceId !== sync.localDeviceId.value && !peer.revokedAt)
     const online = sync.networkOnline.value !== false && peers.some(peer => peer.online)
-    const peer: BoardFreshness = { phase: online ? "checking" : peers.length ? "unavailable" : "unknown" }
+    const peer = online ? "connected" : peers.length ? "unavailable" : "unknown"
     return { rusty: blindReplication.boardFreshness.value, peer }
   })
   configureAttachmentFetcher(descriptor => {

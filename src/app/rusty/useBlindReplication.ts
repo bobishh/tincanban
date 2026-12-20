@@ -7,7 +7,7 @@ import { createPrivateReplicationActions } from "./privateReplicationActions"
 import { createPrivateReplicaUserActions } from "./privateReplicaUserActions"
 import { startPrivateReplicationTriggers } from "./privateReplicationTriggers"
 import { computed, onBeforeUnmount, watch } from "vue"
-import { replicaConfirmationLifetime, replicaKey, type BoardFreshness, type BoardReplicaRead } from "./replicationHealth"
+import { isRecent, lastConfirmedSync, replicaKey, type BoardFreshness, type BoardReplicaRead } from "./replicationHealth"
 import type { useTincanban } from "../../state"
 import { subscribeIdentityDevicePreferences } from "../identity/identityDevicePreferenceEvents"
 import { createPrivateReplicaRuntime } from "./privateReplicaLoop"
@@ -35,15 +35,13 @@ export function useBlindReplication(tincanban: App) {
   const boardFreshness = computed<BoardFreshness>(() => {
     const active = configs.value.filter(config => config.workspaceId === tincanban.activeWorkspace.id && !config.removalPending)
     const observations = active.map(config => statuses.value[replicaKey(config)])
-    const confirmed = observations.filter(value => value?.phase === "synced" && value.lastSyncedAt !== undefined)
-      .sort((left, right) => right!.lastSyncedAt! - left!.lastSyncedAt!)[0]
-    if (confirmed?.lastSyncedAt !== undefined && now.value - confirmed.lastSyncedAt <= replicaConfirmationLifetime) {
-      return { phase: "checked", checkedAt: confirmed.lastSyncedAt }
-    }
+    const confirmed = observations.map(lastConfirmedSync).filter((time): time is number => time !== undefined)
+    const checkedAt = confirmed.length ? Math.max(...confirmed) : undefined
+    if (isRecent(checkedAt, now.value)) return { phase: "checked", checkedAt }
     if (observations.some(value => value?.phase === "syncing" || value?.retrying)) return { phase: "checking" }
     if (observations.some(value => value?.phase === "catching-up")) return { phase: "catching-up" }
     if (observations.some(value => value?.phase === "paused" || value?.phase === "error")) return { phase: "unavailable" }
-    return { phase: confirmed ? "overdue" : "unknown" }
+    return { phase: confirmed.length ? "overdue" : "unknown" }
   })
   const reload = async (owner: string, epoch: number) => { await runtime.reload(owner, epoch); await deviceAccess.refresh(owner, epoch) }
   const link: { full: (duringAction?: boolean) => Promise<void> } = { full: () => Promise.resolve() }
@@ -113,10 +111,15 @@ function workspaceMirrors(tincanban: App, state: PrivateReplicationState, runtim
       await recordReplicaHealth(config, statuses, async () => {
         let pressure: { baselineId: string | null; admittedChanges: number; encodedBytes: number; archiveRequired: boolean } | undefined
         const options = { send: !!config.writeToken, changed: intent.changed, reportPressure: (value: typeof pressure) => { pressure = value },
+          onResponse: () => {
+            guard()
+            const current = statuses.value[key]
+            if (current) current.lastResponseAt = Date.now()
+          },
           observe: (read: BoardReplicaRead) => {
             if (read.phase !== "catching-up") return
             guard()
-            statuses.value = { ...statuses.value, [key]: { phase: "catching-up", lastSyncedAt: statuses.value[key]?.lastSyncedAt } }
+            statuses.value = { ...statuses.value, [key]: { phase: "catching-up", lastSyncedAt: statuses.value[key]?.lastSyncedAt, lastResponseAt: statuses.value[key]?.lastResponseAt } }
           },
           reportCoverage: (value: AttachmentCoverageStatus[]) => {
             guard(); attachmentCoverage.value = { ...attachmentCoverage.value, [key]: value }

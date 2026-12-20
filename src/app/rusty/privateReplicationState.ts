@@ -1,7 +1,7 @@
 import { ref } from "vue"
 import type { BlindReplicaConfig, IdentityReplicaConfig } from "../../product-replica"
 import type { PrivateReplicaConflictSummary } from "./privateReplicaRepository"
-import type { ReplicaHealth } from "./replicationHealth"
+import { deviceSyncIssue, type ReplicaHealth } from "./replicationHealth"
 import type { RegisteredDevice } from "../../domain/model"
 import type { AttachmentCoverageStatus } from "./attachmentReplicationTypes"
 import type { PendingRustyOperation } from "../peer/pendingRustyOperation"
@@ -45,7 +45,7 @@ export type PrivateReplicationState = ReturnType<typeof createReplicationState>
 
 /** Unexpected local failures belong to device sync, independently of any server. */
 export function reportDeviceSyncProblem(state: PrivateReplicationState, cause: unknown): void {
-  state.error.value = "Sync paused on this device. Your saved changes are retained. Sync retries automatically."
+  state.error.value = deviceSyncIssue()
   state.deviceSyncIssues.value = { ...state.deviceSyncIssues.value, session: state.error.value }
   void import("../../diagnostics/meshTrace").then(({ meshTrace }) => meshTrace("replication.device.failed", {}, "warn", cause)).catch(() => {})
 }

@@ -1,7 +1,7 @@
 import { isRustyRequestFailure, ReplicaProgressConflictError } from "./replicationErrors"
 import type { Ref } from "vue"
 import type { PrivateReplicaConfig } from "../../product-replica/config"
-import { replicaKey, type ReplicaHealth } from "./replicationHealth"
+import { deviceSyncIssue, replicaKey, type ReplicaHealth } from "./replicationHealth"
 import { traceDiagnosticOperation } from "../../diagnostics/telemetry"
 import { meshTrace } from "../../diagnostics/meshTrace"
 
@@ -22,7 +22,7 @@ export async function recordReplicaHealth(config: PrivateReplicaConfig, statuses
       deviceIssues.value = next
     }
     statuses.value = { ...statuses.value, [key]: caughtUp === false
-      ? { phase: "catching-up", lastSyncedAt }
+      ? { phase: "catching-up", lastSyncedAt, lastResponseAt: statuses.value[key]?.lastResponseAt }
       : { phase: "synced", lastSyncedAt: Date.now() } }
   } catch (cause) {
     if (!isCurrent()) return
@@ -33,8 +33,10 @@ export async function recordReplicaHealth(config: PrivateReplicaConfig, statuses
 function beginReplicaCheck(statuses: Ref<Record<string, ReplicaHealth>>, key: string): number | undefined {
   const previous = statuses.value[key]
   const lastSyncedAt = previous?.lastSyncedAt
+  const lastResponseAt = previous?.phase === "synced" ? lastSyncedAt : previous?.lastResponseAt
   statuses.value = { ...statuses.value, [key]: previous?.phase === "error" || previous?.phase === "paused"
-    ? { ...previous, retrying: true } : { phase: "syncing", lastSyncedAt } }
+    ? { ...previous, retrying: true }
+    : previous?.phase === "catching-up" ? previous : { phase: "syncing", lastSyncedAt, lastResponseAt } }
   return lastSyncedAt
 }
 function recordReplicaFailure(config: PrivateReplicaConfig, statuses: Ref<Record<string, ReplicaHealth>>,
@@ -50,9 +52,9 @@ function recordReplicaFailure(config: PrivateReplicaConfig, statuses: Ref<Record
   }
   meshTrace("replication.device.scope.failed", { workspaceId: "workspaceId" in config ? config.workspaceId : "",
     reason: cause instanceof Error ? cause.message : String(cause) }, "warn", cause)
-  statuses.value = { ...statuses.value, [key]: { phase: "paused", lastSyncedAt } }
+  statuses.value = { ...statuses.value, [key]: { phase: "paused", lastSyncedAt, lastResponseAt: statuses.value[key]?.lastResponseAt } }
   if (deviceIssues) deviceIssues.value = { ...deviceIssues.value,
-    [key]: deviceSyncIssue(config) }
+    [key]: deviceSyncIssue(config.purpose === "identity" ? "Profile" : "Board") }
 }
 
 async function retryReplicaSync(operation: () => Promise<boolean | void>): Promise<boolean | void> {
@@ -71,8 +73,4 @@ function connectionFailure(cause: Error, status: number | undefined): Required<P
     ? { errorKind: "response", error: "Rusty response could not be accepted. Retry sync." }
     : { errorKind: "server", error: `Rusty returned HTTP ${status}. Retry sync.` }
   return { errorKind: "unavailable", error: "Rusty connection unavailable. Retry sync." }
-}
-
-function deviceSyncIssue(config: PrivateReplicaConfig): string {
-  return `${config.purpose === "identity" ? "Profile" : "Board"} sync paused on this device. Your saved changes are retained. Sync retries automatically.`
 }

@@ -88,12 +88,13 @@ async function forget() {
           </div>
           <div class="rusty-server-details">
             <code class="technical-value">{{ server.origin }}</code>
-            <time v-if="server.lastSyncedAt" :datetime="new Date(server.lastSyncedAt).toISOString()">{{ syncTime(server.lastSyncedAt) }}</time>
+            <time v-if="server.lastSyncedAt" :datetime="new Date(server.lastSyncedAt).toISOString()">Board last synced {{ syncTime(server.lastSyncedAt) }}</time>
+            <time v-if="server.profileSyncedAt" :datetime="new Date(server.profileSyncedAt).toISOString()">Profile last synced {{ syncTime(server.profileSyncedAt) }}</time>
             <p v-for="config in owner ? [] : configsFor(server.origin).filter(value => value.boardAccess)" :key="config.scopeId">{{ config.boardAccess?.mode === 'write' ? 'Board access · read and write' : 'Board access · read only' }}</p>
             <p v-for="message in server.errors" :key="message" role="alert">{{ message }}</p>
             <p v-if="controller.profileSetupErrors.value[server.origin]" role="alert">{{ controller.profileSetupErrors.value[server.origin] }}</p>
             <div v-for="conflict in conflictsFor(server.origin)" :key="conflict.scopeId" class="rusty-conflict" role="alert" aria-label="Rusty settings conflict">
-              <p>Connection paused. Saved changes are retained. Every previous key and saved upload stays available.</p>
+              <p>Resolve the conflicting settings to resume sync. Changes are saved locally. Every previous key and saved upload stays available.</p>
               <RustyCredentialConflictRecovery :origin="server.origin" :scope-id="conflict.scopeId" :workspace-id="workspaceId" :owner="owner" :disabled="busy" :recover="controller.recoverCredentialConflict" />
             </div>
             <section v-for="operation in owner ? savedOperations.filter(value => value.origin === server.origin) : []" :key="operation.origin" class="rusty-conflict" aria-label="Saved Rusty operation">

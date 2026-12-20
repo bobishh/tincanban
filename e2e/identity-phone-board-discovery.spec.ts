@@ -232,7 +232,7 @@ async function terminalProfileDelivery(profileStatus: ProfileStatusReader): Prom
     const visibleAlerts = alerts.map(text => text.trim()).filter(Boolean)
     const visibleRows = rows.map(text => text.trim())
     delivery = visibleRows
-    return { terminal: visibleAlerts.length > 0 || visibleRows.some(text => /Synced|Sync paused|Check overdue|not configured|Removal pending/iu.test(text)),
+    return { terminal: visibleAlerts.length > 0 || visibleRows.some(text => /Synced|Device error|Check overdue|not configured|Removal pending/iu.test(text)),
       alerts: visibleAlerts, rows: visibleRows }
   }, { timeout: 30_000 }).toMatchObject({ terminal: true, alerts: [] })
   return delivery
@@ -241,7 +241,7 @@ async function terminalProfileDelivery(profileStatus: ProfileStatusReader): Prom
 test("Given a confirmed profile delivery followed by a new sync, when setup checks readiness, then retain the confirmed snapshot", async () => {
   let rowReads = 0
   const status = { locator: (selector: string) => ({ allTextContents: async () => selector === '[role="alert"]' ? [] :
-    [rowReads++ === 0 ? "Rusty Synced" : "Rusty Syncing"] }) }
+    [rowReads++ === 0 ? "Rusty Synced" : "Rusty Catching up"] }) }
   expect(await terminalProfileDelivery(status)).toEqual(["Rusty Synced"])
 })
 

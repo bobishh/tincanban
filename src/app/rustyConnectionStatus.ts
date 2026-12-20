@@ -1,4 +1,4 @@
-import { replicaKey, replicaStatus, type ReplicaHealth } from "./rusty/replicationHealth"
+import { deviceSyncIssue, replicaKey, replicaStatus, type ReplicaHealth } from "./rusty/replicationHealth"
 
 type Connection = { origin: string; scopeId: string; removalPending?: boolean }
 type BoardConnection = Connection & { workspaceId: string; boardAccess?: unknown }
@@ -6,11 +6,12 @@ export type RustyConnectionState = {
   origin: string
   status: string
   lastSyncedAt?: number
+  profileSyncedAt?: number
   errors: string[]
 }
 
-const priority = ["Removal pending", "Access required", "Response rejected", "Server error", "Timed out", "Unavailable", "Sync paused",
-  "Setup required", "Not connected", "Not checked", "Syncing", "Catching up", "Check overdue", "Synced"]
+const priority = ["Removal pending", "Access required", "Response rejected", "Server error", "Timed out", "Unavailable", "Device error",
+  "Setup required", "Not connected", "Not checked", "Awaiting confirmation", "Catching up", "Check overdue", "Synced"]
 
 /** One server indicator; every required delivery must confirm before it says Synced. */
 export function rustyConnectionStates(boards: readonly BoardConnection[], identity: readonly Connection[],
@@ -25,15 +26,16 @@ export function rustyConnectionStates(boards: readonly BoardConnection[], identi
     const states = configs.map(config => replicaStatus(config, health[replicaKey(config)], now))
     if (!board.length) states.push("Not connected")
     else if (owner && !board.some(config => config.boardAccess) && !privateDelivery.length) states.push("Setup required")
-    const timestamps = configs.map(config => health[replicaKey(config)]?.lastSyncedAt)
-      .filter((value): value is number => value !== undefined)
+    const lastSyncedAt = board.length === 1 ? health[replicaKey(board[0]!)]?.lastSyncedAt : undefined
+    const profileSyncedAt = privateDelivery.length === 1 ? health[replicaKey(privateDelivery[0]!)]?.lastSyncedAt : undefined
     const errors = [...new Set(configs.flatMap(config => {
-      const message = health[replicaKey(config)]?.error
-      return message ? [`${privateDelivery.includes(config) ? "Profile" : "Board"}: ${message}`] : []
+      const state = health[replicaKey(config)]
+      const scope = privateDelivery.includes(config) ? "Profile" : "Board"
+      if (state?.phase === "paused") return [deviceSyncIssue(scope)]
+      return state?.error ? [`${scope}: ${state.error}`] : []
     }))]
     const status = priority.find(status => states.includes(status)) ?? "Not checked"
     return { origin, status: states.includes("Synced") && errors.length && status !== "Removal pending" ? "Partial sync" : status,
-      ...(timestamps.length ? { lastSyncedAt: Math.min(...timestamps) } : {}),
-      errors }
+      lastSyncedAt, profileSyncedAt, errors }
   })
 }

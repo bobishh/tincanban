@@ -17,11 +17,23 @@ test("Given saved Rusty settings, when no pass was confirmed, then no connected 
 })
 test("Given a recent board confirmation, when an ordinary poll runs, then presence stays connected without hiding pending, failed or overdue sync", () => {
  const polling: ReplicaHealth = { ...healthy, phase: "syncing" }
- expect(replicaStatus(board, polling, now)).toBe("Syncing")
+ expect(replicaStatus(board, polling, now)).toBe("Synced")
+ expect(replicaStatus(board, { phase: "syncing" }, now)).toBe("Awaiting confirmation")
+ expect(replicaStatus(board, polling, now + 60_000)).toBe("Check overdue")
  expect(replicationPresence("offline", [board], { [replicaKey(board)]: polling }, "board", now)).toBe("connected")
  expect(replicationPresence("offline", [board], { [replicaKey(board)]: polling }, "board", now + 60_000)).toBe("reconnecting")
  for (const phase of ["paused", "error", "catching-up"] as const) {
   expect(replicationPresence("offline", [board], { [replicaKey(board)]: { ...healthy, phase } }, "board", now)).not.toBe("connected")
+ }
+})
+test("Given Rusty replied a minute after the last sync, when delivery is incomplete, then show connectivity separately from delivery", () => {
+ for (const phase of ["paused", "catching-up"] as const) {
+  const state = { phase, lastSyncedAt: now - 60_000, lastResponseAt: now }
+  const states = { [replicaKey(board)]: state }
+  expect(replicationPresence("offline", [board], states, "board", now)).toBe("connected")
+  expect(replicationPresence("offline", [board], states, "board", now, false)).toBe("offline")
+  expect(replicationPresence("offline", [board], states, "board", now + 60_000)).not.toBe("connected")
+  expect(replicaStatus(board, state, now)).toBe(phase === "paused" ? "Device error" : "Catching up")
  }
 })
 test("Given two boards, when only the other board fails, then active board retains its confirmed status", () => {
@@ -37,7 +49,6 @@ test("Given a prior successful sync, when a request fails or confirmation expire
  expect(replicationPresence("empty", [board], { [replicaKey(board)]: healthy }, "board", now + 60_000)).toBe("offline")
  expect(replicaStatus({ ...board, removalPending: true }, healthy, now)).toBe("Removal pending")
  expect(replicationPresence("offline", [{ ...board, removalPending: true }], { [replicaKey(board)]: healthy }, "board", now)).toBe("offline")
- expect(replicaStatus(board, { ...healthy, phase: "syncing" }, now)).toBe("Syncing")
  expect(replicaStatus(board, { ...healthy, phase: "catching-up" }, now)).toBe("Catching up")
  expect(replicationPresence("offline", [board], { [replicaKey(board)]: { ...healthy, phase: "catching-up" } }, "board", now)).toBe("reconnecting")
 })

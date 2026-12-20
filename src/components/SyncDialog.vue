@@ -134,13 +134,8 @@ watch(peopleMembers, members => {
   if (confirmingRemoval.value && !members.some(member => member.personId === confirmingRemoval.value)) confirmingRemoval.value = ""
 }, { immediate: true })
 
-const connectionStatus = computed(() => {
-  const issues = props.blindReplication?.deviceSyncIssues?.value ?? {}
-  if (props.networkOnline !== false && Object.keys(issues).length) {
-    return { title: "Sync paused", message: "Changes stay saved on this device. Sync retries automatically.", warning: true }
-  }
-  return syncDialogConnectionStatus(props)
-})
+const connectionStatus = computed(() => syncDialogConnectionStatus(props))
+const sessionIssue = computed(() => props.blindReplication?.deviceSyncIssues.value.session)
 
 function isWorkspaceSelected(id: string) {
   return selectedIds.value.includes(id)
@@ -201,6 +196,7 @@ function reviewRejectedSource(trigger: EventTarget | null) {
         <p class="mesh-connection-summary" role="status">
           <strong>{{ connectionStatus.title }}</strong>
           <span v-if="connectionStatus.message">{{ connectionStatus.message }}</span>
+          <span v-if="sessionIssue" role="alert">{{ sessionIssue }}</span>
           <span class="mesh-access-status">{{ meshActionStatus ?? "" }}</span>
         </p>
         <slot name="board-freshness" />
