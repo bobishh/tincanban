@@ -86,28 +86,12 @@ async function recoveryGrant(input: WorkspaceRouteRestore, workspaceId: string,
 
 async function validateRecoveryEnvelope(input: WorkspaceRouteRestore, workspaceId: string, envelope: MeshWorkspaceEnvelope) {
   const grant = await recoveryGrant(input, workspaceId, envelope)
-  const invitation = await input.mesh.prepareInvitation([envelope], [workspaceId], input.profile, grant ? [grant] : [])
+  // Archived contacts can supply a grant. Restore only the credential and its signed
+  // authority here. Pairing uses a fresh host route and verifies live peers separately.
+  const invitation = await input.mesh.prepareInvitation([{ ...envelope, peers: [] }], [workspaceId], input.profile, grant ? [grant] : [])
   const snapshot = envelope.scopeAuthoritySnapshot
-  return { envelope, grant, invitation, authorityKey: canonicalizeJson([envelope.ownerPersonId, envelope.ownerPublicKey,
-    envelope.transportSecret, snapshot ?? null]) }
-}
-
-function compatibleRoutes(existing: WorkspaceMeshCredential | null, candidates: MeshWorkspaceEnvelope[]): MeshWorkspaceEnvelope[] {
-  const compatible = existing ? candidates.filter(envelope => envelope.transportSecret === existing.transportSecret) : candidates
-  if (existing && !compatible.length) {
-    throw new Error("Saved workspace route uses a different transport secret than this device's current credential")
-  }
-  return compatible
-}
-
-function groupRecoveryRoutes(admitted: Awaited<ReturnType<typeof validateRecoveryEnvelope>>[]) {
-  const groups = new Map<string, typeof admitted>()
-  for (const item of admitted) {
-    const group = groups.get(item.authorityKey) ?? []
-    group.push(item)
-    groups.set(item.authorityKey, group)
-  }
-  return groups
+  return { invitation, transportSecret: envelope.transportSecret,
+    authorityKey: canonicalizeJson([envelope.ownerPersonId, envelope.ownerPublicKey, snapshot ?? null]) }
 }
 
 async function restoreWorkspaceRoutes(input: WorkspaceRouteRestore, workspaceId: string,
@@ -115,24 +99,22 @@ async function restoreWorkspaceRoutes(input: WorkspaceRouteRestore, workspaceId:
   if (!candidates.length) return
   const existing = await input.readCredential(workspaceId)
   const admitted: Awaited<ReturnType<typeof validateRecoveryEnvelope>>[] = []
+  const rejected: unknown[] = []
   for (const envelope of candidates) {
     try { admitted.push(await validateRecoveryEnvelope(input, workspaceId, envelope)) }
-    catch { /* Invalid authority variants remain pending, but cannot block a valid one. */ }
+    catch (error) { rejected.push(error) }
   }
-  const compatible = new Set(compatibleRoutes(existing, admitted.map(item => item.envelope)))
-  const selected = admitted.filter(item => compatible.has(item.envelope))
-  if (!existing && new Set(admitted.map(item => item.envelope.transportSecret)).size > 1) {
-    const authorities = new Set(admitted.map(({ envelope }) => canonicalizeJson([
-      envelope.ownerPersonId, envelope.ownerPublicKey, envelope.scopeAuthoritySnapshot ?? null,
-    ])))
-    if (authorities.size > 1) throw new Error("Multiple saved workspace authorities remain pending explicit resolution")
-    throw new WorkspaceConnectionConflict(workspaceId)
+  if (!admitted.length) {
+    if (rejected.length === 1) throw rejected[0]
+    throw new AggregateError(rejected, "No saved workspace route has verifiable active authority")
   }
-  const groups = groupRecoveryRoutes(selected)
-  if (groups.size === 0) throw new Error("No saved workspace route has verifiable active authority")
-  if (groups.size !== 1) throw new Error("Multiple saved workspace authorities remain pending explicit resolution")
-  const first = groups.values().next().value?.[0]
-  if (!first) throw new Error("No saved workspace route has verifiable active authority")
+  const compatible = existing ? admitted.filter(item => item.transportSecret === existing.transportSecret) : admitted
+  const [first] = compatible
+  if (!first) throw new Error("Saved workspace route uses a different transport secret than this device's current credential")
+  if (compatible.some(item => item.authorityKey !== first.authorityKey)) {
+    throw new Error("Multiple saved workspace authorities remain pending explicit resolution")
+  }
+  if (compatible.some(item => item.transportSecret !== first.transportSecret)) throw new WorkspaceConnectionConflict(workspaceId)
   await first.invitation.install()
 }
 

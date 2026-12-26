@@ -10,7 +10,7 @@ import { applyIdentityDeviceTransfer, createIdentityDeviceTransfer, readIdentity
 import { confirmIdentityAuthorityFixture } from "./identityAuthority.testSupport"
 import { identityWorkspaceRouteRecoveryComponent, readIdentityWorkspaceRouteRecovery,
   restoreIdentityWorkspaceRoutes, planIdentityWorkspaceRouteRecoveryImport, readIdentityWorkspaceRouteRecoveryComponent } from "./identityWorkspaceRouteRecovery"
-import { createPeerAdvertisement } from "../peer/meshRecords"
+import { createPeerAdvertisement, createWorkspaceDeviceRevocation } from "../peer/meshRecords"
 import { prepareWorkspaceInvitationHost } from "../peer/workspaceInvitationHost"
 import { createOwnerReconnectPort } from "../peer/ownerReconnectPort"
 import { encodeIdentityDeviceState, decodeIdentityDeviceState, type IdentityDeviceComponent } from "./identityDeviceStateCodec"
@@ -41,6 +41,54 @@ it("Given a missing board copy and conflicting transport keys, when recovering i
     transportSecret: "saved-connection", peers: [], scopeAuthoritySnapshot: snapshot }], workspaceIds: [workspaceId],
     profile: owner, readCredential: id => peerStore.getWorkspaceCredential(id) })).rejects.toThrow(/different|conflict/i)
   expect(await peerStore.getWorkspaceCredential(workspaceId)).toEqual(credential)
+})
+
+it.each(["old", "revoked"])("Given a saved connection whose contact is %s, when an owner enrolls a device, then reuse the key and advertise only the current host", async kind => {
+  const member = await bootstrapIdentity("Editor")
+  resetIdentityStorageForTest()
+  const owner = await bootstrapIdentity("Owner")
+  const workspaceId = crypto.randomUUID()
+  const genesis = await signEnvelope(owner.privateKeys.devicePrivateKey!, { kind: "scope-genesis", version: 1,
+    scopeId: workspaceId, creator: { personId: owner.identity.personId, publicKey: owner.identity.publicKey,
+      certificates: [owner.certificate] }, controlEpoch: 1 }, owner.device.deviceId)
+  const scopeAuthoritySnapshot = { genesis, grants: [], grantIssuers: [], revocations: [], controlTransfers: [] }
+  const grant = await createWorkspaceGrant(owner, workspaceId, member.identity.personId, "editor", 1)
+  const contact = await createPeerAdvertisement(member, workspaceId, "previous-endpoint", {
+    certificates: [member.certificate], grant, ownerPublicKey: owner.identity.publicKey, ownerCertificates: [owner.certificate],
+    issuedAt: new Date(Date.now() - (kind === "old" ? 31 : 1) * 86_400_000).toISOString() })
+  const envelope = { version: 1 as const, workspaceId, ownerPersonId: owner.identity.personId, ownerPublicKey: owner.identity.publicKey,
+    ownerCertificates: [owner.certificate], epoch: 1, transportSecret: "original-key", scopeAuthoritySnapshot, peers: [contact] }
+  const personId = owner.identity.personId
+  const component = await identityWorkspaceRouteRecoveryComponent({ personId, envelopes: [envelope] })
+  await compareAndSwapLocal(await planIdentityWorkspaceRouteRecoveryImport({ personId, components: { workspaceRouteRecovery: component } }))
+  const deviceRevocations = kind === "revoked" ? [await createWorkspaceDeviceRevocation(owner, workspaceId, member.identity.personId,
+    member.device.deviceId, ["a".repeat(64)], [owner.certificate])] : []
+  await peerStore.putWorkspaceAuthority({ version: 1, workspaceId, genesisOwnerPersonId: personId, ownerPersonId: personId,
+    ownerPublicKey: owner.identity.publicKey, ownerCertificates: [owner.certificate], scopeAuthoritySnapshot,
+    epoch: 1, updatedAt: new Date().toISOString(), catalog: { deviceRevocations } })
+  const saved = await readIdentityWorkspaceRouteRecovery(personId)
+  expect(saved.envelopes[0]?.peers).toEqual([contact])
+  const fence = await import("../peer/workspacePeerAuthorityFence")
+  const guard = vi.spyOn(fence, "assertPeerAuthorityCurrent").mockResolvedValue()
+  try {
+    const { envelopes } = await prepareWorkspaceInvitationHost([workspaceId], { endpointId: "new-endpoint" }, owner, () => {})
+    expect(envelopes[0]?.transportSecret).toBe("original-key")
+    expect(envelopes[0]?.peers.map(peer => peer.advertisement.payload.endpoint)).toEqual(["new-endpoint"])
+    expect(envelopes[0]?.deviceRevocations ?? []).toEqual(deviceRevocations)
+    expect(await readIdentityWorkspaceRouteRecovery(personId)).toEqual(saved)
+  } finally { guard.mockRestore() }
+})
+
+it("Given a revoked local device, when restoring a saved connection, then report the SDK denial and leave the key uninstalled", async () => {
+  const owner = await bootstrapIdentity("Owner")
+  const workspaceId = crypto.randomUUID()
+  const personId = owner.identity.personId
+  const revocation = await createWorkspaceDeviceRevocation(owner, workspaceId, personId, owner.device.deviceId, ["a".repeat(64)], [owner.certificate])
+  const envelope = { version: 1 as const, workspaceId, ownerPersonId: personId, ownerPublicKey: owner.identity.publicKey,
+    ownerCertificates: [owner.certificate], epoch: 1, transportSecret: "saved-key", peers: [], deviceRevocations: [revocation] }
+  await expect(restoreIdentityWorkspaceRoutes({ mesh: recoveryPort(owner), envelopes: [envelope], workspaceIds: [workspaceId],
+    profile: owner, readCredential: id => peerStore.getWorkspaceCredential(id) })).rejects.toThrow("Workspace access revoked")
+  expect(await peerStore.getWorkspaceCredential(workspaceId)).toBeNull()
 })
 
 it("requires owner confirmation before replacing conflicting saved keys when inviting a new peer", async () => {

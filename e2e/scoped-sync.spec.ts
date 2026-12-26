@@ -356,6 +356,27 @@ test.describe("Scoped Sync Outer Scenarios", () => {
       expect(authCodeHost).toBeTruthy()
       expect(authCodeHost).toEqual(authCodeTarget)
 
+      // A recovered owner may have only a catalog key and a contact from an earlier device.
+      const savedKey = await page.evaluate(async id => {
+        const { bootstrapIdentity } = await import("/src/domain/identity.ts")
+        const { peerStore } = await import("/src/app/peer/peerStore.ts")
+        const { prepareWorkspaceInvitationHost } = await import("/src/app/peer/workspaceInvitationHost.ts")
+        const { createPeerAdvertisement } = await import("/src/app/peer/meshRecords.ts")
+        const { identityWorkspaceRouteRecoveryComponent, planIdentityWorkspaceRouteRecoveryImport } =
+          await import("/src/app/identity/identityWorkspaceRouteRecovery.ts")
+        const { compareAndSwapLocal } = await import("/src/localDb.ts")
+        const owner = await bootstrapIdentity()
+        const personId = owner.identity.personId
+        const { envelopes } = await prepareWorkspaceInvitationHost([id], { endpointId: "prior-host" }, owner, () => {})
+        const contact = await createPeerAdvertisement(owner, id, "prior-host", {
+          issuedAt: new Date(Date.now() - 31 * 86_400_000).toISOString(), certificates: [owner.certificate] })
+        const component = await identityWorkspaceRouteRecoveryComponent({ personId, envelopes: [{ ...envelopes[0]!, peers: [contact] }] })
+        if (!await compareAndSwapLocal(await planIdentityWorkspaceRouteRecoveryImport({ personId,
+          components: { workspaceRouteRecovery: component } }))) throw new Error("Failed to save the original connection")
+        await peerStore.removeWorkspaceMeshData(id)
+        return envelopes[0]!.transportSecret
+      }, hostWorkspaceId)
+
       // Host approves second device
       await hostDialog.getByRole("button", { name: "Approve device" }).click()
 
@@ -377,6 +398,8 @@ test.describe("Scoped Sync Outer Scenarios", () => {
         }
       })
       expect(afterApproval.activeId).toBe(hostWorkspaceId)
+      expect(await secondPage.evaluate(async id =>
+        (await (await import("/src/app/peer/peerStore.ts")).peerStore.getWorkspaceCredential(id))?.transportSecret, hostWorkspaceId)).toBe(savedKey)
       expect(afterApproval.availableIds).toContain(hostWorkspaceId)
       expect(afterApproval.availableIds).not.toContain(guestBootstrapId)
       const oldDocumentPreserved = await secondPage.evaluate(async (oldId: string) => {
